@@ -1686,7 +1686,7 @@ timetablesRouter.post('/:id/new-version', requirePermission(...WRITE_PERMS), asy
       module: 'timetable', action: 'version_created', recordId: rpcRes.id,
       summary: `Created Draft v${rpcRes.version} from timetable ${req.params.id}`,
     });
-    res.status(201).json({ data: rpcRes });
+    res.status(201).json({ data: { ...rpcRes, new_timetable_id: rpcRes.id } });
   } catch (e) { next(e); }
 });
 
@@ -1714,6 +1714,49 @@ timetablesRouter.post('/:id/archive', requirePermission(...WRITE_PERMS), async (
     await audit(req, {
       module: 'timetable', action: 'archived', recordId: tt.id,
       summary: `Archived timetable "${tt.name}"`,
+    });
+
+    res.json({ data: updated });
+  } catch (e) { next(e); }
+});
+
+timetablesRouter.post('/:id/unarchive', requirePermission(...WRITE_PERMS), async (req, res, next) => {
+  try {
+    await requireSchemaReady();
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+    const tt = await loadTimetableRow(supabase, schoolId, req.params.id);
+    if (tt.status !== 'archived') {
+      throw new ApiError(400, `Only Archived timetables can be unarchived (current status: ${tt.status}).`);
+    }
+
+    let dupDraftQ = supabase.from('timetables').select('id, name, version')
+      .eq('school_id', schoolId)
+      .eq('academic_year_id', tt.academic_year_id)
+      .eq('class_id', tt.class_id)
+      .eq('status', 'draft')
+      .neq('id', tt.id);
+    dupDraftQ = tt.section_id ? dupDraftQ.eq('section_id', tt.section_id) : dupDraftQ.is('section_id', null);
+    const { data: existingDraft } = await dupDraftQ.limit(1);
+    if (existingDraft?.length) {
+      throw new ApiError(
+        409,
+        `Cannot unarchive because Draft timetable "${existingDraft[0].name}" (v${existingDraft[0].version}) is already active for this class and section. Archive or publish that draft first.`,
+      );
+    }
+
+    const { data: updated, error } = await supabase.from('timetables')
+      .update({ status: 'draft', archived_at: null })
+      .eq('id', tt.id).eq('school_id', schoolId).select(TIMETABLE_SELECT).single();
+    if (error) throw new ApiError(500, error.message);
+
+    await logTimetableAudit(supabase, {
+      schoolId, timetableId: tt.id, actorId: req.auth.userId,
+      action: 'unarchived', summary: `Restored "${tt.name}" (v${tt.version}) from archive to Draft`,
+    });
+    await audit(req, {
+      module: 'timetable', action: 'unarchived', recordId: tt.id,
+      summary: `Restored archived timetable "${tt.name}" to Draft`,
     });
 
     res.json({ data: updated });

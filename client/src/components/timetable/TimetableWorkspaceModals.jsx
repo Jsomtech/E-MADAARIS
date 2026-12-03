@@ -689,7 +689,7 @@ export function TimetableSettingsModal({ open, onClose, timetable, enabledDays =
     setError('');
     try {
       const res = await apiPost(`/school/timetables/${timetable.id}/new-version`, { change_note: changeNote.trim() || undefined });
-      const newId = res.data?.new_timetable_id;
+      const newId = res.data?.id || res.data?.new_timetable_id;
       toast.success(`Draft Version v${res.data?.version} created.`);
       onSaved?.();
       if (newId) onSelectTimetableId?.(newId);

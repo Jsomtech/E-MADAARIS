@@ -470,6 +470,8 @@ test('Scenario 18, 20, 21 & 30: RBAC role permission defaults & HTTP enforcement
     ['POST', `/school/timetables/${TT_F2A}/lessons`, { period_number: 1 }],
     ['POST', `/school/timetables/${TT_F2A}/breaks`, { break_name: 'Break' }],
     ['POST', `/school/timetables/${TT_F2A}/publish`, {}],
+    ['POST', `/school/timetables/${TT_F2A}/archive`, {}],
+    ['POST', `/school/timetables/${TT_F2A}/unarchive`, {}],
     ['POST', '/school/timetables/import/preview', {}],
   ]) {
     const r = await httpRequest(studentApp, method, endpoint, body);

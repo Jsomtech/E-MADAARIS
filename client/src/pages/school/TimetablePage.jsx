@@ -418,8 +418,9 @@ export default function TimetablePage({ initialPerspective } = {}) {
     if (!detail?.timetable?.id) return;
     try {
       const res = await apiPost(`/school/timetables/${detail.timetable.id}/new-version`, {});
+      const newId = res.data?.id || res.data?.new_timetable_id;
       toast.success(`Draft Version v${res.data?.version} created. Current published schedule remains live until you publish the new version.`);
-      setSelectedTimetableId(res.data.new_timetable_id);
+      if (newId) setSelectedTimetableId(newId);
       refreshAll();
     } catch (err) {
       toast.error(err.message || 'Could not create new draft version.');
@@ -434,6 +435,17 @@ export default function TimetablePage({ initialPerspective } = {}) {
       refreshAll();
     } catch (err) {
       toast.error(err.message || 'Could not archive timetable.');
+    }
+  }
+
+  async function handleUnarchiveCurrent() {
+    if (!detail?.timetable?.id) return;
+    try {
+      await apiPost(`/school/timetables/${detail.timetable.id}/unarchive`, {});
+      toast.success('Timetable restored to Draft. Review lessons and click Publish when ready.');
+      refreshAll();
+    } catch (err) {
+      toast.error(err.message || 'Could not unarchive timetable.');
     }
   }
 
@@ -983,6 +995,27 @@ export default function TimetablePage({ initialPerspective } = {}) {
                     >
                       <Archive size={13} /> Archive
                     </button>
+                  )}
+
+                  {canManage && activeTt.status === 'archived' && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-success d-inline-flex align-items-center gap-1"
+                        style={{ fontSize: '0.76rem' }}
+                        onClick={handleUnarchiveCurrent}
+                      >
+                        <RotateCcw size={13} /> Unarchive (Restore to Draft)
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1"
+                        style={{ fontSize: '0.76rem' }}
+                        onClick={handleCreateNewVersion}
+                      >
+                        <GitBranch size={13} /> Clone as Draft v{(activeTt.version || 1) + 1}
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
