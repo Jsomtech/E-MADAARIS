@@ -2,7 +2,7 @@ import {
   LayoutDashboard, Users, GraduationCap, UserCheck, Briefcase, School, BookOpen, CalendarDays,
   ClipboardList, FileCheck2, PenSquare, Award, Wallet, ReceiptText, TrendingDown, Library,
   ShieldAlert, Bus, FlaskConical, DoorOpen, Bell, Settings, CreditCard, Headphones, Activity,
-  BarChart3, Building2, FileStack, UserCog, Megaphone, Home, Star, ClipboardSignature, BadgeCheck,
+  BarChart3, Building2, FileStack, UserCog, Megaphone, Home, Star, ClipboardSignature,
   Trash2, DatabaseBackup, Palette, ArrowRightLeft, Vote,
 } from 'lucide-react';
 
@@ -15,7 +15,7 @@ export const ICONS = {
   notifications: Bell, settings: Settings, subscription: CreditCard, support: Headphones,
   audit: Activity, analytics: BarChart3, schools: Building2, plans: FileStack,
   roles: UserCog, announcements: Megaphone, home: Home, admissions: Star,
-  exams: ClipboardSignature, usersCog: UserCog, idCards: BadgeCheck,
+  exams: ClipboardSignature, usersCog: UserCog,
   trash: Trash2, backups: DatabaseBackup, content: Palette, transfers: ArrowRightLeft,
   elections: Vote,
 };
@@ -78,19 +78,13 @@ export const ROLE_CONFIG = {
         custom('admissions', '/school/admissions', 'admissions.view', 'admissions'),
         custom('transfers', '/school/transfers', 'students.view', 'transfers'),
         m('students', 'students.view', 'students'),
-        custom('id-cards', '/school/id-cards', 'students.view', 'idCards'),
         m('guardians', 'guardians.view', 'guardians'),
         m('staff-profiles', 'staff.view', 'staff'),
-        m('departments', 'staff.view', 'staff'),
       ] },
       { title: 'nav.academics', items: [
         m('academic-years', 'timetable.view', 'timetable'),
-        m('terms', 'timetable.view', 'subjects'),
         m('classes', 'students.view', 'school'),
-        m('sections', 'students.view', 'school'),
         m('subjects', 'students.view', 'subjects'),
-        m('class-subjects', 'students.view', 'subjects'),
-        m('classrooms', 'timetable.view', 'school'),
         m('teacher-assignments', 'teachers.view', 'users'),
         custom('timetable', '/school/timetable', 'timetable.view', 'timetable'),
         m('attendance', 'attendance.view', 'attendance'),
@@ -99,7 +93,6 @@ export const ROLE_CONFIG = {
         custom('examinations', '/m/examinations', 'examinations.view', 'exams'),
         custom('marks', '/m/marks', 'marks.view', 'marks'),
         custom('results', '/m/results', 'results.view', 'results'),
-        m('grade-scales', 'examinations.view', 'analytics'),
       ] },
       { title: 'nav.finance', items: [
         custom('fee-management', '/m/fee-management', 'finance.view', 'finance'),
@@ -109,12 +102,9 @@ export const ROLE_CONFIG = {
         m('assignments', 'learning.view', 'marks'),
       ] },
       { title: 'nav.operations', items: [
-        m('library-books', 'library.view', 'library'),
         m('discipline-records', 'discipline.view', 'discipline'),
         custom('transport-routes', '/m/transport-routes', 'transport.view', 'transport'),
         m('lab-equipment', 'lab.view', 'lab'),
-        custom('visitors', '/m/visitors', 'reception.view', 'reception'),
-        m('certificate-templates', 'certificates.view', 'certificates'),
         m('elections', 'elections.view', 'elections'),
       ] },
       { title: 'nav.system', items: [
@@ -178,9 +168,6 @@ export const ROLE_CONFIG = {
         m('guardians', 'guardians.view', 'guardians'),
         custom('admissions', '/school/admissions', 'admissions.view', 'admissions'),
         m('classes', 'students.view', 'school'),
-        m('sections', 'students.view', 'school'),
-        m('certificate-templates', 'certificates.view', 'certificates'),
-        custom('id-cards', '/school/id-cards', 'students.view', 'users'),
         m('announcements', 'announcements.view', 'announcements'),
       ] },
     ],
@@ -229,7 +216,6 @@ export const ROLE_CONFIG = {
         m('examination-invigilators', 'examinations.view', 'users'),
         custom('marks', '/m/marks', 'marks.view', 'marks'),
         custom('results', '/m/results', 'results.manage', 'results'),
-        m('grade-scales', 'examinations.view', 'analytics'),
         m('grade-ranges', 'examinations.view', 'analytics'),
         custom('clearances', '/m/clearances', 'finance.view', 'certificates'),
       ] },
@@ -285,7 +271,6 @@ export const ROLE_CONFIG = {
     home: '/staff/librarian',
     groups: [{ title: 'nav.overview', items: [
       custom('dashboard', '/staff/librarian', 'library.view', 'dashboard'),
-      m('library-books', 'library.manage', 'library'),
       custom('library-loans', '/m/library-loans', 'library.view', 'payments'),
       m('students', 'students.view', 'students'),
     ] }],
@@ -296,7 +281,6 @@ export const ROLE_CONFIG = {
     groups: [{ title: 'nav.overview', items: [
       custom('dashboard', '/staff/hr', 'staff.view', 'dashboard'),
       m('staff-profiles', 'staff.manage', 'staff'),
-      m('departments', 'staff.view', 'school'),
       m('staff-attendance', 'staff.view', 'attendance'),
       m('leave-requests', 'staff.approve', 'results'),
       m('announcements', 'announcements.view', 'announcements'),
@@ -307,7 +291,6 @@ export const ROLE_CONFIG = {
     home: '/staff/reception',
     groups: [{ title: 'nav.overview', items: [
       custom('dashboard', '/staff/reception', 'reception.view', 'dashboard'),
-      m('visitors', 'reception.create', 'reception'),
       m('appointments', 'reception.create', 'timetable'),
       m('announcements', 'announcements.view', 'announcements'),
     ] }],

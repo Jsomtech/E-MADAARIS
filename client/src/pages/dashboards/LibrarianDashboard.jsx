@@ -23,7 +23,7 @@ export default function LibrarianDashboard() {
       <PageHeader
         title={t('dashboards.librarianHome', { defaultValue: 'Library dashboard' })}
         subtitle={data?.school?.school_name}
-        actions={<Link to="/m/library-books" className="btn btn-sm btn-primary d-flex align-items-center gap-1"><BookOpen size={14} /> {t('modules.library-books')}</Link>}
+        actions={<Link to="/m/library-loans" className="btn btn-sm btn-primary d-flex align-items-center gap-1"><BookOpen size={14} /> {t('modules.library-loans', { defaultValue: 'Library circulation' })}</Link>}
       />
 
       <div className="row g-3 mb-1">
@@ -38,7 +38,6 @@ export default function LibrarianDashboard() {
           <div className="card-soft p-3 h-100">
             <div className="d-flex justify-content-between align-items-center mb-2">
               <div className="fw-semibold"><BookX size={15} className="me-1" /> {t('dashboards.lowAvailability', { defaultValue: 'Books with no copies available' })}</div>
-              <Link to="/m/library-books" className="small">{t('common.viewAll')}</Link>
             </div>
             {books.loading && !books.data && <Spinner />}
             {unavailable.length === 0 && !books.loading && <EmptyState title={t('dashboards.allAvailable', { defaultValue: 'Everything on this page is available' })} />}

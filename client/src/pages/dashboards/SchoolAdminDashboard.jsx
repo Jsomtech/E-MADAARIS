@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import {
   Users, GraduationCap, ClipboardList, Wallet, CalendarClock, Megaphone, UserPlus, CreditCard,
-  BadgeCheck, School, DatabaseBackup, Recycle, ShieldAlert, Trash2, Loader2, CalendarDays,
+  School, DatabaseBackup, Recycle, ShieldAlert, Trash2, Loader2, CalendarDays,
 } from 'lucide-react';
 import { useApi } from '../../hooks/useApi.js';
 import { apiSweep, sweepFailure } from '../../api/client.js';
@@ -150,9 +150,6 @@ export default function SchoolAdminDashboard() {
               </Link>
               <Link to="/school/users?new=1" className="list-group-item list-group-item-action d-flex align-items-center gap-2">
                 <Users size={16} /> {t('sections.addStaff', { defaultValue: 'Add staff' })}
-              </Link>
-              <Link to="/school/id-cards" className="list-group-item list-group-item-action d-flex align-items-center gap-2">
-                <BadgeCheck size={16} /> {t('dashboards.idCards', { defaultValue: 'Student ID cards' })}
               </Link>
               <Link to="/m/fee-management" className="list-group-item list-group-item-action d-flex align-items-center gap-2">
                 <Wallet size={16} /> {t('modules.fee-management', { defaultValue: 'Fee Management' })}

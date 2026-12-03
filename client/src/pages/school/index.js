@@ -6,7 +6,6 @@ import ReportsPage from './ReportsPage.jsx';
 import AuditPage from './AuditPage.jsx';
 import SupportPage from './SupportPage.jsx';
 import AdmissionsPage from './AdmissionsPage.jsx';
-import IdCardsPage from './IdCardsPage.jsx';
 import MyFeesPage from './MyFeesPage.jsx';
 import MyChildrenPage from './MyChildrenPage.jsx';
 import MyTimetablePage from './MyTimetablePage.jsx';
@@ -28,7 +27,6 @@ export const SCHOOL_SECTIONS = {
   audit: AuditPage,
   support: SupportPage,
   admissions: AdmissionsPage,
-  'id-cards': IdCardsPage,
   'my-fees': MyFeesPage,
   'my-children': MyChildrenPage,
   'my-timetable': MyTimetablePage,

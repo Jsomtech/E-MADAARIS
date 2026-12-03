@@ -5,7 +5,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'react-toastify';
-import { Link } from 'react-router-dom';
 import { BookOpen, PlusCircle, RefreshCw, RotateCcw, Search } from 'lucide-react';
 import { apiGet, apiPatch, apiPost } from '../../api/client.js';
 import { useApi } from '../../hooks/useApi.js';
@@ -129,12 +128,9 @@ export default function LibraryLoansPage({ query = {} }) {
         title={t('modules.library-loans', { defaultValue: 'Library circulation' })}
         subtitle={t('modules.libraryHint', { defaultValue: 'Issue a copy to a student and record returns here; the catalogue availability follows automatically.' })}
         actions={(
-          <>
-            <button className="btn btn-outline-secondary btn-sm d-flex align-items-center gap-1" onClick={() => { books.reload(); loans.reload(); }}>
-              <RefreshCw size={14} /> {t('common.refresh')}
-            </button>
-            <Link className="btn btn-outline-secondary btn-sm" to="/m/library-books">{t('modules.manageCatalogue', { defaultValue: 'Manage catalogue' })}</Link>
-          </>
+          <button className="btn btn-outline-secondary btn-sm d-flex align-items-center gap-1" onClick={() => { books.reload(); loans.reload(); }}>
+            <RefreshCw size={14} /> {t('common.refresh')}
+          </button>
         )}
       />
 
@@ -166,8 +162,7 @@ export default function LibraryLoansPage({ query = {} }) {
             {books.loading && !books.data && <div className="p-3"><Spinner label={t('common.loading')} /></div>}
             {books.error && <div className="p-3"><ErrorState error={books.error} onRetry={books.reload} /></div>}
             {!books.loading && !books.error && !rows.length && (
-              <div className="p-4"><EmptyState icon={BookOpen} title={t('modules.noBooks', { defaultValue: 'No books in the catalogue yet' })}
-                hint={t('modules.noBooksHint', { defaultValue: 'Add titles in the library books module first.' })} /></div>
+              <div className="p-4"><EmptyState icon={BookOpen} title={t('modules.noBooks', { defaultValue: 'No books in the catalogue yet' })} /></div>
             )}
 
             {rows.length > 0 && (

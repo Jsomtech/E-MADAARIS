@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import {
-  GraduationCap, UserPlus, Star, Users, ClipboardList, CreditCard, School,
+  GraduationCap, UserPlus, Star, Users, ClipboardList, School,
 } from 'lucide-react';
 import { useApi } from '../../hooks/useApi.js';
 import DataTable from '../../components/ui/DataTable.jsx';
@@ -110,9 +110,6 @@ export default function RegistrarDashboard() {
               </Link>
               <Link to="/m/classes" className="list-group-item list-group-item-action d-flex align-items-center gap-2">
                 <School size={16} /> {t('modules.classes')}
-              </Link>
-              <Link to="/school/id-cards" className="list-group-item list-group-item-action d-flex align-items-center gap-2">
-                <CreditCard size={16} /> {t('dashboards.idCards', { defaultValue: 'ID cards' })}
               </Link>
             </div>
           </div>

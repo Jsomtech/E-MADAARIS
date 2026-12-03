@@ -58,7 +58,6 @@ export default function ReceptionDashboard() {
           <div className="card-soft p-3 h-100">
             <div className="d-flex justify-content-between align-items-center mb-2">
               <div className="fw-semibold"><DoorOpen size={15} className="me-1" /> {t('dashboards.todaysVisitors', { defaultValue: "Today's visitors" })}</div>
-              <Link to="/m/visitors" className="small">{t('common.viewAll')}</Link>
             </div>
             {visitors.loading && !visitors.data && <Spinner />}
             {todaysVisitors.length === 0 && !visitors.loading && <EmptyState title={t('dashboards.noVisitorsToday', { defaultValue: 'No visitors checked in today' })} />}

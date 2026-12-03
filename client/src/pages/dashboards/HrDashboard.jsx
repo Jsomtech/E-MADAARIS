@@ -61,7 +61,6 @@ export default function HrDashboard() {
         <div className="col-12 col-lg-4">
           <div className="card-soft p-3 h-100 d-flex flex-column justify-content-center gap-2">
             <Link to="/m/staff-profiles" className="btn btn-sm btn-outline-secondary">{t('modules.staff-profiles')}</Link>
-            <Link to="/m/departments" className="btn btn-sm btn-outline-secondary">{t('modules.departments')}</Link>
           </div>
         </div>
       </div>

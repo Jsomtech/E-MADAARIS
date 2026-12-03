@@ -598,7 +598,7 @@ export default function TimetablePage({ initialPerspective = 'class', initialTea
               <EmptyState icon={DoorOpen}
                 title={t('timetable.noRoomsTitle', { defaultValue: 'No classrooms added yet' })}
                 hint={t('sections.noClassroomsHint', {
-                  defaultValue: 'Add classrooms while scheduling a lesson or under Classrooms in the Academics menu.',
+                  defaultValue: 'Add classrooms while scheduling a lesson.',
                 })} />
             </div>
           ) : viewMode === 'grid' ? (

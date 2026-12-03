@@ -44,35 +44,15 @@ export const RESOURCES = {
     columns: [C('name'), C('start_date', { type: 'date' }), C('end_date', { type: 'date' }), C('is_current', { type: 'boolean' })],
     fields: [F('name', 'text', { required: true }), F('start_date', 'date', { required: true }), F('end_date', 'date'), F('is_current', 'checkbox')],
   },
-  terms: {
-    api: '/terms', perm: 'timetable', search: 'name',
-    columns: [C('name'), C('academic_year_id', { label: 'Academic year' }), C('start_date', { type: 'date' }), C('end_date', { type: 'date' }), C('is_current', { type: 'boolean' })],
-    fields: [rel('academic_year_id', 'academic-years', 'name', { required: true }), F('name', 'text', { required: true }), F('start_date', 'date'), F('end_date', 'date'), F('is_current', 'checkbox')],
-  },
   classes: {
     api: '/classes', perm: 'students', search: 'name',
     columns: [C('name'), C('level'), C('capacity', { type: 'number' })],
     fields: [F('name', 'text', { required: true }), F('level'), F('capacity', 'number')],
   },
-  sections: {
-    api: '/sections', perm: 'students', search: 'name', filter: { class_id: 'classes' },
-    columns: [C('name'), emb('Class', 'classes', 'name'), C('capacity', { type: 'number' })],
-    fields: [rel('class_id', 'classes', 'name', { required: true }), F('name', 'text', { required: true }), F('capacity', 'number')],
-  },
   subjects: {
     api: '/subjects', perm: 'students', search: 'name',
     columns: [C('name'), C('code')],
     fields: [F('name', 'text', { required: true }), F('code')],
-  },
-  'class-subjects': {
-    api: '/class-subjects', perm: 'students',
-    columns: [emb('Class', 'classes', 'name'), emb('Subject', 'subjects', 'name')],
-    fields: [rel('class_id', 'classes', 'name', { required: true }), rel('subject_id', 'subjects', 'name', { required: true })],
-  },
-  classrooms: {
-    api: '/classrooms', perm: 'timetable', search: 'name',
-    columns: [C('name'), C('capacity', { type: 'number' })],
-    fields: [F('name', 'text', { required: true }), F('capacity', 'number')],
   },
   'teacher-assignments': {
     api: '/teacher-assignments', perm: 'teachers', filter: { class_id: 'classes' },
@@ -126,10 +106,6 @@ export const RESOURCES = {
     columns: [C('file_name'), C('document_type'), C('uploaded_at', { type: 'datetime' })],
     fields: [rel('student_id', 'students', 'full_name', { required: true }), F('document_type', 'text', { required: true }), F('file_name', 'text', { required: true }), F('file_path', 'text', { required: true, help: 'Storage path or public URL' }), F('mime_type'), F('size_bytes', 'number')],
   },
-  departments: {
-    api: '/departments', perm: 'staff', search: 'name',
-    columns: [C('name')], fields: [F('name', 'text', { required: true })],
-  },
   'staff-profiles': {
     api: '/staff-profiles', perm: 'staff', search: 'job_title',
     columns: [C('employee_number'), C('job_title'), C('department_id', { label: 'Department' }), C('employment_status', { type: 'status' })],
@@ -170,13 +146,8 @@ export const RESOURCES = {
     columns: [C('schedule_id', { label: 'Schedule' }), C('school_user_id', { label: 'Invigilator' })],
     fields: [F('schedule_id', 'text', { required: true }), rel('school_user_id', '/school/users?role=invigilator,teacher', 'full_name', { required: true })],
   },
-  'grade-scales': {
-    api: '/grade-scales', perm: 'examinations', search: 'name',
-    columns: [C('name'), C('is_current', { type: 'boolean' }), C('is_default', { type: 'boolean' })],
-    fields: [F('name', 'text', { required: true }), F('is_default', 'checkbox')],
-  },
   'grade-ranges': {
-    api: '/grade-ranges', perm: 'examinations', filter: { grade_scale_id: 'grade-scales' },
+    api: '/grade-ranges', perm: 'examinations', filter: { grade_scale_id: '/grade-scales' },
     columns: [C('grade_label'), C('min_percent', { type: 'number' }), C('max_percent', { type: 'number' }), C('remark')],
     fields: [rel('grade_scale_id', 'grade-scales', 'name', { required: true }), F('grade_label', 'text', { required: true }), F('min_percent', 'number', { required: true }), F('max_percent', 'number'), F('remark')],
   },
@@ -224,16 +195,6 @@ export const RESOURCES = {
     columns: [C('title'), C('audience'), C('published_at', { type: 'datetime' }), C('status', { type: 'status' })],
     fields: [F('title', 'text', { required: true, col: 12 }), F('audience', 'select', { options: AUDIENCES, required: true }), rel('class_id', 'classes', 'name'), F('body', 'textarea', { col: 12 }), F('status', 'select', { options: ['draft', 'published', 'archived'].map((v) => ({ value: v, label: humanize(v) })) })],
   },
-  'certificate-templates': {
-    api: '/certificate-templates', perm: 'certificates', search: 'name',
-    columns: [C('name'), C('template_type')],
-    fields: [F('name', 'text', { required: true }), F('template_type', 'select', { options: ['certificate', 'transcript', 'admission_letter', 'id_card'].map((v) => ({ value: v, label: humanize(v) })) }), F('body_html', 'textarea', { col: 12, rows: 8 })],
-  },
-  'library-books': {
-    api: '/library-books', perm: 'library', search: 'title', filter: { category: 'category' },
-    columns: [C('title'), C('author'), C('isbn'), C('available_copies', { type: 'number' }), C('total_copies', { type: 'number' })],
-    fields: [F('title', 'text', { required: true }), F('author'), F('isbn'), F('category'), F('total_copies', 'number'), F('available_copies', 'number')],
-  },
   'discipline-records': {
     api: '/discipline-records', perm: 'discipline', filter: { status: 'status' },
     columns: [C('student_id', { label: 'Student' }), C('incident_date', { type: 'date' }), C('incident_type'), C('status', { type: 'status' })],
@@ -269,11 +230,6 @@ export const RESOURCES = {
     columns: [C('equipment_id', { label: 'Equipment' }), C('allocated_to'), C('allocated_at', { type: 'datetime' }), C('status', { type: 'status' })],
     fields: [rel('equipment_id', 'lab-equipment', 'name', { required: true }), F('allocated_to', 'text', { required: true }), F('returned_at', 'datetime'), F('status', 'select', { options: ['allocated', 'returned', 'lost', 'damaged'].map((v) => ({ value: v, label: humanize(v) })) })],
   },
-  visitors: {
-    api: '/visitors', perm: 'reception', search: 'full_name',
-    columns: [C('full_name'), C('purpose'), C('visiting_whom'), C('check_in_at', { type: 'datetime' }), C('check_out_at', { type: 'datetime' })],
-    fields: [F('full_name', 'text', { required: true }), F('phone'), F('purpose'), F('visiting_whom'), F('check_out_at', 'datetime')],
-  },
   appointments: {
     api: '/appointments', perm: 'reception', search: 'visitor_name', filter: { status: 'status' },
     columns: [C('visitor_name', { label: 'Visitor' }), C('department'), C('appointment_date', { type: 'date' }), C('status', { type: 'status' })],
@@ -283,7 +239,7 @@ export const RESOURCES = {
   // ── Records written by the business flows, listed/edited here ──
   examinations: {
     api: '/examinations', perm: 'examinations', readonly: true, search: 'name',
-    filter: { status: ['draft', 'scheduled', 'in_progress', 'completed', 'published', 'archived'], examination_type_id: 'examination-types', academic_year_id: 'academic-years', term_id: 'terms' },
+    filter: { status: ['draft', 'scheduled', 'in_progress', 'completed', 'published', 'archived'], examination_type_id: 'examination-types', academic_year_id: 'academic-years', term_id: '/terms' },
     columns: [
       C('name'), emb('Type', 'examination_types', 'name'), emb('Academic year', 'academic_years', 'name'),
       emb('Term', 'terms', 'name'), C('status', { type: 'status' }), C('created_at', { type: 'datetime' }),
@@ -343,7 +299,7 @@ export const RESOURCES = {
   },
   'fee-invoices': {
     api: '/fee-invoices', perm: 'finance', search: 'invoice_number',
-    filter: { status: ['open', 'partial', 'paid', 'void'], student_id: 'students', term_id: 'terms' },
+    filter: { status: ['open', 'partial', 'paid', 'void'], student_id: 'students', term_id: '/terms' },
     columns: [
       C('invoice_number'), emb('Student', 'students', 'full_name'), emb('Term', 'terms', 'name'),
       C('subtotal', { type: 'money' }), C('discount', { type: 'money' }), C('total', { type: 'money' }),
@@ -391,7 +347,7 @@ export const RESOURCES = {
   },
   'library-transactions': {
     api: '/library-transactions', perm: 'library',
-    filter: { status: ['borrowed', 'returned', 'overdue', 'lost', 'damaged'], book_id: 'library-books', borrower_type: ['student', 'staff'] },
+    filter: { status: ['borrowed', 'returned', 'overdue', 'lost', 'damaged'], book_id: '/library-books', borrower_type: ['student', 'staff'] },
     columns: [
       C('borrowed_at', { type: 'datetime' }), emb('Book', 'library_books', 'title'),
       emb('Borrower', 'students', 'full_name', { render: (r) => r.students?.full_name || r.school_users?.full_name || '—' }), C('due_date', { type: 'date' }),
@@ -412,15 +368,6 @@ export const RESOURCES = {
     columns: [
       C('reference_number'), emb('Student', 'students', 'full_name'), C('certificate_type'),
       emb('Template', 'certificate_templates', 'name'), C('issued_date', { type: 'date' }), C('status', { type: 'status' }),
-    ],
-  },
-  'student-id-cards': {
-    api: '/student-id-cards', perm: 'students', readonly: true, search: 'verification_code',
-    filter: { student_id: 'students' },
-    columns: [
-      C('verification_code'), emb('Student', 'students', 'full_name'),
-      emb('Admission no.', 'students', 'admission_number'), emb('Class', 'classes', 'name'),
-      C('academic_year'), C('created_at', { type: 'datetime' }),
     ],
   },
   'assignment-submissions': {
