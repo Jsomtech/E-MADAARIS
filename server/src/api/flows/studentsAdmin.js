@@ -9,9 +9,15 @@ import { requirePermission } from '../../middleware/rbac.js';
 import { ApiError } from '../../middleware/error.js';
 import { audit } from '../../services/audit.js';
 import { checkEntitlement } from '../../services/entitlement.js';
-import { admissionNumberSequence, formatAdmissionNumber } from '../../services/scopes.js';
-import { provisionStudentAccounts } from '../../services/studentAccounts.js';
+import { admissionNumberSequence, formatAdmissionNumber, isPortalOnly } from '../../services/scopes.js';
+import { provisionStudentAccounts, setStudentPassword, studentInitialPassword } from '../../services/studentAccounts.js';
 import { studentsProfileColumns } from '../../services/schemaSupport.js';
+import { attendanceByStudent } from '../../services/studentMetrics.js';
+import { buildStudentPack } from '../../services/studentPack.js';
+import { credentialFlags, getIssuedCredential } from '../../services/credentialVault.js';
+import { temporaryPassword } from '../../services/authIdentity.js';
+import { sanitizeSearch } from '../../core/crud.js';
+import { assertSchoolRefs } from '../../services/tenantRefs.js';
 import { IMAGE_MIME, sniffImage } from '../../core/images.js';
 
 export const studentAdminRouter = Router();
@@ -285,10 +291,10 @@ async function loadSchoolAndYear(req) {
   return { schoolName: school?.school_name || req.auth.school?.school_name || 'School', seq };
 }
 
-/* ── Academic years for the admissions desk ───────────────────── */
-// Registrars can enrol students without timetable.view, so the generic /academic-years
-// list is not readable for them; this projection is scoped to admissions work.
-studentAdminRouter.get('/academic-years', requirePermission('students.create', 'students.edit'), async (req, res, next) => {
+/* ── Academic years for the admissions desk & student records ─── */
+// Registrars and teachers can filter students without timetable.view, so the generic
+// /academic-years list may be unreadable for them; this projection is scoped to student work.
+studentAdminRouter.get('/academic-years', requirePermission('students.view', 'students.create', 'students.edit'), async (req, res, next) => {
   try {
     const { data, error } = await requireDb().from('academic_years')
       .select('id, name, start_date, end_date, is_current')
@@ -296,6 +302,113 @@ studentAdminRouter.get('/academic-years', requirePermission('students.create', '
       .order('name', { ascending: false });
     if (error) throw new ApiError(500, error.message);
     res.json({ data: data || [], total: (data || []).length });
+  } catch (e) { next(e); }
+});
+
+/* ── Parent account options for student registration/editing ─── */
+studentAdminRouter.get('/guardians-options', requirePermission('students.view', 'students.create', 'students.edit'), async (req, res, next) => {
+  try {
+    if (isPortalOnly(req.auth)) throw new ApiError(403, 'Not available in the student/parent portal');
+    const { data, error } = await requireDb().from('guardians')
+      .select('id, full_name, phone, relationship')
+      .eq('school_id', req.auth.schoolId)
+      .order('full_name')
+      .limit(500);
+    if (error) throw new ApiError(500, error.message);
+    res.json({ data: data || [] });
+  } catch (e) { next(e); }
+});
+
+/* ── Enriched Student Records list ────────────────────────────── */
+const UUID_Z = z.string().uuid();
+const VALID_STATUSES = new Set(['active', 'inactive', 'transferred', 'withdrawn', 'graduated']);
+
+studentAdminRouter.get('/records', requirePermission('students.view'), async (req, res, next) => {
+  try {
+    if (isPortalOnly(req.auth)) throw new ApiError(403, 'Not available in the student/parent portal');
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 25));
+
+    let q = supabase.from('students')
+      .select('*, classes(id, name), sections(id, name), academic_years(id, name, is_current)', { count: 'exact' })
+      .eq('school_id', schoolId);
+
+    if (req.query.academic_year_id) {
+      q = q.eq('academic_year_id', UUID_Z.parse(req.query.academic_year_id));
+    }
+    if (req.query.class_id) {
+      q = q.eq('class_id', UUID_Z.parse(req.query.class_id));
+    }
+    if (req.query.status && VALID_STATUSES.has(String(req.query.status))) {
+      q = q.eq('status', String(req.query.status));
+    }
+    if (req.query.q) {
+      const hasProfile = await studentsProfileColumns();
+      const cols = hasProfile
+        ? ['first_name', 'middle_name', 'last_name', 'admission_number', 'hemis_id', 'phone']
+        : ['first_name', 'middle_name', 'last_name', 'admission_number'];
+      const term = `%${sanitizeSearch(req.query.q)}%`;
+      if (term !== '%%') q = q.or(cols.map((c) => `${c}.ilike.${term}`).join(','));
+    }
+
+    const sortMode = String(req.query.sort || 'newest');
+    if (sortMode === 'admission_asc') {
+      q = q.order('admission_number', { ascending: true });
+    } else if (sortMode === 'name_asc') {
+      q = q.order('first_name', { ascending: true });
+    } else {
+      q = q.order('created_at', { ascending: false }).order('admission_number', { ascending: true });
+    }
+
+    const { data: rows, count, error } = await q.range((page - 1) * pageSize, page * pageSize - 1);
+    if (error) throw new ApiError(500, error.message);
+
+    const students = rows || [];
+    const ids = students.map((s) => s.id);
+    let guardianLinks = [];
+    let attendance = {};
+    if (ids.length) {
+      const [gRes, att] = await Promise.all([
+        supabase.from('student_guardians')
+          .select('student_id, guardian_id, relationship, is_primary, guardians(id, full_name, phone, relationship)')
+          .eq('school_id', schoolId).in('student_id', ids),
+        attendanceByStudent(schoolId, ids),
+      ]);
+      guardianLinks = gRes.data || [];
+      attendance = att;
+    }
+
+    const guardiansByStudent = new Map();
+    for (const link of guardianLinks) {
+      if (!link.guardians) continue;
+      const list = guardiansByStudent.get(link.student_id) || [];
+      list.push({
+        id: link.guardians.id,
+        full_name: link.guardians.full_name,
+        phone: link.guardians.phone || null,
+        relationship: link.relationship || link.guardians.relationship || 'parent',
+        is_primary: Boolean(link.is_primary),
+      });
+      guardiansByStudent.set(link.student_id, list);
+    }
+
+    const enriched = students.map((row) => {
+      const list = guardiansByStudent.get(row.id) || [];
+      const primary = list.find((g) => g.is_primary) || list[0] || null;
+      return {
+        ...row,
+        has_login: Boolean(row.user_id),
+        guardian_id: primary?.id || null,
+        guardian_relationship: primary?.relationship || null,
+        primary_guardian: primary,
+        guardians: list,
+        attendance_percent: attendance[row.id] ?? null,
+      };
+    });
+
+    res.json({ data: enriched, total: count ?? enriched.length, page, pageSize });
   } catch (e) { next(e); }
 });
 
@@ -639,5 +752,137 @@ studentAdminRouter.post('/photo', requirePermission('students.create', 'students
     if (error) throw new ApiError(502, `Photo upload failed: ${error.message}`);
     const { data } = supabase.storage.from(PHOTO_BUCKET).getPublicUrl(path);
     res.status(201).json({ data: { url: data.publicUrl, path } });
+  } catch (e) { next(e); }
+});
+
+/* ── Student full record pack (profile, results, guardians, attendance) ── */
+studentAdminRouter.get('/:id/pack', requirePermission('students.view'), async (req, res, next) => {
+  try {
+    if (isPortalOnly(req.auth)) throw new ApiError(403, 'Not available in the student/parent portal');
+    const id = UUID_Z.parse(req.params.id);
+    const pack = await buildStudentPack(req.auth.schoolId, id, { issuedBy: req.auth.fullName });
+    res.json({ data: pack });
+  } catch (e) { next(e); }
+});
+
+/* ── Admin-managed student password reveal & reset ─────────────────────── */
+studentAdminRouter.get('/:id/credential', requirePermission('students.edit', 'users.edit'), async (req, res, next) => {
+  try {
+    if (isPortalOnly(req.auth)) throw new ApiError(403, 'Not available in the student/parent portal');
+    const id = UUID_Z.parse(req.params.id);
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+
+    const { data: student, error } = await supabase.from('students')
+      .select('id, user_id, admission_number, full_name, first_name, last_name')
+      .eq('id', id).eq('school_id', schoolId).maybeSingle();
+    if (error) throw new ApiError(500, error.message);
+    if (!student) throw new ApiError(404, 'Student not found in this school.');
+    if (!student.user_id) {
+      throw new ApiError(404, 'No login has been created for this student yet. Open Edit Student or Set Password to issue one.');
+    }
+
+    const { data: su } = await supabase.from('school_users')
+      .select('id, auth_user_id, email').eq('id', student.user_id).eq('school_id', schoolId).maybeSingle();
+    if (!su?.auth_user_id) {
+      throw new ApiError(404, 'No login identity is linked to this student yet.');
+    }
+
+    const issued = await getIssuedCredential(su.auth_user_id, { schoolId, membershipId: su.id });
+    if (issued?.password) {
+      await audit(req, {
+        module: 'students', action: 'credential_viewed', recordId: student.id,
+        summary: `${student.admission_number} (student password revealed)`,
+      });
+      res.set('Cache-Control', 'no-store');
+      return res.json({ data: { password: issued.password, issued_at: issued.issuedAt, source: 'issued' } });
+    }
+
+    const flags = await credentialFlags(su.auth_user_id);
+    if (flags.mustChangePassword && student.admission_number) {
+      const initial = studentInitialPassword(student.admission_number);
+      await audit(req, {
+        module: 'students', action: 'credential_viewed', recordId: student.id,
+        summary: `${student.admission_number} (initial ID password revealed)`,
+      });
+      res.set('Cache-Control', 'no-store');
+      return res.json({ data: { password: initial, source: 'student-id' } });
+    }
+
+    throw new ApiError(404, 'This student set their own password, so it is private. Set or generate a new password to manage it here.');
+  } catch (e) { next(e); }
+});
+
+studentAdminRouter.post('/:id/password', requirePermission('students.edit', 'users.edit'), async (req, res, next) => {
+  try {
+    if (isPortalOnly(req.auth)) throw new ApiError(403, 'Not available in the student/parent portal');
+    const id = UUID_Z.parse(req.params.id);
+    const body = z.object({
+      password: z.string().trim().min(6).max(128).optional(),
+      generate: z.boolean().optional(),
+    }).refine((v) => Boolean(v.password) !== Boolean(v.generate), {
+      message: 'Provide a password (min 6 characters) or ask the server to generate one.',
+    }).parse(req.body || {});
+
+    const nextPassword = body.generate ? temporaryPassword() : body.password;
+    const result = await setStudentPassword({ schoolId: req.auth.schoolId, studentId: id, password: nextPassword });
+    if (!result) throw new ApiError(404, 'Student not found in this school.');
+
+    await audit(req, {
+      module: 'students', action: 'password_reset', recordId: id,
+      summary: `${result.student.admission_number} (admin-managed student password updated)`,
+    });
+    res.set('Cache-Control', 'no-store');
+    res.json({ data: { ok: true, password: result.password } });
+  } catch (e) { next(e); }
+});
+
+/* ── Link or clear a student's primary parent account ──────────────────── */
+studentAdminRouter.put('/:id/guardian', requirePermission('students.create', 'students.edit', 'guardians.edit'), async (req, res, next) => {
+  try {
+    if (isPortalOnly(req.auth)) throw new ApiError(403, 'Not available in the student/parent portal');
+    const id = UUID_Z.parse(req.params.id);
+    const body = z.object({
+      guardian_id: z.string().uuid().nullable(),
+      relationship: z.string().trim().max(32).optional(),
+    }).parse(req.body || {});
+
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+    const { data: student } = await supabase.from('students').select('id')
+      .eq('id', id).eq('school_id', schoolId).maybeSingle();
+    if (!student) throw new ApiError(404, 'Student not found in this school.');
+
+    await assertSchoolRefs(schoolId, { guardian_id: body.guardian_id }, { guardian_id: 'guardians' });
+
+    if (!body.guardian_id) {
+      const { error: delAllErr } = await supabase.from('student_guardians')
+        .delete().eq('school_id', schoolId).eq('student_id', id);
+      if (delAllErr) throw new ApiError(500, delAllErr.message);
+      return res.json({ data: { guardian_id: null, primary_guardian: null } });
+    }
+
+    const { error: demoteErr } = await supabase.from('student_guardians')
+      .update({ is_primary: false }).eq('school_id', schoolId).eq('student_id', id).eq('is_primary', true);
+    if (demoteErr) throw new ApiError(500, demoteErr.message);
+
+    const { data: guardian } = await supabase.from('guardians')
+      .select('id, full_name, relationship').eq('id', body.guardian_id).eq('school_id', schoolId).maybeSingle();
+    if (!guardian) throw new ApiError(400, 'Parent account does not belong to this school.');
+
+    const { error: linkErr } = await supabase.from('student_guardians').upsert({
+      school_id: schoolId,
+      student_id: id,
+      guardian_id: guardian.id,
+      relationship: body.relationship || guardian.relationship || 'parent',
+      is_primary: true,
+    }, { onConflict: 'student_id,guardian_id' });
+    if (linkErr) throw new ApiError(500, linkErr.message);
+
+    await audit(req, {
+      module: 'students', action: 'guardian_linked', recordId: id,
+      summary: `Primary parent set to ${guardian.full_name}`,
+    });
+    return res.json({ data: { guardian_id: guardian.id, primary_guardian: guardian } });
   } catch (e) { next(e); }
 });

@@ -7,6 +7,9 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { PageHeader, StatCard, Spinner, ErrorState, EmptyState, Badge, money, dateOnly } from '../../components/ui/Basics.jsx';
 import { DoughnutView } from '../../components/ui/Charts.jsx';
 import BrandLogo from '../../components/brand/BrandLogo.jsx';
+import {
+  lessonLiveStatus, nowMinutes, periodTime, subjectColor, todayName,
+} from '../../components/timetable/timetableUtils.js';
 
 export default function StudentDashboard() {
   const { t } = useTranslation();
@@ -131,22 +134,30 @@ export default function StudentDashboard() {
                     </tr>
                   </thead>
                   <tbody>
-                    {timetable.map((p, index) => (
-                      <tr key={p.id}>
-                        <td><span className="sn-chip">{index + 1}</span></td>
-                        <td>
-                          <div className="fw-semibold">{p.subjects?.name || '—'}</div>
-                          <div className="small text-muted">{p.timetable_periods?.name || ''}</div>
-                        </td>
-                        <td>{p.school_users?.full_name || <span className="text-muted">—</span>}</td>
-                        <td className="text-end">
-                          <span className="time-chip">
-                            <Clock size={13} />
-                            {String(p.timetable_periods?.start_time || '').slice(0, 5) || '—'} – {String(p.timetable_periods?.end_time || '').slice(0, 5) || '—'}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    {timetable.map((p, index) => {
+                      const palette = subjectColor(p.subject_id || p.subjects?.name);
+                      const isNow = lessonLiveStatus(todayName(), p.timetable_periods, todayName(), nowMinutes()) === 'now';
+                      return (
+                        <tr key={p.id} className={isNow ? 'is-now' : undefined}>
+                          <td><span className="sn-chip">{index + 1}</span></td>
+                          <td>
+                            <div className="d-flex align-items-center gap-2">
+                              <span className="tt-subject-dot" style={{ background: palette.accent }} />
+                              <span className="fw-semibold">{p.subjects?.name || '—'}</span>
+                              {isNow && <span className="now-pill">{t('sections.now', { defaultValue: 'Now' })}</span>}
+                            </div>
+                            <div className="small text-muted">{p.timetable_periods?.name || ''}</div>
+                          </td>
+                          <td>{p.school_users?.full_name || <span className="text-muted">—</span>}</td>
+                          <td className="text-end">
+                            <span className="time-chip">
+                              <Clock size={13} />
+                              {periodTime(p.timetable_periods)}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

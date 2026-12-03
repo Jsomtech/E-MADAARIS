@@ -4,6 +4,9 @@ import { Link } from 'react-router-dom';
 import { Users, CalendarClock, ClipboardList, PenSquare, BookOpen, CheckCircle2 } from 'lucide-react';
 import { useApi } from '../../hooks/useApi.js';
 import { PageHeader, StatCard, Spinner, ErrorState, EmptyState, Badge, StatusBadge, dateOnly } from '../../components/ui/Basics.jsx';
+import {
+  lessonLiveStatus, nowMinutes, periodTime, subjectColor, todayName,
+} from '../../components/timetable/timetableUtils.js';
 
 export default function TeacherDashboard() {
   const { t } = useTranslation();
@@ -46,15 +49,24 @@ export default function TeacherDashboard() {
               <Link to="/m/timetable-entries" className="small">{t('common.viewAll')}</Link>
             </div>
             {timetable.length === 0 && <EmptyState title={t('dashboards.noPeriodsToday', { defaultValue: 'No periods scheduled today' })} />}
-            {timetable.map((p) => (
-              <div key={p.id} className="d-flex justify-content-between border-bottom py-2 small">
-                <div>
-                  <span className="fw-semibold">{p.subjects?.name || '—'}</span>
-                  <span className="text-muted"> · {p.classrooms?.name || '—'}</span>
+            {timetable.map((p) => {
+              const palette = subjectColor(p.subject_id || p.subjects?.name);
+              const isNow = lessonLiveStatus(todayName(), p.timetable_periods, todayName(), nowMinutes()) === 'now';
+              return (
+                <div key={p.id} className={`d-flex justify-content-between align-items-center border-bottom py-2 small ${isNow ? 'tt-dash-now' : ''}`}>
+                  <div className="d-flex align-items-center gap-2 min-width-0">
+                    <span className="tt-subject-dot" style={{ background: palette.accent }} />
+                    <div className="min-width-0 text-truncate">
+                      <span className="fw-semibold">{p.subjects?.name || '—'}</span>
+                      {p.classes?.name && <span className="text-muted"> · {p.classes.name}</span>}
+                      {p.classrooms?.name && <span className="text-muted"> · {p.classrooms.name}</span>}
+                    </div>
+                    {isNow && <span className="now-pill">{t('sections.now', { defaultValue: 'Now' })}</span>}
+                  </div>
+                  <span className="text-muted tabular-nums white-space-nowrap ms-2">{periodTime(p.timetable_periods)}</span>
                 </div>
-                <span className="text-muted tabular-nums">{p.timetable_periods?.start_time || '—'} – {p.timetable_periods?.end_time || '—'}</span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 

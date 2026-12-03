@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Activity, Ban, BookOpen, CalendarDays, ExternalLink, FileCheck2, GraduationCap, Info, Mail, MapPin, Phone, ReceiptText, RefreshCw, ShieldAlert, Star, User, Users } from 'lucide-react';
+import { Activity, Ban, BookOpen, CalendarDays, FileCheck2, GraduationCap, Info, Mail, MapPin, Phone, ReceiptText, RefreshCw, ShieldAlert, Star, User, Users } from 'lucide-react';
 import { useApi } from '../../hooks/useApi.js';
 import DataTable from '../../components/ui/DataTable.jsx';
 import { Badge, EmptyState, ErrorState, PageHeader, StatusBadge, dateOnly } from '../../components/ui/Basics.jsx';
@@ -265,9 +265,8 @@ export default function MyChildrenPage() {
                     </Link>
                   ) : null}
                   {can('timetable.view') ? (
-                    <Link to="/m/timetable-entries" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1">
+                    <Link to={`/school/my-timetable?student_id=${student.id}`} className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1">
                       <CalendarDays size={14} /> {t('sections.timetable', { defaultValue: 'Timetable' })}
-                      <ExternalLink size={12} />
                     </Link>
                   ) : null}
                 </div>

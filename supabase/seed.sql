@@ -40,7 +40,7 @@ declare k text; begin
     'platform.audit.view','platform.settings.manage'
   ] loop
     insert into platform_permissions (permission_key, module, description)
-    values (k, split_part(k,'.','2'), k) on conflict (permission_key) do nothing;
+    values (k, split_part(k,'.',2), k) on conflict (permission_key) do nothing;
   end loop;
 end $$;
 
@@ -68,8 +68,9 @@ on conflict do nothing;
 
 -- 4) Feature entitlements per plan ---------------------------------------------------
 do $$
-declare pid uuid; fname text;
-declare features text[] := array[
+declare
+  pid uuid;
+  features text[] := array[
   'students.management','teachers.management','classes.subjects','attendance',
   'examinations','results','fees','parent.portal','digital.learning',
   'advanced.analytics','certificates','library','discipline','transport','hr'

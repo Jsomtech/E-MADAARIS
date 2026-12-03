@@ -59,7 +59,7 @@ export default function ClearancesPage({ query = {} }) {
         subtitle={t('modules.clearancesHint', { defaultValue: 'A clearance follows the fee status automatically: once every examination fee is paid the row moves to pending verification, and a bursar clears or blocks it here.' })}
         actions={(
           <>
-            <Link className="btn btn-outline-secondary btn-sm" to="/m/finance-payments">{t('modules.finance-payments', { defaultValue: 'Fee payments' })}</Link>
+            <Link className="btn btn-outline-secondary btn-sm" to="/m/fee-management">{t('modules.fee-management', { defaultValue: 'Fee Management' })}</Link>
             <button className="btn btn-outline-secondary btn-sm d-flex align-items-center gap-1" onClick={list.reload}>
               <RefreshCw size={14} /> {t('common.refresh')}
             </button>

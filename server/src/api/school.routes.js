@@ -7,13 +7,15 @@ import { ApiError } from '../middleware/error.js';
 import { requirePermission } from '../middleware/rbac.js';
 import { audit } from '../services/audit.js';
 import { derivePrimaryRole, assignRole } from '../services/provisioning.js';
-import { visibleStudentIds } from '../services/scopes.js';
+import { isPortalOnly, portalClassIds, visibleStudentIds } from '../services/scopes.js';
 import { sendMail } from '../services/mailer.js';
 import { sanitizeSearch } from '../core/crud.js';
 import { IMAGE_MIME, sniffImage } from '../core/images.js';
 import { credentialFlags, getIssuedCredential, setIssuedCredential } from '../services/credentialVault.js';
 import { createBackup, listBackups, getBackupPayload } from '../services/backups.js';
 import { clearSchoolData } from '../services/schoolData.js';
+import { TRASH_MODULE } from '../services/trash.js';
+import { assertSchoolRefs } from '../services/tenantRefs.js';
 import { reclaimIdentity, temporaryPassword } from '../services/authIdentity.js';
 import { listTeacherStaff } from '../services/staffRoles.js';
 import { sendAccountConfirmation } from '../services/accountEmails.js';
@@ -934,27 +936,315 @@ schoolRouter.get('/dashboard', requirePermission('school.view', 'students.view',
   } catch (e) { next(e); }
 });
 
-// ── The signed-in student's own weekly timetable ────────────────
+const TIMETABLE_DAYS = ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+const TIMETABLE_SELECT = 'id, school_id, class_id, subject_id, teacher_id, classroom_id, day_of_week, period_id, academic_year_id, classes(name), subjects(name, code), timetable_periods(id, name, start_time, end_time, sort_order), classrooms(name, capacity), school_users!timetable_entries_teacher_id_fkey(id, full_name, avatar_url)';
+
+function sortTimetableEntries(rows) {
+  return [...(rows || [])].sort((a, b) => {
+    const byDay = TIMETABLE_DAYS.indexOf(a.day_of_week) - TIMETABLE_DAYS.indexOf(b.day_of_week);
+    if (byDay) return byDay;
+    const at = String(a.timetable_periods?.start_time || '');
+    const bt = String(b.timetable_periods?.start_time || '');
+    return at.localeCompare(bt) || (Number(a.timetable_periods?.sort_order) || 0) - (Number(b.timetable_periods?.sort_order) || 0);
+  });
+}
+
+function sortPeriods(rows) {
+  return [...(rows || [])].sort((a, b) => {
+    const at = String(a.start_time || '99:99');
+    const bt = String(b.start_time || '99:99');
+    return at.localeCompare(bt) || (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0);
+  });
+}
+
+// ── The signed-in student, parent or teacher's personal weekly timetable ──
 schoolRouter.get('/me/timetable', async (req, res, next) => {
   try {
     const supabase = requireDb();
-    const { data: student, error } = await supabase.from('students')
-      .select('id, class_id, section_id, classes(name), sections(name)')
-      .eq('school_id', req.auth.schoolId).eq('user_id', req.auth.userId).maybeSingle();
+    const schoolId = req.auth.schoolId;
+
+    const [{ data: periods }, { data: settings }] = await Promise.all([
+      supabase.from('timetable_periods').select('*').eq('school_id', schoolId).limit(200),
+      supabase.from('school_settings').select('school_working_days, timezone').eq('school_id', schoolId).maybeSingle(),
+    ]);
+    const sortedPeriods = sortPeriods(periods);
+    const workingDays = settings?.school_working_days || ['Sat', 'Sun', 'Mon', 'Tue', 'Wed'];
+    const timezone = settings?.timezone || 'Africa/Mogadishu';
+
+    const { data: ownStudent, error } = await supabase.from('students')
+      .select('id, full_name, first_name, last_name, admission_number, class_id, section_id, classes(name), sections(name)')
+      .eq('school_id', schoolId).eq('user_id', req.auth.userId).maybeSingle();
     if (error) throw new ApiError(500, error.message);
-    if (!student) { res.json({ data: { student: null, entries: [] } }); return; }
-    const { data, error: entryError } = await supabase.from('timetable_entries')
-      .select('id, day_of_week, subjects(name), timetable_periods(name, start_time, end_time, sort_order), school_users!timetable_entries_teacher_id_fkey(full_name), classrooms(name)')
-      .eq('school_id', req.auth.schoolId)
-      .eq('class_id', student.class_id || '00000000-0000-0000-0000-000000000000');
-    if (entryError) throw new ApiError(500, entryError.message);
-    const order = ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
-    const entries = (data || []).sort((a, b) => {
-      const byDay = order.indexOf(a.day_of_week) - order.indexOf(b.day_of_week);
-      if (byDay) return byDay;
-      return String(a.timetable_periods?.start_time || '').localeCompare(String(b.timetable_periods?.start_time || ''));
+
+    if (ownStudent) {
+      const { data, error: entryError } = await supabase.from('timetable_entries')
+        .select(TIMETABLE_SELECT)
+        .eq('school_id', schoolId)
+        .eq('class_id', ownStudent.class_id || '00000000-0000-0000-0000-000000000000');
+      if (entryError) throw new ApiError(500, entryError.message);
+      res.json({
+        data: {
+          mode: 'student',
+          student: ownStudent,
+          children: [ownStudent],
+          entries: sortTimetableEntries(data),
+          periods: sortedPeriods,
+          workingDays,
+          timezone,
+        },
+      });
+      return;
+    }
+
+    // Parent / guardian fallback: show linked children's class timetables
+    const visibleIds = await visibleStudentIds(req.auth);
+    if (visibleIds && visibleIds.length) {
+      const { data: children, error: childErr } = await supabase.from('students')
+        .select('id, full_name, first_name, last_name, admission_number, class_id, section_id, classes(name), sections(name)')
+        .eq('school_id', schoolId).in('id', visibleIds).order('full_name');
+      if (childErr) throw new ApiError(500, childErr.message);
+      const list = children || [];
+      const requestedId = String(req.query.student_id || '');
+      const activeChild = list.find((c) => c.id === requestedId) || list[0] || null;
+      let entries = [];
+      if (activeChild?.class_id) {
+        const { data, error: entryError } = await supabase.from('timetable_entries')
+          .select(TIMETABLE_SELECT).eq('school_id', schoolId).eq('class_id', activeChild.class_id);
+        if (entryError) throw new ApiError(500, entryError.message);
+        entries = sortTimetableEntries(data);
+      }
+      res.json({
+        data: { mode: 'parent', student: activeChild, children: list, entries, periods: sortedPeriods, workingDays, timezone },
+      });
+      return;
+    }
+
+    // Teacher personal timetable fallback
+    const { data: teacherRows, error: tErr } = await supabase.from('timetable_entries')
+      .select(TIMETABLE_SELECT).eq('school_id', schoolId).eq('teacher_id', req.auth.userId);
+    if (tErr) throw new ApiError(500, tErr.message);
+    if ((teacherRows || []).length > 0 || req.auth.roles?.includes('teacher')) {
+      res.json({
+        data: {
+          mode: 'teacher',
+          student: null,
+          children: [],
+          entries: sortTimetableEntries(teacherRows),
+          periods: sortedPeriods,
+          workingDays,
+          timezone,
+        },
+      });
+      return;
+    }
+
+    res.json({ data: { mode: 'none', student: null, children: [], entries: [], periods: sortedPeriods, workingDays, timezone } });
+  } catch (e) { next(e); }
+});
+
+// ── Full school timetable board (supports class, teacher & room perspectives + clash detection) ──
+schoolRouter.get('/timetable/board', requirePermission('timetable.view'), async (req, res, next) => {
+  try {
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+    const portalOnly = isPortalOnly(req.auth);
+    const allowedClassIds = portalOnly ? await portalClassIds(req.auth) : null;
+    const safeClassIds = allowedClassIds && allowedClassIds.length
+      ? allowedClassIds
+      : ['00000000-0000-0000-0000-000000000000'];
+
+    let classQuery = supabase.from('classes').select('id, name, level, capacity, room, teacher_id').eq('school_id', schoolId).order('level').order('name').limit(500);
+    let entryQuery = supabase.from('timetable_entries').select(TIMETABLE_SELECT).eq('school_id', schoolId).limit(5000);
+    if (portalOnly) {
+      classQuery = classQuery.in('id', safeClassIds);
+      entryQuery = entryQuery.in('class_id', safeClassIds);
+    }
+
+    const [
+      { data: classes, error: ce },
+      { data: periods, error: pe },
+      { data: entries, error: ee },
+      { data: subjects, error: se },
+      { data: classrooms, error: re },
+      { data: classSubjects, error: cse },
+      { data: academicYears, error: ye },
+      { data: settings },
+      teachers,
+    ] = await Promise.all([
+      classQuery,
+      supabase.from('timetable_periods').select('*').eq('school_id', schoolId).limit(200),
+      entryQuery,
+      supabase.from('subjects').select('id, name, code').eq('school_id', schoolId).order('name').limit(500),
+      supabase.from('classrooms').select('id, name, capacity').eq('school_id', schoolId).order('name').limit(500),
+      supabase.from('class_subjects').select('id, class_id, subject_id, subjects(name)').eq('school_id', schoolId).limit(2000),
+      supabase.from('academic_years').select('id, name, is_current').eq('school_id', schoolId).order('created_at', { ascending: false }).limit(50),
+      supabase.from('school_settings').select('school_working_days, timezone, academic_year_id').eq('school_id', schoolId).maybeSingle(),
+      portalOnly ? Promise.resolve([]) : listTeacherStaff(schoolId),
+    ]);
+
+    const err = ce || pe || ee || se || re || cse || ye;
+    if (err) throw new ApiError(500, err.message);
+
+    res.json({
+      data: {
+        classes: classes || [],
+        periods: sortPeriods(periods),
+        entries: sortTimetableEntries(entries),
+        subjects: subjects || [],
+        classrooms: classrooms || [],
+        classSubjects: portalOnly
+          ? (classSubjects || []).filter((cs) => safeClassIds.includes(cs.class_id))
+          : (classSubjects || []),
+        academicYears: academicYears || [],
+        teachers: teachers || [],
+        settings: {
+          school_working_days: settings?.school_working_days || ['Sat', 'Sun', 'Mon', 'Tue', 'Wed'],
+          timezone: settings?.timezone || 'Africa/Mogadishu',
+          academic_year_id: settings?.academic_year_id || null,
+        },
+      },
     });
-    res.json({ data: { student, entries } });
+  } catch (e) { next(e); }
+});
+
+// ── Copy one day's lessons for a class onto one or more target days ──
+schoolRouter.post('/timetable/copy-day', requirePermission('timetable.manage', 'school.edit'), async (req, res, next) => {
+  try {
+    const dayEnum = z.enum(['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']);
+    const body = z.object({
+      class_id: z.string().uuid(),
+      source_day: dayEnum,
+      target_days: z.array(dayEnum).min(1).max(7),
+      overwrite: z.boolean().optional().default(false),
+    }).parse(req.body);
+
+    const targets = [...new Set(body.target_days.filter((d) => d !== body.source_day))];
+    if (!targets.length) throw new ApiError(400, 'Choose at least one destination day different from the source day.');
+
+    const schoolId = req.auth.schoolId;
+    await assertSchoolRefs(schoolId, { class_id: body.class_id }, { class_id: 'classes' });
+    const supabase = requireDb();
+
+    const { data: sourceRows, error: srcErr } = await supabase.from('timetable_entries')
+      .select('class_id, subject_id, teacher_id, classroom_id, period_id, academic_year_id')
+      .eq('school_id', schoolId).eq('class_id', body.class_id).eq('day_of_week', body.source_day);
+    if (srcErr) throw new ApiError(500, srcErr.message);
+    if (!sourceRows?.length) throw new ApiError(400, `${body.source_day} has no lessons to copy.`);
+
+    const { data: existingRows, error: exErr } = await supabase.from('timetable_entries')
+      .select('id, day_of_week, period_id')
+      .eq('school_id', schoolId).eq('class_id', body.class_id).in('day_of_week', targets);
+    if (exErr) throw new ApiError(500, exErr.message);
+
+    const existingMap = new Map((existingRows || []).map((r) => [`${r.day_of_week}|${r.period_id}`, r.id]));
+    const toInsert = [];
+    const toReplaceIds = [];
+    let skipped = 0;
+
+    for (const targetDay of targets) {
+      for (const src of sourceRows) {
+        const key = `${targetDay}|${src.period_id}`;
+        const existingId = existingMap.get(key);
+        if (existingId && !body.overwrite) {
+          skipped += 1;
+          continue;
+        }
+        if (existingId && body.overwrite) toReplaceIds.push(existingId);
+        toInsert.push({
+          school_id: schoolId,
+          class_id: body.class_id,
+          subject_id: src.subject_id,
+          teacher_id: src.teacher_id || null,
+          classroom_id: src.classroom_id || null,
+          day_of_week: targetDay,
+          period_id: src.period_id,
+          academic_year_id: src.academic_year_id || null,
+        });
+      }
+    }
+
+    if (toReplaceIds.length) {
+      const { error: delErr } = await supabase.from('timetable_entries')
+        .delete().eq('school_id', schoolId).in('id', toReplaceIds);
+      if (delErr) throw new ApiError(500, delErr.message);
+    }
+
+    if (toInsert.length) {
+      const { error: insErr } = await supabase.from('timetable_entries').insert(toInsert);
+      if (insErr) throw new ApiError(500, insErr.message);
+    }
+
+    await audit(req, {
+      module: 'timetable',
+      action: 'copied_day',
+      recordId: body.class_id,
+      summary: `Copied ${sourceRows.length} lesson(s) from ${body.source_day} to ${targets.join(', ')}`,
+    });
+
+    res.json({ data: { copied: toInsert.length, skipped, replaced: toReplaceIds.length } });
+  } catch (e) { next(e); }
+});
+
+// ── Clear one class's timetable (or one day of that class), snapshotted to recycle bin ──
+schoolRouter.post('/timetable/clear-class', requirePermission('timetable.manage', 'school.edit'), async (req, res, next) => {
+  try {
+    const body = z.object({
+      class_id: z.string().uuid(),
+      day_of_week: z.enum(['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']).optional(),
+    }).parse(req.body);
+
+    const schoolId = req.auth.schoolId;
+    await assertSchoolRefs(schoolId, { class_id: body.class_id }, { class_id: 'classes' });
+    const supabase = requireDb();
+
+    let q = supabase.from('timetable_entries').select('*').eq('school_id', schoolId).eq('class_id', body.class_id);
+    if (body.day_of_week) q = q.eq('day_of_week', body.day_of_week);
+    const { data: rows, error: readErr } = await q;
+    if (readErr) throw new ApiError(500, readErr.message);
+    if (!rows?.length) {
+      res.json({ data: { rows: 0, snapshotId: null } });
+      return;
+    }
+
+    const { data: cls } = await supabase.from('classes').select('name').eq('id', body.class_id).maybeSingle();
+    const scopeLabel = body.day_of_week ? `${cls?.name || 'Class'} · ${body.day_of_week}` : (cls?.name || 'Class');
+    const snapshotId = randomUUID();
+    const { error: snapErr } = await supabase.from('audit_logs').insert({
+      school_id: schoolId,
+      user_id: req.auth.userId || null,
+      user_scope: req.auth.type || 'school',
+      action: 'deleted',
+      module: TRASH_MODULE,
+      record_id: snapshotId,
+      summary: `Timetable (${scopeLabel}, ${rows.length} lessons) · cleared`,
+      metadata: {
+        trash: true,
+        table: 'timetable_entries',
+        module: 'timetable',
+        label: `Timetable · ${scopeLabel} (${rows.length} lessons)`,
+        rows: rows.length,
+        bulk: { timetable_entries: rows },
+      },
+    });
+    if (snapErr) throw new ApiError(500, snapErr.message);
+
+    let delQ = supabase.from('timetable_entries').delete().eq('school_id', schoolId).eq('class_id', body.class_id);
+    if (body.day_of_week) delQ = delQ.eq('day_of_week', body.day_of_week);
+    const { error: delErr } = await delQ;
+    if (delErr) {
+      await supabase.from('audit_logs').delete().eq('id', snapshotId).eq('module', TRASH_MODULE);
+      throw new ApiError(500, delErr.message);
+    }
+
+    await audit(req, {
+      module: 'timetable',
+      action: 'cleared_class',
+      recordId: body.class_id,
+      summary: `Cleared ${rows.length} lesson(s) for ${scopeLabel}`,
+      metadata: { snapshotId },
+    });
+
+    res.json({ data: { rows: rows.length, snapshotId } });
   } catch (e) { next(e); }
 });
 

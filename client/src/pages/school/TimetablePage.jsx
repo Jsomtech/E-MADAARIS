@@ -1,47 +1,38 @@
 /**
- * Class timetable builder. Pick a class and a day, then fill the periods in order
- * (1st Arabic, 2nd English …). Each select saves immediately; clearing a subject
- * removes that day's lesson. Periods are shared by every class and managed here too.
+ * Master Timetable Workspace:
+ *  - Perspectives: By Class, By Teacher, By Classroom
+ *  - Views: Weekly Matrix Grid (all days × periods + breaks) & Day Editor (rapid inline entry)
+ *  - Live school-wide conflict detection (double-booked teachers or classrooms)
+ *  - Tools: Period Manager, Copy Day Schedule, Safe Per-Class Clear, Print / Export
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'react-toastify';
 import {
-  CalendarDays, Check, Clock, DoorOpen, Loader2, Pencil, Plus, RefreshCw, ShieldAlert, Trash2, X,
+  AlertTriangle, Building2, CalendarDays, CheckCircle2, Clock, Coffee, Copy,
+  DoorOpen, GraduationCap, LayoutGrid, ListOrdered, Loader2, Pencil, Plus,
+  Printer, RefreshCw, Trash2, UserRound, Users, X,
 } from 'lucide-react';
-import { apiDelete, apiPatch, apiPost, apiSweep, sweepFailure } from '../../api/client.js';
+import { apiDelete, apiPatch, apiPost } from '../../api/client.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
-import { ConfirmDialog, Modal } from '../../components/ui/Modal.jsx';
+import { ConfirmDialog } from '../../components/ui/Modal.jsx';
 import { EmptyState, ErrorState, PageHeader, Spinner } from '../../components/ui/Basics.jsx';
+import TimetableWeeklyGrid from '../../components/timetable/TimetableWeeklyGrid.jsx';
+import {
+  ClearTimetableModal, ConflictsModal, CopyDayModal, LessonModal,
+  NewClassroomModal, NewSubjectModal, PeriodsModal,
+} from '../../components/timetable/TimetableModals.jsx';
+import {
+  DAYS, DAY_LABEL, DAY_SHORT, analyzeTimetableConflicts, buildPeriodTimeline,
+  formatDuration, initials, lessonLiveStatus, nowMinutes, periodDurationMinutes,
+  periodTime, slotAvailability, sortPeriods, subjectColor, timeText, todayName, workingDaySet,
+} from '../../components/timetable/timetableUtils.js';
 
-// The database comment reads "Sat..Fri", so the Somali week starts on Saturday.
-const DAYS = ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
-const DAY_LABEL = {
-  Saturday: 'sections.daySat', Sunday: 'sections.daySun', Monday: 'sections.dayMon',
-  Tuesday: 'sections.dayTue', Wednesday: 'sections.dayWed', Thursday: 'sections.dayThu', Friday: 'sections.dayFri',
-};
-const DAY_SHORT = { Saturday: 'Sat', Sunday: 'Sun', Monday: 'Mon', Tuesday: 'Tue', Wednesday: 'Wed', Thursday: 'Thu', Friday: 'Fri' };
-
-const todayName = () => ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date().getDay()];
-const timeText = (value) => (value ? String(value).slice(0, 5) : '');
-
-const periodTime = (period) => {
-  const span = [timeText(period?.start_time), timeText(period?.end_time)].filter(Boolean).join(' – ');
-  return span || '—';
-};
-
-const periodLabel = (period) => {
-  const span = [timeText(period?.start_time), timeText(period?.end_time)].filter(Boolean).join('–');
-  return span ? `${period.name} · ${span}` : period.name;
-};
-
-const clock = (minutes) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
-
-export default function TimetablePage() {
+export default function TimetablePage({ initialPerspective = 'class', initialTeacherId = '' } = {}) {
   const { t } = useTranslation();
-  const { can } = useAuth();
+  const { can, profile } = useAuth();
   const [params, setParams] = useSearchParams();
 
   const mayWrite = can('school.edit') || can('timetable.manage')
@@ -50,41 +41,92 @@ export default function TimetablePage() {
   const canAddSubject = mayWrite && (can('students.create') || can('students.edit')
     || can('students.manage') || can('school.edit'));
 
+  const board = useApi('/school/timetable/board');
+  const data = board.data || {};
+
+  const [perspective, setPerspective] = useState(() => {
+    const fromUrl = params.get('view');
+    if (fromUrl === 'class' || fromUrl === 'teacher' || fromUrl === 'room') return fromUrl;
+    return initialPerspective;
+  });
+  const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'day'
+  const [showAllDays, setShowAllDays] = useState(false);
+
   const [classId, setClassId] = useState(params.get('class') || '');
+  const [teacherId, setTeacherId] = useState(params.get('teacher') || initialTeacherId || '');
+  const [classroomId, setClassroomId] = useState(params.get('room') || '');
   const [day, setDay] = useState(() => (DAYS.includes(todayName()) ? todayName() : DAYS[0]));
+
   const [saving, setSaving] = useState('');
   const [periodsOpen, setPeriodsOpen] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
+  const [copyOpen, setCopyOpen] = useState(false);
+  const [conflictsOpen, setConflictsOpen] = useState(false);
   const [removeTarget, setRemoveTarget] = useState(null);
-  const [newSubjectFor, setNewSubjectFor] = useState(null);
   const [lessonTarget, setLessonTarget] = useState(null);
+  const [newSubjectFor, setNewSubjectFor] = useState(null);
   const [newClassroomFor, setNewClassroomFor] = useState(null);
 
-  const classes = useApi('/classes', { pageSize: 200 });
-  const periods = useApi('/timetable-periods', { pageSize: 200 });
-  const subjects = useApi('/subjects', { pageSize: 200 });
-  const classrooms = useApi('/classrooms', { pageSize: 200 });
-  const users = useApi('/school/teachers', undefined, mayWrite);
-  const classSubjects = useApi('/class-subjects', { class_id: classId || undefined, pageSize: 200 }, Boolean(classId));
-  const years = useApi('/academic-years', { pageSize: 50 });
+  const [clockTick, setClockTick] = useState(() => nowMinutes());
+  useEffect(() => {
+    const id = setInterval(() => setClockTick(nowMinutes()), 60_000);
+    return () => clearInterval(id);
+  }, []);
 
-  const entries = useApi('/timetable-entries', { class_id: classId || undefined, pageSize: 200 }, Boolean(classId));
+  const classRows = data.classes || [];
+  const sortedPeriods = useMemo(() => sortPeriods(data.periods || []), [data.periods]);
+  const allEntries = data.entries || [];
+  const subjects = data.subjects || [];
+  const classrooms = data.classrooms || [];
+  const classSubjects = data.classSubjects || [];
+  const academicYears = data.academicYears || [];
+  const teachers = data.teachers || [];
+  const settings = data.settings || {};
 
-  const classRows = classes.data || [];
-  const periodRows = periods.data || [];
-  const entryRows = entries.data || [];
+  const workingDays = useMemo(
+    () => workingDaySet(settings.school_working_days),
+    [settings.school_working_days],
+  );
 
-  const sortedPeriods = useMemo(() => [...periodRows].sort((a, b) => {
-    const at = timeText(a.start_time) || '99:99';
-    const bt = timeText(b.start_time) || '99:99';
-    return at.localeCompare(bt) || (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0);
-  }), [periodRows]);
+  const currentYearId = useMemo(() => {
+    if (settings.academic_year_id) return settings.academic_year_id;
+    return (academicYears.find((y) => y.is_current) || academicYears[0])?.id || '';
+  }, [settings.academic_year_id, academicYears]);
 
-  // class-subjects embeds only subjects(name), so the id must come from the link row.
-  const subjectOptions = useMemo(() => {
-    const linkedIds = new Set((classSubjects.data || []).map((row) => row.subject_id).filter(Boolean));
+  const currentYearName = useMemo(
+    () => academicYears.find((y) => y.id === currentYearId)?.name || '',
+    [academicYears, currentYearId],
+  );
+
+  // Merge teaching staff directory with anyone already scheduled in timetable_entries
+  const teacherOptions = useMemo(() => {
     const byId = new Map();
-    for (const subject of subjects.data || []) {
+    for (const u of teachers) {
+      if (u?.id) byId.set(u.id, { value: u.id, label: u.full_name });
+    }
+    for (const entry of allEntries) {
+      if (entry.teacher_id && !byId.has(entry.teacher_id)) {
+        byId.set(entry.teacher_id, {
+          value: entry.teacher_id,
+          label: entry.school_users?.full_name
+            || t('sections.assignedTeacher', { defaultValue: 'Current assignee' }),
+        });
+      }
+    }
+    return [...byId.values()].sort((a, b) => a.label.localeCompare(b.label));
+  }, [teachers, allEntries, t]);
+
+  const classroomOptions = useMemo(
+    () => classrooms.map((c) => ({ value: c.id, label: c.capacity ? `${c.name} (${c.capacity})` : c.name, name: c.name })),
+    [classrooms],
+  );
+
+  const subjectOptions = useMemo(() => {
+    const linkedIds = new Set(
+      classSubjects.filter((row) => !classId || row.class_id === classId).map((row) => row.subject_id).filter(Boolean),
+    );
+    const byId = new Map();
+    for (const subject of subjects) {
       if (!subject?.id) continue;
       byId.set(subject.id, {
         value: subject.id,
@@ -92,8 +134,8 @@ export default function TimetablePage() {
         linked: linkedIds.has(subject.id),
       });
     }
-    for (const row of classSubjects.data || []) {
-      if (!row?.subject_id) continue;
+    for (const row of classSubjects) {
+      if (!row?.subject_id || (classId && row.class_id !== classId)) continue;
       const current = byId.get(row.subject_id);
       byId.set(row.subject_id, {
         value: row.subject_id,
@@ -102,71 +144,155 @@ export default function TimetablePage() {
       });
     }
     return [...byId.values()].sort((a, b) => a.label.localeCompare(b.label));
-  }, [classSubjects.data, subjects.data]);
+  }, [classSubjects, subjects, classId]);
 
-  // Only teaching staff are offered. Anyone already scheduled stays selectable so an old
-  // assignment is not silently dropped from the dropdown.
-  const teacherOptions = useMemo(() => {
-    const list = (users.data || []).map((u) => ({ value: u.id, label: u.full_name }));
-    const known = new Set(list.map((o) => o.value));
-    for (const entry of entryRows) {
-      if (!entry.teacher_id || known.has(entry.teacher_id)) continue;
-      known.add(entry.teacher_id);
-      list.push({
-        value: entry.teacher_id,
-        label: entry.school_users?.full_name
-          || t('sections.assignedTeacher', { defaultValue: 'Current assignee' }),
-      });
-    }
-    return list;
-  }, [users.data, entryRows, t]);
-
-  const classroomOptions = useMemo(() => (classrooms.data || []).map((c) => ({ value: c.id, label: c.name })), [classrooms.data]);
-
-  const currentYearId = useMemo(() => {
-    const list = years.data || [];
-    return (list.find((y) => y.is_current) || list[0])?.id || '';
-  }, [years.data]);
-
-  const grid = useMemo(() => {
-    const map = new Map();
-    for (const entry of entryRows) map.set(`${entry.day_of_week}|${entry.period_id}`, entry);
-    return map;
-  }, [entryRows]);
-
-  const lessonsForDay = useMemo(
-    () => sortedPeriods.filter((p) => grid.has(`${day}|${p.id}`)).length,
-    [sortedPeriods, grid, day],
-  );
-
-  // Keep the URL shareable: /school/timetable?class=<uuid>.
+  // Auto-select initial class / teacher / classroom once data arrives
   useEffect(() => {
-    if (!classId) return;
-    if (params.get('class') !== classId) {
-      const next = new URLSearchParams(params);
-      next.set('class', classId);
-      setParams(next, { replace: true });
+    if (!classId && classRows.length) {
+      const fromUrl = params.get('class');
+      setClassId(classRows.some((c) => c.id === fromUrl) ? fromUrl : classRows[0].id);
     }
-  }, [classId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    if (classId || !classRows.length) return;
-    const fromUrl = params.get('class');
-    setClassId(classRows.some((c) => c.id === fromUrl) ? fromUrl : classRows[0].id);
   }, [classRows, classId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const selectedClass = classRows.find((c) => c.id === classId) || null;
-  const loading = classes.loading || periods.loading;
-  const error = classes.error || periods.error;
+  useEffect(() => {
+    if (!teacherId && teacherOptions.length) {
+      const preferred = params.get('teacher') || initialTeacherId || profile?.userId;
+      const found = preferred && teacherOptions.some((o) => o.value === preferred);
+      setTeacherId(found ? preferred : teacherOptions[0].value);
+    }
+  }, [teacherOptions, teacherId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const reloadAll = useCallback(() => {
-    entries.reload();
-    periods.reload();
-  }, [entries.reload, periods.reload]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!classroomId && classroomOptions.length) {
+      const fromUrl = params.get('room');
+      setClassroomId(classroomOptions.some((o) => o.value === fromUrl) ? fromUrl : classroomOptions[0].value);
+    }
+  }, [classroomOptions, classroomId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Keep shareable URL params in sync
+  useEffect(() => {
+    const next = new URLSearchParams(params);
+    if (perspective === 'class' && classId) {
+      next.set('class', classId);
+      next.delete('view');
+      next.delete('teacher');
+      next.delete('room');
+    } else if (perspective === 'teacher' && teacherId) {
+      next.set('view', 'teacher');
+      next.set('teacher', teacherId);
+    } else if (perspective === 'room' && classroomId) {
+      next.set('view', 'room');
+      next.set('room', classroomId);
+    }
+    if (next.toString() !== params.toString()) {
+      setParams(next, { replace: true });
+    }
+  }, [perspective, classId, teacherId, classroomId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // School-wide conflict calculation
+  const conflicts = useMemo(() => analyzeTimetableConflicts(allEntries), [allEntries]);
+
+  // Count lessons per entity so dropdowns show how populated each one is
+  const countsByEntity = useMemo(() => {
+    const byClass = {};
+    const byTeacher = {};
+    const byRoom = {};
+    for (const e of allEntries) {
+      if (e.class_id) byClass[e.class_id] = (byClass[e.class_id] || 0) + 1;
+      if (e.teacher_id) byTeacher[e.teacher_id] = (byTeacher[e.teacher_id] || 0) + 1;
+      if (e.classroom_id) byRoom[e.classroom_id] = (byRoom[e.classroom_id] || 0) + 1;
+    }
+    return { byClass, byTeacher, byRoom };
+  }, [allEntries]);
+
+  // Active entries for the selected perspective + target
+  const scopedEntries = useMemo(() => {
+    if (perspective === 'teacher') return allEntries.filter((e) => e.teacher_id === teacherId);
+    if (perspective === 'room') return allEntries.filter((e) => e.classroom_id === classroomId);
+    return allEntries.filter((e) => e.class_id === classId);
+  }, [allEntries, perspective, classId, teacherId, classroomId]);
+
+  // Map `${day}|${period_id}` -> array of entries (supports stacked view if teacher/room clashes!)
+  const cellMap = useMemo(() => {
+    const map = new Map();
+    for (const entry of scopedEntries) {
+      const k = `${entry.day_of_week}|${entry.period_id}`;
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push(entry);
+    }
+    return map;
+  }, [scopedEntries]);
+
+  // Single-entry quick map for Day Editor inline dropdowns (Class perspective)
+  const classDayEntryMap = useMemo(() => {
+    const map = new Map();
+    for (const entry of scopedEntries) {
+      if (entry.day_of_week === day) map.set(entry.period_id, entry);
+    }
+    return map;
+  }, [scopedEntries, day]);
+
+  const dayCounts = useMemo(() => {
+    const counts = Object.fromEntries(DAYS.map((d) => [d, 0]));
+    for (const entry of scopedEntries) {
+      if (counts[entry.day_of_week] !== undefined) counts[entry.day_of_week] += 1;
+    }
+    return counts;
+  }, [scopedEntries]);
+
+  // Visible columns in the Weekly Matrix: working days + any non-working day that has lessons
+  const visibleDays = useMemo(() => {
+    if (showAllDays) return DAYS;
+    return DAYS.filter((d) => workingDays.has(d) || (dayCounts[d] || 0) > 0);
+  }, [showAllDays, workingDays, dayCounts]);
+
+  // Subject breakdown pills for the active timetable
+  const subjectBreakdown = useMemo(() => {
+    const counts = new Map();
+    for (const e of scopedEntries) {
+      const key = e.subject_id || e.subjects?.name || 'other';
+      const current = counts.get(key) || {
+        key,
+        name: e.subjects?.name || '—',
+        code: e.subjects?.code || '',
+        count: 0,
+      };
+      current.count += 1;
+      counts.set(key, current);
+    }
+    return [...counts.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [scopedEntries]);
+
+  const activeConflictsCount = useMemo(() => {
+    if (perspective === 'class' && classId) {
+      return scopedEntries.filter((e) => conflicts.byEntry.has(e.id)).length;
+    }
+    return conflicts.incidents.length;
+  }, [perspective, classId, scopedEntries, conflicts]);
+
+  const selectedClass = classRows.find((c) => c.id === classId) || null;
+  const selectedTeacher = teacherOptions.find((o) => o.value === teacherId) || null;
+  const selectedRoom = classroomOptions.find((o) => o.value === classroomId) || null;
+
+  const activeEntityLabel = perspective === 'teacher'
+    ? (selectedTeacher?.label || t('sections.teacher', { defaultValue: 'Teacher' }))
+    : perspective === 'room'
+      ? (selectedRoom?.name || selectedRoom?.label || t('sections.classroom', { defaultValue: 'Classroom' }))
+      : (selectedClass?.name || t('sections.class', { defaultValue: 'Class' }));
+
+  const totalWorkingSlots = visibleDays.length * sortedPeriods.length;
+  const fillPct = totalWorkingSlots ? Math.min(100, Math.round((scopedEntries.length / totalWorkingSlots) * 100)) : 0;
+  const uniqueTeachersInScope = new Set(scopedEntries.map((e) => e.teacher_id).filter(Boolean)).size;
+
+  const isUserTeacher = Boolean(profile?.userId && teacherOptions.some((o) => o.value === profile.userId));
+  const nowDay = todayName();
+  const timeline = useMemo(() => buildPeriodTimeline(sortedPeriods), [sortedPeriods]);
+
+  const reloadAll = useCallback(() => board.reload(), [board.reload]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveField = async (period, field, value) => {
     if (!classId) return;
-    const entry = grid.get(`${day}|${period.id}`);
+    const entry = classDayEntryMap.get(period.id);
     setSaving(`${period.id}:${field}`);
     try {
       if (field === 'subject_id') {
@@ -186,7 +312,7 @@ export default function TimetablePage() {
       } else if (entry) {
         await apiPatch(`/timetable-entries/${entry.id}`, { [field]: value || null });
       }
-      entries.reload();
+      reloadAll();
     } catch (err) {
       if (err.status === 409 || /duplicate|unique/i.test(err.message)) {
         toast.error(t('sections.lessonConflict', {
@@ -198,62 +324,89 @@ export default function TimetablePage() {
 
   const removeEntry = async () => {
     if (!removeTarget) return;
-    setSaving(`${removeTarget.id}:remove`);
+    setSaving(removeTarget.id);
     try {
       await apiDelete(`/timetable-entries/${removeTarget.id}`);
       toast.success(t('sections.lessonRemoved', { defaultValue: 'Lesson removed.' }));
       setRemoveTarget(null);
-      entries.reload();
+      reloadAll();
     } catch (err) { toast.error(err.message); } finally { setSaving(''); }
   };
 
-  if (loading && !classes.data) return <div className="card-soft p-4"><Spinner label={t('common.loading')} /></div>;
-  if (error) return <ErrorState error={error} onRetry={() => { classes.reload(); periods.reload(); }} />;
+  const jumpToClass = (targetClassId, targetDay) => {
+    setPerspective('class');
+    setClassId(targetClassId);
+    if (targetDay && DAYS.includes(targetDay)) setDay(targetDay);
+  };
+
+  if (board.loading && !board.data) {
+    return <div className="card-soft p-4"><Spinner label={t('common.loading')} /></div>;
+  }
+  if (board.error) return <ErrorState error={board.error} onRetry={reloadAll} />;
 
   return (
-    <>
-      <PageHeader
-        title={t('sections.timetableBuilder', { defaultValue: 'Class timetable' })}
-        subtitle={t('sections.timetableBuilderHint', {
-          defaultValue: 'Choose a class and a day, then give every period its subject. Changes save as you pick.',
-        })}
-        actions={(
-          <>
-            <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
-              onClick={reloadAll} disabled={entries.loading}>
-              <RefreshCw size={14} className={entries.loading ? 'animate-spin' : undefined} /> {t('common.refresh')}
-            </button>
-            <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
-              onClick={() => setPeriodsOpen(true)}>
-              <Clock size={14} /> {t('sections.managePeriods', { defaultValue: 'Periods' })}
-            </button>
-            {mayDelete && classId && entryRows.length > 0 && (
-              <button type="button" className="btn btn-sm btn-outline-danger d-inline-flex align-items-center gap-1"
-                onClick={() => setClearOpen(true)}>
-                <Trash2 size={14} /> {t('sections.deleteAll', { defaultValue: 'Delete all' })}
-              </button>
-            )}
-          </>
-        )}
-      />
-
-      <div className="card-soft p-2 p-md-3 mb-3 d-flex flex-wrap align-items-center gap-2">
-        <label className="small fw-semibold mb-0" htmlFor="timetable-class">{t('sections.class', { defaultValue: 'Class' })}</label>
-        <select id="timetable-class" className="form-select form-select-sm" style={{ maxWidth: 320 }}
-          value={classId} onChange={(e) => setClassId(e.target.value)}>
-          {classRows.length === 0 && <option value="">{t('sections.noClassesYet', { defaultValue: 'No classes yet' })}</option>}
-          {classRows.map((cls) => <option key={cls.id} value={cls.id}>{cls.name}</option>)}
-        </select>
-        {selectedClass && (
-          <span className="small text-muted">
-            {entryRows.length} {t('sections.lessonsScheduled', { defaultValue: entryRows.length === 1 ? 'lesson scheduled this week' : 'lessons scheduled this week' })}
-          </span>
-        )}
-        <span className="small text-muted ms-auto">
-          {sortedPeriods.length} {t('sections.periodsLower', { defaultValue: sortedPeriods.length === 1 ? 'period' : 'periods' })}
-        </span>
+    <div className="tt-workspace">
+      {/* Print-only school header */}
+      <div className="tt-print-header d-none d-print-flex">
+        <div>
+          <div className="fw-bold fs-5">{profile?.school?.school_name || 'E-MADAARIS'}</div>
+          <div className="small text-muted">
+            {activeEntityLabel} · {t('timetable.weeklySchedule', { defaultValue: 'Weekly Timetable' })}
+            {currentYearName ? ` · ${currentYearName}` : ''}
+          </div>
+        </div>
+        <div className="small text-muted">{new Date().toLocaleDateString()}</div>
       </div>
 
+      <div className="no-print">
+        <PageHeader
+          title={perspective === 'teacher' && teacherId === profile?.userId
+            ? t('timetable.myTeachingTitle', { defaultValue: 'My teaching schedule' })
+            : t('sections.timetableBuilder', { defaultValue: 'Timetable' })}
+          subtitle={mayWrite
+            ? t('timetable.workspaceHintWrite', {
+              defaultValue: 'View the full week at a glance, spot teacher or room clashes automatically, and click any slot to assign or update lessons.',
+            })
+            : t('timetable.workspaceHintRead', {
+              defaultValue: 'Browse weekly timetables by class, teacher or classroom with automatic break and clash indicators.',
+            })}
+          actions={(
+            <>
+              <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
+                onClick={reloadAll} disabled={board.loading}>
+                <RefreshCw size={14} className={board.loading ? 'animate-spin' : undefined} /> {t('common.refresh')}
+              </button>
+              {sortedPeriods.length > 0 && (
+                <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
+                  onClick={() => window.print()}>
+                  <Printer size={14} /> {t('timetable.print', { defaultValue: 'Print' })}
+                </button>
+              )}
+              {mayWrite && (
+                <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
+                  onClick={() => setPeriodsOpen(true)}>
+                  <Clock size={14} /> {t('sections.managePeriods', { defaultValue: 'Periods' })}
+                  <span className="badge rounded-pill text-bg-light border ms-1">{sortedPeriods.length}</span>
+                </button>
+              )}
+              {mayWrite && perspective === 'class' && classId && sortedPeriods.length > 0 && scopedEntries.length > 0 && (
+                <button type="button" className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1"
+                  onClick={() => setCopyOpen(true)}>
+                  <Copy size={14} /> {t('timetable.copyDay', { defaultValue: 'Copy day' })}
+                </button>
+              )}
+              {mayDelete && allEntries.length > 0 && (
+                <button type="button" className="btn btn-sm btn-outline-danger d-inline-flex align-items-center gap-1"
+                  onClick={() => setClearOpen(true)}>
+                  <Trash2 size={14} /> {t('timetable.clearBtn', { defaultValue: 'Clear' })}
+                </button>
+              )}
+            </>
+          )}
+        />
+      </div>
+
+      {/* Empty prerequisites */}
       {classRows.length === 0 && (
         <div className="card-soft p-3">
           <EmptyState icon={CalendarDays}
@@ -271,154 +424,542 @@ export default function TimetablePage() {
             hint={t('sections.timetableNeedsPeriodsHint', {
               defaultValue: 'Periods are the lesson slots (1st 08:00–08:45, 2nd 08:45–09:30…). Add them once, then every class uses them.',
             })} />
-          <div className="text-center pb-3">
-            <button type="button" className="btn btn-primary btn-sm d-inline-flex align-items-center gap-1" onClick={() => setPeriodsOpen(true)}>
-              <Plus size={15} /> {t('sections.addPeriods', { defaultValue: 'Add periods' })}
-            </button>
-          </div>
+          {mayWrite && (
+            <div className="text-center pb-3">
+              <button type="button" className="btn btn-primary btn-sm d-inline-flex align-items-center gap-1"
+                onClick={() => setPeriodsOpen(true)}>
+                <Plus size={15} /> {t('sections.addPeriods', { defaultValue: 'Add periods' })}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
       {classRows.length > 0 && sortedPeriods.length > 0 && (
         <>
-          <div className="timetable-days mb-3" role="tablist" aria-label={t('sections.day', { defaultValue: 'Day' })}>
-            {DAYS.map((name) => {
-              const count = sortedPeriods.filter((p) => grid.has(`${name}|${p.id}`)).length;
-              return (
-                <button key={name} type="button" role="tab" aria-selected={day === name}
-                  className={`timetable-day ${day === name ? 'active' : ''}`}
-                  onClick={() => setDay(name)}>
-                  <span className="fw-semibold">{t(DAY_LABEL[name], { defaultValue: DAY_SHORT[name] })}</span>
-                  <span className="small">{count}/{sortedPeriods.length}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="card-soft p-0 overflow-hidden">
-            <div className="d-flex flex-wrap align-items-center gap-2 p-3 border-bottom">
-              <div className="fw-semibold">
-                {selectedClass?.name} · {t(DAY_LABEL[day], { defaultValue: DAY_SHORT[day] })}
+          {/* Summary KPI strip */}
+          <div className="tt-kpi-strip mb-3 no-print">
+            <div className="tt-kpi-card">
+              <div className="tt-kpi-icon tone-brand"><CalendarDays size={18} /></div>
+              <div className="min-width-0 flex-grow-1">
+                <div className="tt-kpi-label">{t('timetable.scheduledLessons', { defaultValue: 'Weekly load' })}</div>
+                <div className="tt-kpi-value">
+                  {scopedEntries.length}
+                  {perspective === 'class' && totalWorkingSlots > 0 && (
+                    <span className="tt-kpi-sub"> / {totalWorkingSlots} ({fillPct}%)</span>
+                  )}
+                </div>
               </div>
-              <span className="small text-muted">
-                {t('sections.dayLessons', { defaultValue: '{{count}} of {{total}} periods have a lesson', count: lessonsForDay, total: sortedPeriods.length })}
-              </span>
             </div>
 
-            {entries.error && <div className="p-3"><ErrorState error={entries.error} onRetry={entries.reload} /></div>}
-            {!entries.error && (
-              <div className="table-responsive">
-                <table className="table align-middle mb-0 timetable-day-table">
-                  <thead className="bg-white">
-                    <tr>
-                      <th style={{ minWidth: 120 }}>{t('sections.period', { defaultValue: 'Period' })}</th>
-                      <th style={{ minWidth: 220 }}>{t('sections.subject', { defaultValue: 'Subject' })}</th>
-                      <th style={{ minWidth: 180 }}>{t('sections.teacher', { defaultValue: 'Teacher' })}</th>
-                      <th style={{ minWidth: 140 }}>{t('sections.classroom', { defaultValue: 'Classroom' })}</th>
-                      {mayWrite && <th className="text-end" style={{ width: 96 }}>{t('common.actions')}</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sortedPeriods.map((period) => {
-                      const entry = grid.get(`${day}|${period.id}`);
-                      const rowBusy = saving.startsWith(`${period.id}:`);
-                      return (
-                        <tr key={period.id} className={entry ? '' : 'timetable-row-empty'}>
-                          <td>
-                            <div className="fw-semibold">{period.name}</div>
-                            <div className="small text-muted tabular-nums">{periodTime(period)}</div>
-                          </td>
-                          <td>
-                            {mayWrite ? (
-                              <select className="form-select form-select-sm" value={entry?.subject_id || ''} disabled={rowBusy}
-                                aria-label={`${period.name} ${t('sections.subject', { defaultValue: 'Subject' })}`}
-                                onChange={(e) => {
-                                  if (e.target.value === '__new') { setNewSubjectFor(period); return; }
-                                  saveField(period, 'subject_id', e.target.value);
-                                }}>
-                                <option value="">{t('sections.noLesson', { defaultValue: '— no lesson —' })}</option>
-                                {subjectOptions.some((o) => o.linked) && (
-                                  <optgroup label={t('sections.classSubjects', { defaultValue: 'Subjects for this class' })}>
-                                    {subjectOptions.filter((o) => o.linked).map((o) => (
-                                      <option key={o.value} value={o.value}>{o.label}</option>
-                                    ))}
-                                  </optgroup>
-                                )}
-                                {(subjectOptions.some((o) => !o.linked) || subjectOptions.length === 0) && (
-                                  <optgroup label={t('sections.allSubjects', { defaultValue: 'All school subjects' })}>
-                                    {subjectOptions.filter((o) => !o.linked).map((o) => (
-                                      <option key={o.value} value={o.value}>{o.label}</option>
-                                    ))}
-                                    {subjectOptions.length === 0 && (
-                                      <option value="" disabled>{t('sections.noSubjectsYet', { defaultValue: 'No subjects yet' })}</option>
-                                    )}
-                                  </optgroup>
-                                )}
-                                {canAddSubject && (
-                                  <option value="__new">{t('sections.addNewSubject', { defaultValue: '＋ Add new subject…' })}</option>
-                                )}
-                              </select>
-                            ) : <span>{entry?.subjects?.name || '—'}</span>}
-                          </td>
-                          <td>
-                            {mayWrite ? (
-                              <select className="form-select form-select-sm" value={entry?.teacher_id || ''} disabled={!entry || rowBusy}
-                                aria-label={`${period.name} ${t('sections.teacher', { defaultValue: 'Teacher' })}`}
-                                onChange={(e) => saveField(period, 'teacher_id', e.target.value)}>
-                                <option value="">{t('sections.noneOption', { defaultValue: '— none —' })}</option>
-                                {teacherOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                              </select>
-                            ) : <span>{entry?.school_users?.full_name || '—'}</span>}
-                          </td>
-                          <td>
-                            {mayWrite ? (
-                              <select className="form-select form-select-sm" value={entry?.classroom_id || ''} disabled={!entry || rowBusy}
-                                aria-label={`${period.name} ${t('sections.classroom', { defaultValue: 'Classroom' })}`}
-                                onChange={(e) => {
-                                  if (e.target.value === '__new') { setNewClassroomFor({ period, entry }); return; }
-                                  saveField(period, 'classroom_id', e.target.value);
-                                }}>
-                                <option value="">{t('sections.noneOption', { defaultValue: '— none —' })}</option>
-                                {classroomOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                                <option value="__new">{t('sections.addNewClassroom', { defaultValue: '＋ Add new classroom…' })}</option>
-                              </select>
-                            ) : <span>{entry?.classrooms?.name || '—'}</span>}
-                          </td>
-                          {mayWrite && (
-                            <td className="text-end text-nowrap">
-                              <button type="button" className="btn-icon sm me-1" disabled={rowBusy}
-                                aria-label={entry ? t('common.edit', { defaultValue: 'Edit' }) : t('sections.addLesson', { defaultValue: 'Add lesson' })}
-                                title={entry ? t('common.edit', { defaultValue: 'Edit' }) : t('sections.addLesson', { defaultValue: 'Add lesson' })}
-                                onClick={() => setLessonTarget({ period, entry })}>
-                                <Pencil size={14} />
-                              </button>
-                              {entry ? (
-                                <button type="button" className="btn-icon sm text-danger" disabled={rowBusy}
-                                  aria-label={t('common.delete')} title={t('common.delete')}
-                                  onClick={() => setRemoveTarget(entry)}>
-                                  {rowBusy ? <Loader2 size={14} className="animate-spin" /> : <X size={15} />}
-                                </button>
-                              ) : null}
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+            <div className="tt-kpi-card">
+              <div className="tt-kpi-icon tone-info"><GraduationCap size={18} /></div>
+              <div className="min-width-0 flex-grow-1">
+                <div className="tt-kpi-label">{t('timetable.curriculum', { defaultValue: 'Coverage' })}</div>
+                <div className="tt-kpi-value">
+                  {subjectBreakdown.length} <span className="tt-kpi-sub">{t('timetable.subjectsLower', { defaultValue: 'subjects' })}</span>
+                  {perspective === 'class' && (
+                    <span className="tt-kpi-sub"> · {uniqueTeachersInScope} {t('timetable.teachersLower', { defaultValue: 'teachers' })}</span>
+                  )}
+                </div>
               </div>
+            </div>
+
+            <div className="tt-kpi-card">
+              <div className="tt-kpi-icon tone-ok"><Clock size={18} /></div>
+              <div className="min-width-0 flex-grow-1">
+                <div className="tt-kpi-label">{t('timetable.dailySlots', { defaultValue: 'Daily slots' })}</div>
+                <div className="tt-kpi-value">
+                  {sortedPeriods.length} <span className="tt-kpi-sub">{t('sections.periodsLower', { defaultValue: 'periods' })} · {visibleDays.length}d</span>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className={`tt-kpi-card tt-kpi-btn ${conflicts.incidents.length > 0 ? 'has-conflicts' : ''}`}
+              onClick={() => setConflictsOpen(true)}
+            >
+              <div className={`tt-kpi-icon ${conflicts.incidents.length > 0 ? 'tone-danger' : 'tone-ok'}`}>
+                {conflicts.incidents.length > 0 ? <AlertTriangle size={18} /> : <CheckCircle2 size={18} />}
+              </div>
+              <div className="min-width-0 flex-grow-1 text-start">
+                <div className="tt-kpi-label">{t('timetable.conflictsLabel', { defaultValue: 'School clashes' })}</div>
+                <div className="tt-kpi-value">
+                  {conflicts.incidents.length === 0
+                    ? t('timetable.allClear', { defaultValue: '0 clashes' })
+                    : t('timetable.clashCount', {
+                      defaultValue: '{{count}} clash(es)',
+                      count: conflicts.incidents.length,
+                    })}
+                </div>
+              </div>
+            </button>
+          </div>
+
+          {/* Unified Control Toolbar */}
+          <div className="card-soft p-2 p-md-3 mb-3 tt-toolbar no-print">
+            {/* Perspective segmented control */}
+            <div className="tt-segmented" role="tablist" aria-label={t('timetable.perspective', { defaultValue: 'Perspective' })}>
+              <button type="button" role="tab" aria-selected={perspective === 'class'}
+                className={perspective === 'class' ? 'active' : ''}
+                onClick={() => setPerspective('class')}>
+                <GraduationCap size={14} /> {t('timetable.byClass', { defaultValue: 'By class' })}
+              </button>
+              <button type="button" role="tab" aria-selected={perspective === 'teacher'}
+                className={perspective === 'teacher' ? 'active' : ''}
+                onClick={() => setPerspective('teacher')}>
+                <Users size={14} /> {t('timetable.byTeacher', { defaultValue: 'By teacher' })}
+              </button>
+              <button type="button" role="tab" aria-selected={perspective === 'room'}
+                className={perspective === 'room' ? 'active' : ''}
+                onClick={() => setPerspective('room')}>
+                <Building2 size={14} /> {t('timetable.byRoom', { defaultValue: 'By room' })}
+              </button>
+            </div>
+
+            {/* Entity dropdown */}
+            <div className="tt-entity-picker">
+              {perspective === 'class' && (
+                <select id="timetable-class" className="form-select form-select-sm"
+                  aria-label={t('sections.class', { defaultValue: 'Class' })}
+                  value={classId} onChange={(e) => setClassId(e.target.value)}>
+                  {classRows.map((cls) => (
+                    <option key={cls.id} value={cls.id}>
+                      {cls.name} ({countsByEntity.byClass[cls.id] || 0})
+                    </option>
+                  ))}
+                </select>
+              )}
+              {perspective === 'teacher' && (
+                <select id="timetable-teacher" className="form-select form-select-sm"
+                  aria-label={t('sections.teacher', { defaultValue: 'Teacher' })}
+                  value={teacherId} onChange={(e) => setTeacherId(e.target.value)}>
+                  {teacherOptions.length === 0 && (
+                    <option value="">{t('timetable.noTeachersYet', { defaultValue: 'No teachers yet' })}</option>
+                  )}
+                  {teacherOptions.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label} ({countsByEntity.byTeacher[o.value] || 0})
+                    </option>
+                  ))}
+                </select>
+              )}
+              {perspective === 'room' && (
+                <select id="timetable-room" className="form-select form-select-sm"
+                  aria-label={t('sections.classroom', { defaultValue: 'Classroom' })}
+                  value={classroomId} onChange={(e) => setClassroomId(e.target.value)}>
+                  {classroomOptions.length === 0 && (
+                    <option value="">{t('sections.noClassroomsYet', { defaultValue: 'No classrooms yet' })}</option>
+                  )}
+                  {classroomOptions.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label} ({countsByEntity.byRoom[o.value] || 0})
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            {isUserTeacher && (perspective !== 'teacher' || teacherId !== profile?.userId) && (
+              <button type="button" className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1"
+                onClick={() => { setPerspective('teacher'); setTeacherId(profile.userId); }}>
+                <UserRound size={14} /> {t('timetable.mySchedule', { defaultValue: 'My schedule' })}
+              </button>
             )}
+
+            <div className="ms-auto d-flex flex-wrap align-items-center gap-2">
+              {viewMode === 'grid' && (
+                <button type="button" className="btn btn-sm btn-outline-secondary"
+                  onClick={() => setShowAllDays((prev) => !prev)}>
+                  {showAllDays
+                    ? t('timetable.schoolDaysOnly', { defaultValue: 'School days ({{n}})', n: workingDays.size })
+                    : t('timetable.showAllDays', { defaultValue: 'All 7 days' })}
+                </button>
+              )}
+
+              <div className="tt-segmented" role="group" aria-label={t('timetable.viewMode', { defaultValue: 'View mode' })}>
+                <button type="button" className={viewMode === 'grid' ? 'active' : ''}
+                  onClick={() => setViewMode('grid')}>
+                  <LayoutGrid size={14} /> {t('timetable.weeklyGrid', { defaultValue: 'Weekly grid' })}
+                </button>
+                <button type="button" className={viewMode === 'day' ? 'active' : ''}
+                  onClick={() => setViewMode('day')}>
+                  <ListOrdered size={14} /> {mayWrite && perspective === 'class'
+                    ? t('timetable.dayEditor', { defaultValue: 'Day editor' })
+                    : t('timetable.dayView', { defaultValue: 'Day view' })}
+                </button>
+              </div>
+            </div>
           </div>
-          <div className="small text-muted mt-2">
-            {t('sections.timetableDayHint', {
-              defaultValue: 'Pick a subject for each period — 1st Arabic, 2nd English, 3rd Somali and so on. Leave a period empty for a break or free lesson.',
-            })}
-          </div>
-          {classroomOptions.length === 0 && (
-            <div className="small text-muted mt-1">
-              {t('sections.noClassroomsHint', {
-                defaultValue: 'No classrooms yet — choose “＋ Add new classroom…” in any row, or add them under Classrooms in the Academics menu.',
-              })}
+
+          {perspective === 'room' && classroomOptions.length === 0 ? (
+            <div className="card-soft p-3">
+              <EmptyState icon={DoorOpen}
+                title={t('timetable.noRoomsTitle', { defaultValue: 'No classrooms added yet' })}
+                hint={t('sections.noClassroomsHint', {
+                  defaultValue: 'Add classrooms while scheduling a lesson or under Classrooms in the Academics menu.',
+                })} />
+            </div>
+          ) : viewMode === 'grid' ? (
+            <TimetableWeeklyGrid
+              days={visibleDays}
+              workingDays={workingDays}
+              sortedPeriods={sortedPeriods}
+              cellMap={cellMap}
+              perspective={perspective}
+              nowDay={nowDay}
+              nowMin={clockTick}
+              mayWrite={mayWrite}
+              conflictsByEntry={conflicts.byEntry}
+              busyId={saving}
+              onSelectCell={({ day: cellDay, period, entry }) => {
+                if (!mayWrite) return;
+                setLessonTarget({ day: cellDay, period, entry });
+              }}
+              onRemoveEntry={mayWrite ? (entry) => setRemoveTarget(entry) : undefined}
+            />
+          ) : (
+            /* ── Day View / Rapid Day Editor ─────────────────────── */
+            <>
+              <div className="timetable-days mb-3 no-print" role="tablist" aria-label={t('sections.day', { defaultValue: 'Day' })}>
+                {DAYS.map((name) => {
+                  const count = dayCounts[name] || 0;
+                  const isToday = name === nowDay;
+                  return (
+                    <button key={name} type="button" role="tab" aria-selected={day === name}
+                      className={`timetable-day ${day === name ? 'active' : ''} ${isToday ? 'is-today' : ''}`}
+                      onClick={() => setDay(name)}>
+                      <span className="fw-semibold d-inline-flex align-items-center gap-1">
+                        {t(DAY_LABEL[name], { defaultValue: DAY_SHORT[name] })}
+                        {isToday && <span className="tt-day-dot" />}
+                      </span>
+                      <span className="small">{count}/{sortedPeriods.length}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="card-soft p-0 overflow-hidden">
+                <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 p-3 border-bottom">
+                  <div className="fw-semibold">
+                    {activeEntityLabel} · {t(DAY_LABEL[day], { defaultValue: DAY_SHORT[day] })}
+                    {day === nowDay && (
+                      <span className="tt-today-pill ms-2">{t('timetable.today', { defaultValue: 'Today' })}</span>
+                    )}
+                  </div>
+                  <span className="small text-muted">
+                    {t('sections.dayLessons', {
+                      defaultValue: '{{count}} of {{total}} periods have a lesson',
+                      count: dayCounts[day] || 0,
+                      total: sortedPeriods.length,
+                    })}
+                  </span>
+                </div>
+
+                <div className="table-responsive">
+                  <table className="table align-middle mb-0 timetable-day-table">
+                    <thead className="bg-white">
+                      <tr>
+                        <th style={{ minWidth: 140 }}>{t('sections.period', { defaultValue: 'Period' })}</th>
+                        <th style={{ minWidth: 210 }}>{t('sections.subject', { defaultValue: 'Subject' })}</th>
+                        {perspective === 'class' ? (
+                          <>
+                            <th style={{ minWidth: 200 }}>{t('sections.teacher', { defaultValue: 'Teacher' })}</th>
+                            <th style={{ minWidth: 160 }}>{t('sections.classroom', { defaultValue: 'Classroom' })}</th>
+                          </>
+                        ) : (
+                          <>
+                            <th style={{ minWidth: 160 }}>{t('sections.class', { defaultValue: 'Class' })}</th>
+                            <th style={{ minWidth: 160 }}>
+                              {perspective === 'room'
+                                ? t('sections.teacher', { defaultValue: 'Teacher' })
+                                : t('sections.classroom', { defaultValue: 'Classroom' })}
+                            </th>
+                          </>
+                        )}
+                        {mayWrite && <th className="text-end" style={{ width: 96 }}>{t('common.actions')}</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {timeline.map((item) => {
+                        if (item.kind === 'break') {
+                          return (
+                            <tr key={item.id} className="tt-break-row">
+                              <td colSpan={mayWrite ? 5 : 4}>
+                                <div className="tt-break-banner">
+                                  <Coffee size={13} />
+                                  <span className="fw-semibold">{t('timetable.breakLabel', { defaultValue: 'Break' })}</span>
+                                  <span className="tabular-nums text-muted">
+                                    {timeText(item.start_time)} – {timeText(item.end_time)} · {formatDuration(item.minutes)}
+                                  </span>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        }
+
+                        const { period, minutes } = item;
+                        const entriesHere = cellMap.get(`${day}|${period.id}`) || [];
+                        const entry = entriesHere[0] || null;
+                        const rowBusy = saving.startsWith(`${period.id}:`) || (entry && saving === entry.id);
+                        const state = lessonLiveStatus(day, period, nowDay, clockTick);
+
+                        if (perspective === 'class') {
+                          const avail = slotAvailability({
+                            allEntries,
+                            day,
+                            periodId: period.id,
+                            classId,
+                            ignoreEntryId: entry?.id,
+                          });
+                          const clash = entry ? conflicts.byEntry.get(entry.id) : null;
+                          const palette = entry ? subjectColor(entry.subject_id || entry.subjects?.name) : null;
+
+                          return (
+                            <tr key={period.id} className={`${entry ? '' : 'timetable-row-empty'} ${state === 'now' ? 'tt-row-now' : ''}`}>
+                              <td>
+                                <div className="d-flex align-items-center gap-2">
+                                  <span className="fw-semibold">{period.name}</span>
+                                  {state === 'now' && <span className="now-pill">{t('sections.now', { defaultValue: 'Now' })}</span>}
+                                </div>
+                                <div className="small text-muted tabular-nums">
+                                  {periodTime(period)}{minutes ? ` · ${formatDuration(minutes)}` : ''}
+                                </div>
+                              </td>
+                              <td>
+                                {mayWrite ? (
+                                  <div className="d-flex align-items-center gap-2">
+                                    {palette && <span className="tt-subject-dot" style={{ background: palette.accent }} />}
+                                    <select className="form-select form-select-sm" value={entry?.subject_id || ''} disabled={rowBusy}
+                                      aria-label={`${period.name} ${t('sections.subject', { defaultValue: 'Subject' })}`}
+                                      onChange={(e) => {
+                                        if (e.target.value === '__new') { setNewSubjectFor(period); return; }
+                                        saveField(period, 'subject_id', e.target.value);
+                                      }}>
+                                      <option value="">{t('sections.noLesson', { defaultValue: '— no lesson —' })}</option>
+                                      {subjectOptions.some((o) => o.linked) && (
+                                        <optgroup label={t('sections.classSubjects', { defaultValue: 'Subjects for this class' })}>
+                                          {subjectOptions.filter((o) => o.linked).map((o) => (
+                                            <option key={o.value} value={o.value}>{o.label}</option>
+                                          ))}
+                                        </optgroup>
+                                      )}
+                                      {(subjectOptions.some((o) => !o.linked) || subjectOptions.length === 0) && (
+                                        <optgroup label={t('sections.allSubjects', { defaultValue: 'All school subjects' })}>
+                                          {subjectOptions.filter((o) => !o.linked).map((o) => (
+                                            <option key={o.value} value={o.value}>{o.label}</option>
+                                          ))}
+                                          {subjectOptions.length === 0 && (
+                                            <option value="" disabled>{t('sections.noSubjectsYet', { defaultValue: 'No subjects yet' })}</option>
+                                          )}
+                                        </optgroup>
+                                      )}
+                                      {canAddSubject && (
+                                        <option value="__new">{t('sections.addNewSubject', { defaultValue: '＋ Add new subject…' })}</option>
+                                      )}
+                                    </select>
+                                  </div>
+                                ) : (
+                                  <div className="d-flex align-items-center gap-2">
+                                    {palette && <span className="tt-subject-dot" style={{ background: palette.accent }} />}
+                                    <span className="fw-semibold">{entry?.subjects?.name || '—'}</span>
+                                  </div>
+                                )}
+                                {clash && (
+                                  <div className="small text-danger d-flex align-items-center gap-1 mt-1">
+                                    <AlertTriangle size={12} />
+                                    {clash.teacher?.length
+                                      ? t('timetable.teacherBusyWith', {
+                                        defaultValue: 'Teacher busy: {{classes}}',
+                                        classes: clash.teacher.map((c) => c.classes?.name).join(', '),
+                                      })
+                                      : t('timetable.roomBusyWith', {
+                                        defaultValue: 'Room busy: {{classes}}',
+                                        classes: clash.classroom.map((c) => c.classes?.name).join(', '),
+                                      })}
+                                  </div>
+                                )}
+                              </td>
+                              <td>
+                                {mayWrite ? (
+                                  <select className="form-select form-select-sm" value={entry?.teacher_id || ''} disabled={!entry || rowBusy}
+                                    aria-label={`${period.name} ${t('sections.teacher', { defaultValue: 'Teacher' })}`}
+                                    onChange={(e) => saveField(period, 'teacher_id', e.target.value)}>
+                                    <option value="">{t('sections.noneOption', { defaultValue: '— none —' })}</option>
+                                    {teacherOptions.map((o) => {
+                                      const busyList = avail.teacherBusy.get(o.value);
+                                      const suffix = busyList?.length
+                                        ? ` (${t('timetable.busyIn', { defaultValue: 'Busy: {{where}}', where: busyList.map((b) => b.classes?.name).join(', ') })})`
+                                        : '';
+                                      return <option key={o.value} value={o.value}>{o.label}{suffix}</option>;
+                                    })}
+                                  </select>
+                                ) : <span>{entry?.school_users?.full_name || '—'}</span>}
+                              </td>
+                              <td>
+                                {mayWrite ? (
+                                  <select className="form-select form-select-sm" value={entry?.classroom_id || ''} disabled={!entry || rowBusy}
+                                    aria-label={`${period.name} ${t('sections.classroom', { defaultValue: 'Classroom' })}`}
+                                    onChange={(e) => {
+                                      if (e.target.value === '__new') { setNewClassroomFor({ period, entry }); return; }
+                                      saveField(period, 'classroom_id', e.target.value);
+                                    }}>
+                                    <option value="">{t('sections.noneOption', { defaultValue: '— none —' })}</option>
+                                    {classroomOptions.map((o) => {
+                                      const busyList = avail.roomBusy.get(o.value);
+                                      const suffix = busyList?.length
+                                        ? ` (${t('timetable.inUseBy', { defaultValue: 'In use: {{where}}', where: busyList.map((b) => b.classes?.name).join(', ') })})`
+                                        : '';
+                                      return <option key={o.value} value={o.value}>{o.label}{suffix}</option>;
+                                    })}
+                                    <option value="__new">{t('sections.addNewClassroom', { defaultValue: '＋ Add new classroom…' })}</option>
+                                  </select>
+                                ) : <span>{entry?.classrooms?.name || '—'}</span>}
+                              </td>
+                              {mayWrite && (
+                                <td className="text-end text-nowrap">
+                                  <button type="button" className="btn-icon sm me-1" disabled={rowBusy}
+                                    aria-label={entry ? t('common.edit') : t('sections.addLesson', { defaultValue: 'Add lesson' })}
+                                    title={entry ? t('common.edit') : t('sections.addLesson', { defaultValue: 'Add lesson' })}
+                                    onClick={() => setLessonTarget({ day, period, entry })}>
+                                    <Pencil size={14} />
+                                  </button>
+                                  {entry ? (
+                                    <button type="button" className="btn-icon sm text-danger" disabled={rowBusy}
+                                      aria-label={t('common.delete')} title={t('common.delete')}
+                                      onClick={() => setRemoveTarget(entry)}>
+                                      {rowBusy ? <Loader2 size={14} className="animate-spin" /> : <X size={15} />}
+                                    </button>
+                                  ) : null}
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        }
+
+                        // Teacher / Room Day View (supports multiple clashing rows per slot)
+                        if (entriesHere.length === 0) {
+                          return (
+                            <tr key={period.id} className="timetable-row-empty">
+                              <td>
+                                <div className="fw-semibold">{period.name}</div>
+                                <div className="small text-muted tabular-nums">
+                                  {periodTime(period)}{minutes ? ` · ${formatDuration(minutes)}` : ''}
+                                </div>
+                              </td>
+                              <td colSpan={mayWrite ? 4 : 3} className="small text-muted">
+                                {t('timetable.freeSlot', { defaultValue: 'Free' })}
+                              </td>
+                            </tr>
+                          );
+                        }
+
+                        return (
+                          <Fragment key={period.id}>
+                            {entriesHere.map((rowEntry, idx) => {
+                              const palette = subjectColor(rowEntry.subject_id || rowEntry.subjects?.name);
+                              const clash = conflicts.byEntry.get(rowEntry.id);
+                              return (
+                                <tr key={rowEntry.id} className={state === 'now' ? 'tt-row-now' : undefined}>
+                                  <td>
+                                    {idx === 0 && (
+                                      <>
+                                        <div className="d-flex align-items-center gap-2">
+                                          <span className="fw-semibold">{period.name}</span>
+                                          {state === 'now' && <span className="now-pill">{t('sections.now', { defaultValue: 'Now' })}</span>}
+                                        </div>
+                                        <div className="small text-muted tabular-nums">
+                                          {periodTime(period)}{minutes ? ` · ${formatDuration(minutes)}` : ''}
+                                        </div>
+                                      </>
+                                    )}
+                                  </td>
+                                  <td>
+                                    <div className="d-flex align-items-center gap-2">
+                                      <span className="tt-subject-dot" style={{ background: palette.accent }} />
+                                      <span className="fw-semibold">{rowEntry.subjects?.name || '—'}</span>
+                                      {clash && (
+                                        <span className="badge-soft tone-danger">
+                                          <span className="dot" /> {t('timetable.clashBadge', { defaultValue: 'Clash' })}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className="fw-semibold">{rowEntry.classes?.name || '—'}</td>
+                                  <td>
+                                    {perspective === 'room' ? (
+                                      rowEntry.school_users?.full_name ? (
+                                        <span className="teacher-cell">
+                                          <span className="teacher-avatar">{initials(rowEntry.school_users.full_name)}</span>
+                                          {rowEntry.school_users.full_name}
+                                        </span>
+                                      ) : '—'
+                                    ) : (
+                                      rowEntry.classrooms?.name || '—'
+                                    )}
+                                  </td>
+                                  {mayWrite && (
+                                    <td className="text-end text-nowrap">
+                                      <button type="button" className="btn-icon sm me-1"
+                                        title={t('common.edit')}
+                                        onClick={() => setLessonTarget({ day, period, entry: rowEntry })}>
+                                        <Pencil size={14} />
+                                      </button>
+                                      <button type="button" className="btn-icon sm text-danger"
+                                        title={t('common.delete')}
+                                        onClick={() => setRemoveTarget(rowEntry)}>
+                                        <X size={15} />
+                                      </button>
+                                    </td>
+                                  )}
+                                </tr>
+                              );
+                            })}
+                          </Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* Subject Legend / Weekly Curriculum Load */}
+          {subjectBreakdown.length > 0 && (
+            <div className="card-soft p-3 mt-3">
+              <div className="small fw-semibold text-muted text-uppercase mb-2" style={{ letterSpacing: '0.06em', fontSize: '0.7rem' }}>
+                {t('timetable.subjectDistribution', { defaultValue: 'Weekly subject distribution' })}
+              </div>
+              <div className="d-flex flex-wrap gap-2">
+                {subjectBreakdown.map((item) => {
+                  const palette = subjectColor(item.key);
+                  return (
+                    <span
+                      key={item.key}
+                      className="tt-legend-chip"
+                      style={{ '--tt-bg': palette.bg, '--tt-border': palette.border, '--tt-accent': palette.accent, '--tt-text': palette.text }}
+                    >
+                      <span className="tt-subject-dot" style={{ background: palette.accent }} />
+                      <span className="fw-semibold">{item.name}</span>
+                      {item.code && <span className="opacity-75">({item.code})</span>}
+                      <span className="tt-legend-count">{item.count}</span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {activeConflictsCount > 0 && (
+            <div className="small text-danger mt-2 d-flex align-items-center gap-2 no-print">
+              <AlertTriangle size={14} />
+              <span>
+                {t('timetable.conflictFooterTip', {
+                  defaultValue: 'Highlighted cells show a teacher or classroom scheduled in two classes at the same time. Click “School clashes” above to inspect and resolve them.',
+                })}
+              </span>
             </div>
           )}
         </>
@@ -427,15 +968,18 @@ export default function TimetablePage() {
       <LessonModal
         open={Boolean(lessonTarget)}
         target={lessonTarget}
-        day={day}
+        day={lessonTarget?.day || day}
         classId={classId}
+        className={selectedClass?.name}
         subjects={subjectOptions}
         teachers={teacherOptions}
         classrooms={classroomOptions}
+        allEntries={allEntries}
         currentYearId={currentYearId}
-        onClassroomCreated={() => classrooms.reload()}
+        onClassroomCreated={reloadAll}
+        onSubjectCreated={reloadAll}
         onClose={() => setLessonTarget(null)}
-        onSaved={() => entries.reload()}
+        onSaved={reloadAll}
       />
 
       <NewClassroomModal
@@ -443,8 +987,8 @@ export default function TimetablePage() {
         onClose={() => setNewClassroomFor(null)}
         onCreated={(room) => {
           const target = newClassroomFor;
-          classrooms.reload();
           setNewClassroomFor(null);
+          reloadAll();
           if (target?.entry) saveField(target.period, 'classroom_id', room.id);
         }}
       />
@@ -454,14 +998,34 @@ export default function TimetablePage() {
         periods={sortedPeriods}
         mayWrite={mayWrite}
         onClose={() => setPeriodsOpen(false)}
-        onChanged={() => { periods.reload(); entries.reload(); }}
+        onChanged={reloadAll}
+      />
+
+      <CopyDayModal
+        open={copyOpen}
+        classId={classId}
+        className={selectedClass?.name}
+        defaultSourceDay={day}
+        dayCounts={dayCounts}
+        onClose={() => setCopyOpen(false)}
+        onCopied={reloadAll}
+      />
+
+      <ConflictsModal
+        open={conflictsOpen}
+        incidents={conflicts.incidents}
+        onJumpToClass={jumpToClass}
+        onClose={() => setConflictsOpen(false)}
       />
 
       <ClearTimetableModal
         open={clearOpen}
-        rows={entryRows.length}
+        classId={perspective === 'class' ? classId : ''}
+        className={selectedClass?.name}
+        classRowCount={perspective === 'class' ? scopedEntries.length : 0}
+        totalSchoolRows={allEntries.length}
         onClose={() => setClearOpen(false)}
-        onCleared={() => { setClearOpen(false); entries.reload(); }}
+        onCleared={() => { setClearOpen(false); reloadAll(); }}
       />
 
       <NewSubjectModal
@@ -472,8 +1036,7 @@ export default function TimetablePage() {
         onCreated={(subject) => {
           const period = newSubjectFor;
           setNewSubjectFor(null);
-          subjects.reload();
-          classSubjects.reload();
+          reloadAll();
           if (period && subject?.id) saveField(period, 'subject_id', subject.id);
         }}
       />
@@ -491,676 +1054,6 @@ export default function TimetablePage() {
         onConfirm={removeEntry}
         onClose={() => setRemoveTarget(null)}
       />
-    </>
-  );
-}
-
-// ── One lesson as a form: subject, teacher and classroom together ─
-function LessonModal({
-  open, target, day, classId, subjects, teachers, classrooms, currentYearId,
-  onClassroomCreated, onClose, onSaved,
-}) {
-  const { t } = useTranslation();
-  const period = target?.period || null;
-  const entry = target?.entry || null;
-  const [form, setForm] = useState({ subject_id: '', teacher_id: '', classroom_id: '' });
-  const [extraRooms, setExtraRooms] = useState([]);
-  const [roomOpen, setRoomOpen] = useState(false);
-  const [roomDraft, setRoomDraft] = useState({ name: '', capacity: '' });
-  const [roomBusy, setRoomBusy] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (!open) return;
-    setForm({
-      subject_id: entry?.subject_id || '',
-      teacher_id: entry?.teacher_id || '',
-      classroom_id: entry?.classroom_id || '',
-    });
-    setExtraRooms([]);
-    setRoomOpen(false);
-    setRoomDraft({ name: '', capacity: '' });
-  }, [open, entry]);
-
-  const setField = (name, value) => setForm((prev) => ({ ...prev, [name]: value }));
-
-  const roomOptions = useMemo(() => {
-    const list = [...classrooms];
-    const known = new Set(list.map((o) => o.value));
-    for (const room of extraRooms) if (!known.has(room.id)) list.push({ value: room.id, label: room.name });
-    return list;
-  }, [classrooms, extraRooms]);
-
-  const createRoom = async () => {
-    if (!roomDraft.name.trim()) { toast.error(t('common.required')); return; }
-    setRoomBusy(true);
-    try {
-      const { data } = await apiPost('/classrooms', {
-        name: roomDraft.name.trim(),
-        ...(roomDraft.capacity === '' ? {} : { capacity: Number(roomDraft.capacity) }),
-      });
-      setExtraRooms((prev) => [...prev, data]);
-      setField('classroom_id', data.id);
-      setRoomDraft({ name: '', capacity: '' });
-      setRoomOpen(false);
-      onClassroomCreated?.();
-      toast.success(t('sections.classroomAdded', { defaultValue: '{{name}} added to the classroom list.', name: data.name }));
-    } catch (error) { toast.error(error.message); } finally { setRoomBusy(false); }
-  };
-
-  const submit = async () => {
-    if (!classId || !period) return;
-    if (!form.subject_id) {
-      toast.error(t('sections.pickSubjectFirst', { defaultValue: 'Pick a subject before saving this lesson.' }));
-      return;
-    }
-    setBusy(true);
-    try {
-      const payload = {
-        subject_id: form.subject_id,
-        teacher_id: form.teacher_id || null,
-        classroom_id: form.classroom_id || null,
-      };
-      if (entry?.id) await apiPatch(`/timetable-entries/${entry.id}`, payload);
-      else {
-        await apiPost('/timetable-entries', {
-          class_id: classId,
-          day_of_week: day,
-          period_id: period.id,
-          ...(currentYearId ? { academic_year_id: currentYearId } : {}),
-          ...payload,
-        });
-      }
-      toast.success(t('sections.lessonSaved', { defaultValue: 'Lesson saved.' }));
-      onSaved();
-      onClose();
-    } catch (error) {
-      if (error.status === 409 || /duplicate|unique/i.test(error.message)) {
-        toast.error(t('sections.lessonConflict', {
-          defaultValue: 'That day and period already has a lesson for this class.',
-        }));
-      } else { toast.error(error.message); }
-    } finally { setBusy(false); }
-  };
-
-  return (
-    <>
-      <Modal open={open} size="md" icon={Pencil}
-        title={period ? `${period.name} · ${t(DAY_LABEL[day] || 'sections.daySat', { defaultValue: DAY_SHORT[day] || day })}` : t('sections.editLesson', { defaultValue: 'Edit lesson' })}
-        subtitle={period ? periodTime(period) : ''}
-        onClose={onClose}
-        footer={(
-          <>
-            <button type="button" className="btn btn-outline-secondary" onClick={onClose}>{t('common.cancel')}</button>
-            <button type="button" className="btn btn-primary d-inline-flex align-items-center gap-2" onClick={submit} disabled={busy}>
-              {busy ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}
-              {t('common.save')}
-            </button>
-          </>
-        )}>
-        <div className="mb-3">
-          <label className="form-label small fw-semibold" htmlFor="lesson-subject">
-            {t('sections.subject', { defaultValue: 'Subject' })} <span className="text-danger">*</span>
-          </label>
-          <select id="lesson-subject" className="form-select" value={form.subject_id}
-            onChange={(e) => setField('subject_id', e.target.value)}>
-            <option value="">{t('sections.chooseSubject', { defaultValue: '— choose a subject —' })}</option>
-            {subjects.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-        </div>
-        <div className="mb-3">
-          <label className="form-label small fw-semibold" htmlFor="lesson-teacher">
-            {t('sections.teacher', { defaultValue: 'Teacher' })}
-          </label>
-          <select id="lesson-teacher" className="form-select" value={form.teacher_id}
-            onChange={(e) => setField('teacher_id', e.target.value)}>
-            <option value="">{t('sections.noneOption', { defaultValue: '— none —' })}</option>
-            {teachers.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-        </div>
-        <div>
-          <div className="d-flex align-items-center justify-content-between mb-1">
-            <label className="form-label small fw-semibold mb-0" htmlFor="lesson-classroom">
-              {t('sections.classroom', { defaultValue: 'Classroom' })}
-            </label>
-            <button type="button" className="btn btn-link btn-sm p-0 d-inline-flex align-items-center gap-1"
-              onClick={() => setRoomOpen((prev) => !prev)}>
-              <Plus size={13} /> {t('sections.newClassroom', { defaultValue: 'New classroom' })}
-            </button>
-          </div>
-          <select id="lesson-classroom" className="form-select" value={form.classroom_id}
-            onChange={(e) => setField('classroom_id', e.target.value)}>
-            <option value="">{t('sections.noneOption', { defaultValue: '— none —' })}</option>
-            {roomOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-          {roomOpen && (
-            <div className="mt-2 p-2 rounded-3 border" style={{ background: '#fafaff' }}>
-              <div className="d-flex align-items-end gap-2">
-                <div className="flex-grow-1">
-                  <label className="form-label small mb-1" htmlFor="lesson-room-name">
-                    {t('sections.name', { defaultValue: 'Name' })}
-                  </label>
-                  <input id="lesson-room-name" className="form-control form-control-sm" autoFocus value={roomDraft.name}
-                    placeholder={t('sections.classroomNamePlaceholder', { defaultValue: 'e.g. Room 1' })}
-                    onChange={(e) => setRoomDraft((prev) => ({ ...prev, name: e.target.value }))}
-                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); createRoom(); } }} />
-                </div>
-                <div style={{ width: 110 }}>
-                  <label className="form-label small mb-1" htmlFor="lesson-room-capacity">
-                    {t('sections.capacity', { defaultValue: 'Capacity' })}
-                  </label>
-                  <input id="lesson-room-capacity" type="number" min="1" className="form-control form-control-sm"
-                    value={roomDraft.capacity} placeholder="40"
-                    onChange={(e) => setRoomDraft((prev) => ({ ...prev, capacity: e.target.value }))} />
-                </div>
-                <button type="button" className="btn btn-sm btn-primary" onClick={createRoom} disabled={roomBusy}
-                  aria-label={t('common.save', { defaultValue: 'Save' })} title={t('common.save', { defaultValue: 'Save' })}>
-                  {roomBusy ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
-                </button>
-                <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setRoomOpen(false)}
-                  disabled={roomBusy} aria-label={t('common.cancel', { defaultValue: 'Cancel' })} title={t('common.cancel', { defaultValue: 'Cancel' })}>
-                  <X size={14} />
-                </button>
-              </div>
-            </div>
-          )}
-          {roomOptions.length === 0 && !roomOpen && (
-            <div className="small text-muted mt-1">
-              {t('sections.noClassroomsYet', { defaultValue: 'No classrooms yet — create the first one with “New classroom”.' })}
-            </div>
-          )}
-        </div>
-      </Modal>
-    </>
-  );
-}
-
-// ── Create a classroom without leaving the timetable ────────────
-function NewClassroomModal({ open, onClose, onCreated }) {
-  const { t } = useTranslation();
-  const [name, setName] = useState('');
-  const [capacity, setCapacity] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => { if (!open) { setName(''); setCapacity(''); } }, [open]);
-
-  const submit = async () => {
-    if (!name.trim()) { toast.error(t('common.required', { defaultValue: 'This field is required.' })); return; }
-    setBusy(true);
-    try {
-      const { data } = await apiPost('/classrooms', {
-        name: name.trim(),
-        ...(capacity === '' ? {} : { capacity: Number(capacity) }),
-      });
-      toast.success(t('sections.classroomAdded', { defaultValue: '{{name}} added to the classroom list.', name: data.name }));
-      onCreated(data);
-    } catch (error) { toast.error(error.message); } finally { setBusy(false); }
-  };
-
-  return (
-    <Modal open={open} size="sm" icon={DoorOpen}
-      title={t('sections.addNewClassroomTitle', { defaultValue: 'Add new classroom' })}
-      subtitle={t('sections.addNewClassroomHint', {
-        defaultValue: 'Classrooms are shared by every class and can be picked in any timetable row.',
-      })}
-      onClose={onClose}
-      footer={(
-        <>
-          <button type="button" className="btn btn-outline-secondary" onClick={onClose}>{t('common.cancel')}</button>
-          <button type="button" className="btn btn-primary d-inline-flex align-items-center gap-2" onClick={submit} disabled={busy}>
-            {busy ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
-            {t('common.save')}
-          </button>
-        </>
-      )}>
-      <div className="row g-2">
-        <div className="col-8">
-          <label className="form-label small fw-semibold" htmlFor="new-classroom-name">
-            {t('sections.name', { defaultValue: 'Name' })} <span className="text-danger">*</span>
-          </label>
-          <input id="new-classroom-name" className="form-control" value={name} autoFocus
-            placeholder={t('sections.classroomNamePlaceholder', { defaultValue: 'e.g. Room 1' })}
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} />
-        </div>
-        <div className="col-4">
-          <label className="form-label small fw-semibold" htmlFor="new-classroom-capacity">
-            {t('sections.capacity', { defaultValue: 'Capacity' })}
-          </label>
-          <input id="new-classroom-capacity" className="form-control" type="number" min="1" value={capacity}
-            placeholder="40" onChange={(e) => setCapacity(e.target.value)} />
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
-// ── Periods modal ───────────────────────────────────────────────
-function PeriodsModal({ open, periods, mayWrite, onClose, onChanged }) {
-  const { t } = useTranslation();
-  const [draft, setDraft] = useState({ name: '', start_time: '', end_time: '', sort_order: '' });
-  const [busy, setBusy] = useState(false);
-  const [removing, setRemoving] = useState(null);
-  const [clearing, setClearing] = useState(false);
-  const [clearText, setClearText] = useState('');
-  const [editId, setEditId] = useState(null);
-  const [row, setRow] = useState({ name: '', start_time: '', end_time: '', sort_order: '' });
-  const [rowBusy, setRowBusy] = useState(false);
-
-  useEffect(() => {
-    if (!open) {
-      setDraft({ name: '', start_time: '', end_time: '', sort_order: '' });
-      setClearing(false);
-      setClearText('');
-      setEditId(null);
-      setRowBusy(false);
-    }
-  }, [open]);
-
-  const set = (name, value) => setDraft((prev) => ({ ...prev, [name]: value }));
-  const setRowField = (name, value) => setRow((prev) => ({ ...prev, [name]: value }));
-
-  const beginEdit = (period) => {
-    setEditId(period.id);
-    setRow({
-      name: period.name || '',
-      start_time: timeText(period.start_time),
-      end_time: timeText(period.end_time),
-      sort_order: period.sort_order ?? '',
-    });
-  };
-
-  const cancelEdit = () => { setEditId(null); setRowBusy(false); };
-
-  const saveRow = async () => {
-    const period = periods.find((p) => p.id === editId);
-    if (!period) { cancelEdit(); return; }
-    const name = row.name.trim();
-    if (!name) { toast.error(t('common.required')); return; }
-    // Only the fields that actually changed go to the server; blank times keep the old value.
-    const patch = {};
-    if (name !== period.name) patch.name = name;
-    const start = row.start_time.trim();
-    const end = row.end_time.trim();
-    if (start && start !== timeText(period.start_time)) patch.start_time = start;
-    if (end && end !== timeText(period.end_time)) patch.end_time = end;
-    if (row.sort_order !== '' && Number(row.sort_order) !== Number(period.sort_order)) {
-      patch.sort_order = Number(row.sort_order);
-    }
-    if (!Object.keys(patch).length) { cancelEdit(); return; }
-    setRowBusy(true);
-    try {
-      await apiPatch(`/timetable-periods/${period.id}`, patch);
-      toast.success(t('sections.periodUpdated', { defaultValue: 'Period updated. Every class sees the new name.' }));
-      setEditId(null);
-      onChanged();
-    } catch (error) { toast.error(error.message); } finally { setRowBusy(false); }
-  };
-
-  const add = async () => {
-    if (!draft.name.trim()) { toast.error(t('common.required')); return; }
-    setBusy(true);
-    try {
-      await apiPost('/timetable-periods', {
-        name: draft.name.trim(),
-        ...(draft.start_time ? { start_time: draft.start_time } : {}),
-        ...(draft.end_time ? { end_time: draft.end_time } : {}),
-        sort_order: draft.sort_order === '' ? periods.length + 1 : Number(draft.sort_order),
-      });
-      setDraft({ name: '', start_time: '', end_time: '', sort_order: '' });
-      toast.success(t('sections.periodAdded', { defaultValue: 'Period added.' }));
-      onChanged();
-    } catch (error) { toast.error(error.message); } finally { setBusy(false); }
-  };
-
-  const addSeven = async () => {
-    setBusy(true);
-    try {
-      const existing = new Set(periods.map((p) => String(p.name).toLowerCase()));
-      const start = 8 * 60;
-      let created = 0;
-      for (let i = 1; i <= 7; i += 1) {
-        const name = `P${i}`;
-        if (existing.has(name.toLowerCase())) continue;
-        await apiPost('/timetable-periods', {
-          name,
-          start_time: clock(start + (i - 1) * 45),
-          end_time: clock(start + i * 45),
-          sort_order: i,
-        });
-        created += 1;
-      }
-      toast.success(t('sections.periodsAdded', { defaultValue: 'Added {{count}} periods.', count: created }));
-      onChanged();
-    } catch (error) { toast.error(error.message); } finally { setBusy(false); }
-  };
-
-  const remove = async () => {
-    if (!removing) return;
-    setBusy(true);
-    try {
-      await apiDelete(`/timetable-periods/${removing.id}`);
-      toast.success(t('sections.periodRemoved', { defaultValue: 'Period removed.' }));
-      setRemoving(null);
-      onChanged();
-    } catch (error) { toast.error(error.message); } finally { setBusy(false); }
-  };
-
-  const clearAll = async () => {
-    setBusy(true);
-    try {
-      const { data } = await apiSweep('/timetable-periods/delete-all', { confirm: clearText });
-      toast.success(t('sections.periodsCleared', {
-        defaultValue: 'Deleted {{rows}} periods and their lessons. The recycle bin keeps a restorable snapshot.',
-        rows: data?.rows ?? 0,
-      }));
-      setClearing(false);
-      setClearText('');
-      onChanged();
-    } catch (error) { toast.error(sweepFailure(error)); } finally { setBusy(false); }
-  };
-
-  return (
-    <>
-      <Modal open={open} size="lg" icon={Clock} title={t('sections.managePeriods', { defaultValue: 'Periods' })}
-        subtitle={t('sections.managePeriodsHint', { defaultValue: 'The daily lesson slots shared by every class. Removing a period also removes the lessons sitting in it.' })}
-        onClose={onClose}
-        footer={<button type="button" className="btn btn-outline-secondary" onClick={onClose}>{t('common.close')}</button>}>
-        {periods.length === 0 ? (
-          <div className="small text-muted mb-3">{t('sections.noPeriodsYet', { defaultValue: 'No periods yet — add the first slot below.' })}</div>
-        ) : (
-          <div className="table-responsive mb-3">
-            <table className="table table-sm align-middle mb-0">
-              <thead>
-                <tr>
-                  <th>{t('sections.name', { defaultValue: 'Name' })}</th>
-                  <th>{t('sections.start', { defaultValue: 'Start' })}</th>
-                  <th>{t('sections.end', { defaultValue: 'End' })}</th>
-                  <th>{t('sections.order', { defaultValue: 'Order' })}</th>
-                  {mayWrite && <th className="text-end">{t('common.actions')}</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {periods.map((p) => {
-                  const isEditing = editId === p.id;
-                  return isEditing ? (
-                    <tr key={p.id} className="table-active">
-                      <td>
-                        <input className="form-control form-control-sm" value={row.name} autoFocus
-                          aria-label={t('sections.name', { defaultValue: 'Name' })}
-                          onChange={(e) => setRowField('name', e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') saveRow();
-                            if (e.key === 'Escape') cancelEdit();
-                          }} />
-                      </td>
-                      <td>
-                        <input className="form-control form-control-sm" style={{ maxWidth: 100 }} placeholder="08:00" value={row.start_time}
-                          aria-label={t('sections.start', { defaultValue: 'Start' })}
-                          onChange={(e) => setRowField('start_time', e.target.value)}
-                          onKeyDown={(e) => { if (e.key === 'Enter') saveRow(); if (e.key === 'Escape') cancelEdit(); }} />
-                      </td>
-                      <td>
-                        <input className="form-control form-control-sm" style={{ maxWidth: 100 }} placeholder="08:45" value={row.end_time}
-                          aria-label={t('sections.end', { defaultValue: 'End' })}
-                          onChange={(e) => setRowField('end_time', e.target.value)}
-                          onKeyDown={(e) => { if (e.key === 'Enter') saveRow(); if (e.key === 'Escape') cancelEdit(); }} />
-                      </td>
-                      <td>
-                        <input className="form-control form-control-sm" style={{ maxWidth: 80 }} type="number" min="1" value={row.sort_order}
-                          aria-label={t('sections.order', { defaultValue: 'Order' })}
-                          onChange={(e) => setRowField('sort_order', e.target.value)}
-                          onKeyDown={(e) => { if (e.key === 'Enter') saveRow(); if (e.key === 'Escape') cancelEdit(); }} />
-                      </td>
-                      <td className="text-end text-nowrap">
-                        <button type="button" className="btn-icon sm text-success me-1" disabled={rowBusy}
-                          aria-label={t('common.save', { defaultValue: 'Save' })} title={t('common.save', { defaultValue: 'Save' })}
-                          onClick={saveRow}>
-                          {rowBusy ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
-                        </button>
-                        <button type="button" className="btn-icon sm" disabled={rowBusy}
-                          aria-label={t('common.cancel', { defaultValue: 'Cancel' })} title={t('common.cancel', { defaultValue: 'Cancel' })}
-                          onClick={cancelEdit}>
-                          <X size={14} />
-                        </button>
-                      </td>
-                    </tr>
-                  ) : (
-                    <tr key={p.id} className={editId ? 'opacity-75' : undefined}>
-                      <td className="fw-semibold">{p.name}</td>
-                      <td className="tabular-nums">{timeText(p.start_time) || '—'}</td>
-                      <td className="tabular-nums">{timeText(p.end_time) || '—'}</td>
-                      <td className="tabular-nums">{p.sort_order ?? '—'}</td>
-                      {mayWrite && (
-                        <td className="text-end text-nowrap">
-                          <button type="button" className="btn-icon sm me-1" aria-label={t('common.edit', { defaultValue: 'Edit' })}
-                            title={t('common.edit', { defaultValue: 'Edit' })} disabled={Boolean(editId)}
-                            onClick={() => beginEdit(p)}>
-                            <Pencil size={14} />
-                          </button>
-                          <button type="button" className="btn-icon sm text-danger" aria-label={t('common.delete')}
-                            title={t('common.delete')} disabled={Boolean(editId)} onClick={() => setRemoving(p)}>
-                            <Trash2 size={14} />
-                          </button>
-                        </td>
-                      )}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {mayWrite && (
-          <>
-            <div className="d-flex flex-wrap align-items-center gap-2 mb-3">
-              <button type="button" className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1"
-                onClick={addSeven} disabled={busy}>
-                <Plus size={14} /> {t('sections.quickSeven', { defaultValue: 'Add 7 periods (08:00, 45 min each)' })}
-              </button>
-              <span className="small text-muted">{t('sections.quickSevenHint', { defaultValue: 'P1–P7, Saturday to Friday. Use the pencil to rename a period, change its time or reorder it.' })}</span>
-            </div>
-
-            <div className="row align-items-end">
-              <div className="col-6 col-md-3 mb-2">
-                <label className="form-label small" htmlFor="period-name">{t('sections.name', { defaultValue: 'Name' })}</label>
-                <input id="period-name" className="form-control form-control-sm" placeholder="P1" value={draft.name}
-                  onChange={(e) => set('name', e.target.value)} />
-              </div>
-              <div className="col-6 col-md-3 mb-2">
-                <label className="form-label small" htmlFor="period-start">{t('sections.start', { defaultValue: 'Start' })}</label>
-                <input id="period-start" className="form-control form-control-sm" placeholder="08:00" value={draft.start_time}
-                  onChange={(e) => set('start_time', e.target.value)} />
-              </div>
-              <div className="col-6 col-md-3 mb-2">
-                <label className="form-label small" htmlFor="period-end">{t('sections.end', { defaultValue: 'End' })}</label>
-                <input id="period-end" className="form-control form-control-sm" placeholder="08:45" value={draft.end_time}
-                  onChange={(e) => set('end_time', e.target.value)} />
-              </div>
-              <div className="col-6 col-md-2 mb-2">
-                <label className="form-label small" htmlFor="period-order">{t('sections.order', { defaultValue: 'Order' })}</label>
-                <input id="period-order" type="number" className="form-control form-control-sm" value={draft.sort_order}
-                  onChange={(e) => set('sort_order', e.target.value)} />
-              </div>
-              <div className="col-12 col-md-1 mb-2">
-                <button type="button" className="btn btn-sm btn-primary w-100" onClick={add} disabled={busy}>
-                  {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
-                </button>
-              </div>
-            </div>
-          </>
-        )}
-
-        {mayWrite && periods.length > 0 && (
-          <div className="border-top mt-3 pt-3">
-            {!clearing ? (
-              <button type="button" className="btn btn-sm btn-outline-danger d-inline-flex align-items-center gap-1"
-                onClick={() => setClearing(true)}>
-                <Trash2 size={14} /> {t('sections.deleteAllPeriods', { defaultValue: 'Delete all periods' })}
-              </button>
-            ) : (
-              <div className="rounded-3 border border-danger-subtle p-3" style={{ background: '#fff5f5' }}>
-                <div className="d-flex align-items-start gap-2 mb-2">
-                  <ShieldAlert size={16} className="text-danger mt-1 flex-shrink-0" />
-                  <div>
-                    <div className="small fw-semibold text-danger">
-                      {t('sections.deleteAllPeriodsConfirm', { defaultValue: 'Delete all {{count}} periods?', count: periods.length })}
-                    </div>
-                    <div className="small text-muted">
-                      {t('sections.deleteAllPeriodsHint', {
-                        defaultValue: 'Every period and every lesson sitting in it is removed for the whole school. A restorable snapshot is kept in the recycle bin.',
-                      })}
-                    </div>
-                  </div>
-                </div>
-                <div className="d-flex flex-wrap gap-2">
-                  <input className="form-control form-control-sm" style={{ maxWidth: 200 }} value={clearText}
-                    placeholder="DELETE ALL" autoComplete="off" aria-label={t('sections.typeDeleteAll', { defaultValue: 'Type “DELETE ALL” to confirm' })}
-                    onChange={(e) => setClearText(e.target.value)} />
-                  <button type="button" className="btn btn-sm btn-danger d-inline-flex align-items-center gap-1"
-                    onClick={clearAll} disabled={busy || clearText.trim().toUpperCase() !== 'DELETE ALL'}>
-                    {busy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-                    {t('sections.deleteAll', { defaultValue: 'Delete all' })}
-                  </button>
-                  <button type="button" className="btn btn-sm btn-outline-secondary"
-                    onClick={() => { setClearing(false); setClearText(''); }}>
-                    {t('common.cancel', { defaultValue: 'Cancel' })}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </Modal>
-
-      <ConfirmDialog
-        open={Boolean(removing)}
-        title={t('sections.removePeriod', { defaultValue: 'Remove period' })}
-        message={t('sections.removePeriodConfirm', {
-          defaultValue: 'Remove {{name}}? Any lesson in this period is removed from the timetable too.',
-          name: removing?.name || '',
-        })}
-        confirmLabel={t('common.delete', { defaultValue: 'Delete' })}
-        busy={busy}
-        onConfirm={remove}
-        onClose={() => setRemoving(null)}
-      />
-    </>
-  );
-}
-
-// ── Create a subject without leaving the timetable ──────────────
-function NewSubjectModal({ open, classId, className, onClose, onCreated }) {
-  const { t } = useTranslation();
-  const [name, setName] = useState('');
-  const [code, setCode] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => { if (!open) { setName(''); setCode(''); } }, [open]);
-
-  const submit = async () => {
-    if (!name.trim()) { toast.error(t('common.required', { defaultValue: 'This field is required.' })); return; }
-    setBusy(true);
-    try {
-      const { data: subject } = await apiPost('/subjects', {
-        name: name.trim(),
-        ...(code.trim() ? { code: code.trim().toUpperCase() } : {}),
-      });
-      if (classId) {
-        try { await apiPost('/class-subjects', { class_id: classId, subject_id: subject.id }); }
-        catch (error) { if (error.status !== 409) throw error; }
-      }
-      toast.success(t('sections.subjectAdded', { defaultValue: '{{name}} added to the subject list.', name: subject.name }));
-      onCreated(subject);
-    } catch (error) { toast.error(error.message); } finally { setBusy(false); }
-  };
-
-  return (
-    <Modal open={open} size="sm" icon={Plus}
-      title={t('sections.addNewSubjectTitle', { defaultValue: 'Add new subject' })}
-      subtitle={className
-        ? t('sections.addNewSubjectHint', { defaultValue: 'It is created once for the school and linked to {{class}} automatically.', class: className })
-        : t('sections.addNewSubjectHintNoClass', { defaultValue: 'It is created once for the school and can be used in any class.' })}
-      onClose={onClose}
-      footer={(
-        <>
-          <button type="button" className="btn btn-outline-secondary" onClick={onClose}>{t('common.cancel')}</button>
-          <button type="button" className="btn btn-primary d-inline-flex align-items-center gap-2" onClick={submit} disabled={busy}>
-            {busy ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
-            {t('sections.createAndAssign', { defaultValue: 'Create & assign' })}
-          </button>
-        </>
-      )}>
-      <div className="row g-2">
-        <div className="col-8">
-          <label className="form-label small fw-semibold" htmlFor="new-subject-name">
-            {t('sections.subjectName', { defaultValue: 'Subject name' })}
-          </label>
-          <input id="new-subject-name" className="form-control" value={name} autoFocus
-            placeholder={t('sections.subjectNamePlaceholder', { defaultValue: 'e.g. Arabic' })}
-            onChange={(e) => setName(e.target.value)} />
-        </div>
-        <div className="col-4">
-          <label className="form-label small fw-semibold" htmlFor="new-subject-code">
-            {t('sections.code', { defaultValue: 'Code' })}
-          </label>
-          <input id="new-subject-code" className="form-control" value={code} autoComplete="off"
-            placeholder="ARB" onChange={(e) => setCode(e.target.value)} />
-        </div>
-      </div>
-      <div className="small text-muted mt-2">
-        {t('sections.subjectCodeHint', { defaultValue: 'The code is optional and helps on report cards.' })}
-      </div>
-    </Modal>
-  );
-}
-
-// ── Delete all lessons ──────────────────────────────────────────
-function ClearTimetableModal({ open, rows, onClose, onCleared }) {
-  const { t } = useTranslation();
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => { if (!open) setText(''); }, [open]);
-
-  const submit = async () => {
-    setBusy(true);
-    try {
-      const { data } = await apiSweep('/timetable-entries/delete-all', { confirm: text });
-      toast.success(t('sections.sectionCleared', {
-        defaultValue: 'Deleted {{rows}} rows from this section. The recycle bin keeps a restorable snapshot.',
-        rows: data?.rows ?? 0,
-      }));
-      onCleared();
-    } catch (error) { toast.error(sweepFailure(error)); } finally { setBusy(false); }
-  };
-
-  return (
-    <Modal open={open} size="sm" icon={Trash2}
-      title={t('sections.clearTimetable', { defaultValue: 'Delete the whole timetable' })}
-      onClose={onClose}
-      footer={(
-        <>
-          <button type="button" className="btn btn-outline-secondary" onClick={onClose}>{t('common.cancel')}</button>
-          <button type="button" className="btn btn-danger d-inline-flex align-items-center gap-2"
-            onClick={submit} disabled={busy || text.trim().toUpperCase() !== 'DELETE ALL'}>
-            {busy ? <Loader2 size={15} className="animate-spin" /> : <Trash2 size={15} />}
-            {t('sections.deleteAll', { defaultValue: 'Delete all' })}
-          </button>
-        </>
-      )}>
-      <p className="small text-muted">
-        {t('sections.clearTimetableHint', {
-          defaultValue: 'This removes all {{rows}} lessons for the whole school, not just this class. The recycle bin keeps a restorable copy for each class involved.',
-          rows,
-        })}
-      </p>
-      <label className="form-label small fw-semibold" htmlFor="clear-timetable-confirm">
-        {t('sections.typeDeleteAll', { defaultValue: 'Type “DELETE ALL” to confirm' })}
-      </label>
-      <input id="clear-timetable-confirm" className="form-control" value={text} autoComplete="off"
-        placeholder="DELETE ALL" onChange={(e) => setText(e.target.value)} />
-    </Modal>
+    </div>
   );
 }

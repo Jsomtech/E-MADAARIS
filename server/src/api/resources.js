@@ -100,7 +100,7 @@ export function mountResources(api) {
   });
   R('timetable-entries', {
     table: 'timetable_entries', perm: 'timetable', managePerm: ['timetable.manage', 'school.edit'], search: ['day_of_week'], filter: ['class_id', 'day_of_week', 'teacher_id'],
-    select: '*, classes(name), subjects(name), timetable_periods(name, start_time, end_time), classrooms(name), school_users!timetable_entries_teacher_id_fkey(full_name)',
+    select: '*, classes(name), subjects(name, code), timetable_periods(name, start_time, end_time, sort_order), classrooms(name, capacity), school_users!timetable_entries_teacher_id_fkey(full_name, avatar_url)',
     fields: ['class_id', 'subject_id', 'teacher_id', 'classroom_id', 'day_of_week', 'period_id', 'academic_year_id'],
     schema: z.object({
       class_id: uuid, subject_id: uuid, teacher_id: optionalId, classroom_id: optionalId,
@@ -131,6 +131,18 @@ export function mountResources(api) {
   });
 
   // ── Students & guardians ─────────────────────────────────────
+  const blankToNull = (schema) => z.preprocess((v) => (v === '' ? null : v), schema);
+  const clearableStr = (max = 255) => blankToNull(trimStr(max).nullable().optional());
+  const scrubStudentFields = (payload) => {
+    for (const k of [
+      'middle_name', 'last_name', 'gender', 'date_of_birth', 'photo_url',
+      'academic_year_id', 'class_id', 'section_id', 'previous_school',
+      'address', 'emergency_contact', 'hemis_id', 'phone', 'notes',
+    ]) {
+      if (payload[k] === '') payload[k] = null;
+    }
+    return payload;
+  };
   R('students', {
     table: 'students', perm: 'students', feature: 'students.management', limit: 'max_students',
     select: '*, classes (name), sections (name)',
@@ -143,18 +155,26 @@ export function mountResources(api) {
       'photo_url', 'admission_date', 'academic_year_id', 'class_id', 'section_id', 'previous_school',
       'address', 'emergency_contact', 'status', 'hemis_id', 'phone', 'notes'],
     schema: z.object({
-      first_name: s(96), middle_name: trimStr(96).optional(), last_name: trimStr(96).optional(),
+      first_name: s(96), middle_name: clearableStr(96), last_name: clearableStr(96),
       admission_number: trimStr(32).optional(),
-      hemis_id: trimStr(32).optional(), phone: trimStr(32).optional(), notes: trimStr(1000).optional(),
-      gender: z.enum(['male', 'female']).optional(), date_of_birth: z.string().optional(),
-      photo_url: z.string().url().optional(), admission_date: z.string().optional(),
+      password: z.preprocess((v) => (v === '' || v == null ? undefined : v), z.string().trim().min(6).max(128).optional()),
+      hemis_id: clearableStr(32), phone: clearableStr(32), notes: clearableStr(1000),
+      gender: blankToNull(z.enum(['male', 'female']).nullable().optional()),
+      date_of_birth: blankToNull(z.string().nullable().optional()),
+      photo_url: blankToNull(z.string().url().nullable().optional()),
+      admission_date: z.string().optional(),
       academic_year_id: optionalId, class_id: optionalId, section_id: optionalId,
-      previous_school: trimStr(160).optional(), address: trimStr(255).optional(),
-      emergency_contact: trimStr(64).optional(),
+      previous_school: clearableStr(160), address: clearableStr(255),
+      emergency_contact: clearableStr(64),
       status: z.enum(['active', 'inactive', 'transferred', 'withdrawn', 'graduated']).optional(),
     }),
     refs: { class_id: 'classes', section_id: 'sections', academic_year_id: 'academic_years' },
     beforeCreate: async (payload, req) => {
+      if (payload.password !== undefined) {
+        req._studentInitialPassword = payload.password;
+        delete payload.password;
+      }
+      scrubStudentFields(payload);
       if (!(await studentsProfileColumns())) {
         delete payload.hemis_id; delete payload.phone; delete payload.notes;
       }
@@ -170,6 +190,8 @@ export function mountResources(api) {
       };
     },
     beforeUpdate: async (payload, req) => {
+      delete payload.password;
+      scrubStudentFields(payload);
       if (!(await studentsProfileColumns())) {
         delete payload.hemis_id; delete payload.phone; delete payload.notes;
       }
@@ -181,11 +203,14 @@ export function mountResources(api) {
       }
       return payload;
     },
-    // Every admission gets a login whose password is the student ID; failures are non-fatal and
-    // can be retried in bulk from the admissions page.
+    // Every admission gets a login (custom password if supplied, else the student ID); failures
+    // are non-fatal and can be retried in bulk from the admissions page.
     afterCreate: async (row, req) => {
       try {
-        await provisionStudentAccount(row, { schoolId: req.auth.schoolId });
+        await provisionStudentAccount(row, {
+          schoolId: req.auth.schoolId,
+          initialPassword: req._studentInitialPassword,
+        });
       } catch (error) {
         req.log?.warn({ err: error, studentId: row.id }, 'student login provisioning failed');
       }

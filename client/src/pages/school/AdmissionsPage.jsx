@@ -220,7 +220,7 @@ export default function AdmissionsPage() {
     if (!lastCredential) return;
     try {
       await navigator.clipboard.writeText(
-        `${lastCredential.full_name}\nStudent ID: ${lastCredential.admission_number}\nPassword: ${lastCredential.admission_number}`,
+        `${lastCredential.full_name}\nStudent ID: ${lastCredential.admission_number}\nPassword: ${lastCredential.issued_password || lastCredential.admission_number}`,
       );
       setCredentialCopied(true);
       setTimeout(() => setCredentialCopied(false), 2000);
@@ -384,7 +384,7 @@ export default function AdmissionsPage() {
               </div>
               <div className="credential-row">
                 <span className="small text-muted">{t('sections.password', { defaultValue: 'Password' })}</span>
-                <span className="credential-value">{lastCredential.admission_number}</span>
+                <span className="credential-value">{lastCredential.issued_password || lastCredential.admission_number}</span>
               </div>
               <div className="d-flex flex-wrap align-items-center gap-2">
                 <button type="button" className="btn btn-sm btn-primary d-inline-flex align-items-center gap-1" onClick={copyCredential}>

@@ -1,11 +1,13 @@
 -- ============================================================================
 -- E-MADAARIS — complete database bootstrap (fresh Supabase project)
--- Generated from supabase/migrations/0001…0022 + 0090_rls.sql + seed.sql.
--- Run this whole file once, top to bottom, in the Supabase SQL Editor.
--- It creates the full schema, RLS policies, permission catalog, platform roles,
--- subscription plans and email templates. It does NOT create the Super Admin login:
--- after this succeeds run  npm run db:seed -w server  with SUPERADMIN_EMAIL /
--- SUPERADMIN_PASSWORD set in .env.
+-- Generated from supabase/migrations/0001…0025 + 0090_rls.sql + seed.sql.
+-- Run this whole file once, top to bottom, in the Supabase SQL Editor
+-- (after running supabase/reset_public.sql if clearing an older database).
+-- It creates all 106 tables, RLS policies, Realtime, storage buckets,
+-- permission catalog, platform roles, subscription plans and email templates.
+-- It does NOT create the Super Admin login: after this succeeds run
+--   npm run db:seed -w server
+-- with SUPERADMIN_EMAIL / SUPERADMIN_PASSWORD set in .env.
 -- ============================================================================
 
 -- ============================================================================
@@ -1394,6 +1396,16 @@ create index idx_audit_module on audit_logs (module, created_at);
 revoke update, delete on audit_logs from authenticated, anon;
 
 -- ============================================================================
+-- supabase/migrations/0019_class_management.sql
+-- ============================================================================
+
+-- 0019: Class management — homeroom teacher and room on classes.
+alter table classes add column if not exists room text;
+alter table classes add column if not exists teacher_id uuid references school_users (id) on delete set null;
+
+create index if not exists idx_classes_teacher on classes (school_id, teacher_id);
+
+-- ============================================================================
 -- supabase/migrations/0020_transfers_lessons.sql
 -- ============================================================================
 
@@ -2075,26 +2087,274 @@ insert into storage.buckets (id, name, public) values
   ('payment-evidence', 'payment-evidence', false)
 on conflict (id) do nothing;
 
-drop policy if exists "public asset read" on storage.objects;
-create policy "public asset read" on storage.objects
-  for select to anon, authenticated using (bucket_id in ('avatars','school-branding'));
+do $$
+begin
+  drop policy if exists "public asset read" on storage.objects;
+  create policy "public asset read" on storage.objects
+    for select to anon, authenticated using (bucket_id in ('avatars','school-branding'));
 
-drop policy if exists "tenant folder write" on storage.objects;
-create policy "tenant folder write" on storage.objects
-  for insert to authenticated
-  with check (
-    bucket_id in ('school-documents','learning-materials','payment-evidence','avatars','school-branding')
-    and (split_part(name, '/', 1) = app.current_school_id()::text or app.is_super_admin())
-  );
+  drop policy if exists "tenant folder write" on storage.objects;
+  create policy "tenant folder write" on storage.objects
+    for insert to authenticated
+    with check (
+      bucket_id in ('school-documents','learning-materials','payment-evidence','avatars','school-branding')
+      and (split_part(name, '/', 1) = app.current_school_id()::text or app.is_super_admin())
+    );
 
-drop policy if exists "tenant folder access" on storage.objects;
-create policy "tenant folder access" on storage.objects
-  for select to authenticated
+  drop policy if exists "tenant folder access" on storage.objects;
+  create policy "tenant folder access" on storage.objects
+    for select to authenticated
+    using (
+      bucket_id in ('avatars','school-branding')
+      or split_part(name, '/', 1) = app.current_school_id()::text
+      or app.is_super_admin()
+    );
+exception when insufficient_privilege then
+  raise notice 'Skipping storage.objects policies (insufficient privilege; service role still has full access).';
+end $$;
+
+-- ============================================================================
+-- supabase/migrations/0018_push_tokens.sql
+-- ============================================================================
+
+-- Firebase Cloud Messaging device tokens.
+-- Service-role only: RLS enabled with no policies denies every anon/authenticated direct read.
+create table if not exists public.push_tokens (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid references public.schools(id) on delete cascade,
+  user_type text not null check (user_type in ('school', 'platform')),
+  user_id uuid not null,
+  auth_user_id uuid,
+  token text not null unique,
+  platform text not null default 'web',
+  user_agent text,
+  created_at timestamptz not null default now(),
+  last_seen_at timestamptz not null default now()
+);
+
+create index if not exists push_tokens_school_idx on public.push_tokens (school_id);
+create index if not exists push_tokens_user_idx on public.push_tokens (user_type, user_id);
+create index if not exists push_tokens_auth_idx on public.push_tokens (auth_user_id);
+
+alter table public.push_tokens enable row level security;
+
+-- ============================================================================
+-- supabase/migrations/0023_account_confirmation_emails.sql
+-- ============================================================================
+
+insert into email_templates (template_key, subject, body_html, variables) values
+  ('school_account_confirmation',
+   'Confirm your E-MADAARIS account for {{school_name}}',
+   '<p>Dear {{admin_name}},</p>
+    <p>Your school <strong>{{school_name}}</strong> is now live on E-MADAARIS and you are its administrator. Please confirm that this is the right email address for the school.</p>
+    <p><a href="{{confirm_link}}" style="display:inline-block;background:#6027ff;color:#ffffff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:600;">Confirm my email address</a></p>
+    <p><strong>Your sign-in details</strong></p>
+    <ul>
+      <li>Email (login): {{login_email}}</li>
+      <li>First password: {{password}}</li>
+      <li>Role: {{role}}</li>
+    </ul>
+    <p>Sign in here: <a href="{{login_link}}">{{login_link}}</a></p>
+    <p>The confirmation link expires on {{expires_at}}. This password was set for you, so change it the first time you sign in and keep it private.</p>
+    <p>If you did not expect this school account, tell your platform administrator.</p>',
+   '["admin_name","school_name","login_email","password","role","confirm_link","login_link","expires_at"]'),
+
+  ('staff_account_confirmation',
+   '{{school_name}} created your E-MADAARIS account',
+   '<p>Dear {{user_name}},</p>
+    <p><strong>{{school_name}}</strong> has set up your E-MADAARIS account as <em>{{role}}</em>. Please confirm that this is the right email address for you.</p>
+    <p><a href="{{confirm_link}}" style="display:inline-block;background:#6027ff;color:#ffffff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:600;">Confirm my email address</a></p>
+    <p><strong>Your sign-in details</strong></p>
+    <ul>
+      <li>Email (login): {{login_email}}</li>
+      <li>First password: {{password}}</li>
+      <li>Role: {{role}}</li>
+    </ul>
+    <p>Sign in here: <a href="{{login_link}}">{{login_link}}</a></p>
+    <p>The confirmation link expires on {{expires_at}}. Your school set this password, so change it the first time you sign in.</p>
+    <p>If you did not expect this account, tell your school administrator.</p>',
+   '["user_name","school_name","login_email","password","role","confirm_link","login_link","expires_at"]')
+
+on conflict (template_key) do update
+  set subject = excluded.subject,
+      body_html = excluded.body_html,
+      variables = excluded.variables,
+      updated_at = now();
+
+-- ============================================================================
+-- supabase/migrations/0024_notification_email.sql
+-- ============================================================================
+
+insert into email_templates (template_key, subject, body_html, variables) values
+  ('notification',
+   '{{title}}',
+   '<p>Dear {{user_name}},</p>
+    <p><strong>{{title}}</strong></p>
+    <p>{{body}}</p>
+    <p><a href="{{link}}" style="display:inline-block;background:#6027ff;color:#ffffff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:600;">Open in E-MADAARIS</a></p>
+    <p>You receive this email because you turned on the email copy for this kind of message. Turn it off any time under Notifications → Preferences.</p>',
+   '["user_name","title","body","link"]')
+on conflict (template_key) do update
+  set subject = excluded.subject,
+      body_html = excluded.body_html,
+      variables = excluded.variables,
+      updated_at = now();
+
+-- ============================================================================
+-- supabase/migrations/0025_notification_ops.sql
+-- ============================================================================
+
+alter table notifications add column if not exists batch_id uuid;
+alter table notifications add column if not exists priority text not null default 'normal';
+alter table notifications add column if not exists sent_at timestamptz;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'notifications_priority_check'
+  ) then
+    alter table notifications add constraint notifications_priority_check
+      check (priority in ('low', 'normal', 'high', 'urgent'));
+  end if;
+end $$;
+
+create index if not exists idx_notifications_batch on notifications (batch_id);
+create index if not exists idx_notifications_school_created on notifications (school_id, created_at desc);
+
+alter table announcements add column if not exists priority text not null default 'normal';
+alter table announcements add column if not exists scheduled_at timestamptz;
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'announcements_priority_check') then
+    alter table announcements add constraint announcements_priority_check
+      check (priority in ('low', 'normal', 'high', 'urgent'));
+  end if;
+end $$;
+
+create index if not exists idx_announcements_due
+  on announcements (scheduled_at)
+  where status = 'draft' and scheduled_at is not null;
+
+create table if not exists scheduled_notifications (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid references schools (id) on delete cascade,
+  recipient_scope text not null default 'school' check (recipient_scope in ('school', 'platform')),
+  batch_id uuid not null default gen_random_uuid(),
+  created_by uuid references school_users (id) on delete set null,
+  created_by_scope text not null default 'school' check (created_by_scope in ('school', 'platform')),
+  category text not null default 'general',
+  priority text not null default 'normal' check (priority in ('low', 'normal', 'high', 'urgent')),
+  title text not null,
+  body text,
+  link text,
+  targeting jsonb not null default '{}'::jsonb,
+  channels jsonb not null default '["in_app","push"]'::jsonb,
+  scheduled_at timestamptz not null,
+  status text not null default 'pending' check (status in ('pending', 'sending', 'sent', 'failed', 'cancelled')),
+  attempts integer not null default 0,
+  last_error text,
+  delivered_to integer,
+  sent_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_scheduled_due
+  on scheduled_notifications (scheduled_at) where status = 'pending';
+
+create table if not exists notification_delivery_logs (
+  id uuid primary key default gen_random_uuid(),
+  school_id uuid references schools (id) on delete cascade,
+  batch_id uuid,
+  notification_id uuid references notifications (id) on delete cascade,
+  recipient_user_id uuid not null,
+  recipient_scope text not null default 'school' check (recipient_scope in ('school', 'platform')),
+  channel text not null check (channel in ('push', 'email', 'in_app')),
+  device_id uuid references push_tokens (id) on delete set null,
+  delivery_status text not null check (delivery_status in ('sent', 'failed', 'skipped')),
+  provider_code text,
+  error_message text,
+  attempt integer not null default 1,
+  sent_at timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_delivery_batch on notification_delivery_logs (batch_id);
+create index if not exists idx_delivery_school_time on notification_delivery_logs (school_id, created_at desc);
+create index if not exists idx_delivery_status on notification_delivery_logs (delivery_status, created_at desc);
+create index if not exists idx_delivery_recipient on notification_delivery_logs (recipient_user_id, channel, created_at desc);
+create index if not exists idx_audit_notice_ledger on audit_logs (module, action, record_id);
+
+alter table notification_preferences add column if not exists push boolean not null default true;
+alter table school_settings
+  add column if not exists notification_configuration jsonb not null default '{}'::jsonb;
+
+alter table scheduled_notifications enable row level security;
+alter table notification_delivery_logs enable row level security;
+
+drop policy if exists notifications_own on notifications;
+create policy notifications_own on notifications
+  for all to authenticated
   using (
-    bucket_id in ('avatars','school-branding')
-    or split_part(name, '/', 1) = app.current_school_id()::text
-    or app.is_super_admin()
-  );
+    exists (select 1 from school_users su
+            where su.id = notifications.recipient_user_id and su.auth_user_id = auth.uid())
+    or exists (select 1 from platform_users pu
+            where pu.id = notifications.recipient_user_id and pu.auth_user_id = auth.uid())
+  )
+  with check (false);
+
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'notifications'
+    ) then
+      execute 'alter publication supabase_realtime add table public.notifications';
+    end if;
+  end if;
+exception when insufficient_privilege then
+  raise notice 'Skipping supabase_realtime publication alter (insufficient privilege).';
+end $$;
+
+alter table notifications replica identity full;
+
+insert into school_permissions (permission_key, module, description) values
+  ('notifications.send', 'notifications', 'Notifications - compose and send'),
+  ('notifications.export', 'notifications', 'Notifications - analytics and delivery logs')
+on conflict (permission_key) do nothing;
+
+do $$
+declare
+  v_role record;
+begin
+  for v_role in
+    select r.id, r.school_id, r.name
+    from school_roles r
+    where r.name in ('school_admin', 'principal', 'teacher', 'accountant', 'exam_officer')
+  loop
+    insert into school_role_permissions (school_id, role_id, permission_id)
+      select v_role.school_id, v_role.id, p.id
+      from school_permissions p
+      where p.permission_key = 'notifications.send'
+      on conflict (role_id, permission_id) do nothing;
+
+    if v_role.name in ('school_admin', 'principal') then
+      insert into school_role_permissions (school_id, role_id, permission_id)
+        select v_role.school_id, v_role.id, p.id
+        from school_permissions p
+        where p.permission_key = 'notifications.export'
+        on conflict (role_id, permission_id) do nothing;
+    end if;
+
+    insert into school_role_permissions (school_id, role_id, permission_id)
+      select v_role.school_id, v_role.id, p.id
+      from school_permissions p
+      where p.permission_key = 'notifications.view'
+      on conflict (role_id, permission_id) do nothing;
+  end loop;
+end $$;
 
 -- ============================================================================
 -- supabase/seed.sql
@@ -2142,7 +2402,7 @@ declare k text; begin
     'platform.audit.view','platform.settings.manage'
   ] loop
     insert into platform_permissions (permission_key, module, description)
-    values (k, split_part(k,'.','2'), k) on conflict (permission_key) do nothing;
+    values (k, split_part(k,'.',2), k) on conflict (permission_key) do nothing;
   end loop;
 end $$;
 
@@ -2170,8 +2430,9 @@ on conflict do nothing;
 
 -- 4) Feature entitlements per plan ---------------------------------------------------
 do $$
-declare pid uuid; fname text;
-declare features text[] := array[
+declare
+  pid uuid;
+  features text[] := array[
   'students.management','teachers.management','classes.subjects','attendance',
   'examinations','results','fees','parent.portal','digital.learning',
   'advanced.analytics','certificates','library','discipline','transport','hr'
@@ -2244,7 +2505,7 @@ on conflict (template_key) do nothing;
 -- Sanity check (optional): run these to confirm the bootstrap succeeded.
 -- ============================================================================
 -- select count(*) as public_tables from information_schema.tables
---   where table_schema = 'public' and table_type = 'BASE TABLE';          -- expect 101
+--   where table_schema = 'public' and table_type = 'BASE TABLE';          -- expect 106
 -- select count(*) as school_permissions from school_permissions;         -- expect 319
 -- select count(*) as platform_permissions from platform_permissions;     -- expect 18
 -- select name, monthly_price, status from subscription_plans order by sort_order;

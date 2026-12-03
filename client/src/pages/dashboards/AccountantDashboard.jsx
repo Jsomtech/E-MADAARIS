@@ -43,8 +43,7 @@ export default function AccountantDashboard() {
         subtitle={data?.school?.school_name}
         actions={(
           <>
-            <Link to="/m/finance-summary" className="btn btn-sm btn-outline-primary d-flex align-items-center gap-1"><BarChart3 size={14} /> {t('modules.finance-summary')}</Link>
-            <Link to="/m/finance-payments" className="btn btn-sm btn-primary d-flex align-items-center gap-1"><ReceiptText size={14} /> {t('modules.finance-payments')}</Link>
+            <Link to="/m/fee-management" className="btn btn-sm btn-primary d-flex align-items-center gap-1"><Wallet size={14} /> {t('modules.fee-management', { defaultValue: 'Fee Management' })}</Link>
           </>
         )}
       />
@@ -63,7 +62,7 @@ export default function AccountantDashboard() {
           <div className="card-soft p-3 h-100">
             <div className="d-flex justify-content-between align-items-center mb-2">
               <div className="fw-semibold"><ReceiptText size={15} className="me-1" /> {t('dashboards.todayCollections', { defaultValue: "Today's collections" })}</div>
-              <Link to="/m/finance-payments" className="small">{t('common.viewAll')}</Link>
+              <Link to="/m/fee-management" className="small">{t('common.viewAll')}</Link>
             </div>
             {collections.length === 0 && <EmptyState title={t('common.none')} />}
             {collections.map((p) => {

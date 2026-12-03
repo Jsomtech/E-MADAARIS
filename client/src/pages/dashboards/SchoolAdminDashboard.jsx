@@ -154,8 +154,8 @@ export default function SchoolAdminDashboard() {
               <Link to="/school/id-cards" className="list-group-item list-group-item-action d-flex align-items-center gap-2">
                 <BadgeCheck size={16} /> {t('dashboards.idCards', { defaultValue: 'Student ID cards' })}
               </Link>
-              <Link to="/m/finance-payments" className="list-group-item list-group-item-action d-flex align-items-center gap-2">
-                <Wallet size={16} /> {t('sections.recordPayment', { defaultValue: 'Record a fee payment' })}
+              <Link to="/m/fee-management" className="list-group-item list-group-item-action d-flex align-items-center gap-2">
+                <Wallet size={16} /> {t('modules.fee-management', { defaultValue: 'Fee Management' })}
               </Link>
               <Link to="/m/announcements" className="list-group-item list-group-item-action d-flex align-items-center gap-2">
                 <Megaphone size={16} /> {t('sections.publishAnnouncement', { defaultValue: 'Publish an announcement' })}

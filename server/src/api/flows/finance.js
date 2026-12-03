@@ -428,6 +428,48 @@ function emptySummary(currency) {
  * (period_month); rows recorded before the register existed fall back to the month they were paid,
  * so a year like 2023 still reports its real cash. Exported for the arithmetic test.
  */
+/**
+ * The three figures on Fee Management.
+ * Revenue is every successful payment. Pending is what this month's classes still owe.
+ * Overdue is what is still owed for an earlier month of this year, and only for a month
+ * the school has already started recording — a month with no payment is not treated as debt.
+ */
+export function monthlyFeeCardTotals({ year, currentMonth, students, fees, payments }) {
+  const feeByClass = new Map((fees || []).map((f) => [f.class_id, round(f.amount)]));
+  const paidBy = new Map();
+  const openedMonths = new Set();
+  let revenue = 0;
+  for (const p of payments || []) {
+    revenue = round(revenue + Number(p.amount));
+    const month = String(p.period_month || '');
+    if (!month.startsWith(`${year}-`)) continue;
+    openedMonths.add(month);
+    const key = `${month}|${p.student_id}`;
+    paidBy.set(key, round((paidBy.get(key) || 0) + Number(p.amount)));
+  }
+  let pending = 0;
+  let overdue = 0;
+  const monthIndex = Number(String(currentMonth).slice(5, 7));
+  if (!Number.isInteger(monthIndex) || monthIndex < 1 || monthIndex > 12) {
+    return { revenue, pending, overdue };
+  }
+  for (const student of students || []) {
+    const fee = feeByClass.get(student.class_id);
+    if (fee == null || !student.class_id) continue;
+    for (let m = 1; m <= monthIndex; m += 1) {
+      const keyMonth = `${year}-${pad2(m)}`;
+      const isCurrent = keyMonth === currentMonth;
+      if (!isCurrent && !openedMonths.has(keyMonth)) continue;
+      const paid = paidBy.get(`${keyMonth}|${student.id}`) || 0;
+      const balance = Math.max(0, round(fee - paid));
+      if (balance <= 0) continue;
+      if (isCurrent) pending = round(pending + balance);
+      else overdue = round(overdue + balance);
+    }
+  }
+  return { revenue, pending, overdue };
+}
+
 export function monthlyIncomeMonths(year, payments, expected) {
   const byMonth = new Map();
   const counted = new Set();
@@ -520,6 +562,42 @@ financeRouter.get('/monthly/history', requirePermission('finance.view'), async (
         classes_with_fee: (fees.data || []).length,
       },
     });
+  } catch (e) { next(e); }
+});
+
+/** School-wide cards: money already paid, still due this month, and late from earlier months. */
+financeRouter.get('/monthly/overview', requirePermission('finance.view'), async (req, res, next) => {
+  try {
+    if (isPortalOnly(req.auth)) throw new ApiError(403, 'Not available in the student/parent portal');
+    await requireMonthlySchema();
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+    const now = new Date();
+    const yearNow = now.getFullYear();
+    const currentMonth = `${yearNow}-${pad2(now.getMonth() + 1)}`;
+
+    const [fees, learners, payments] = await Promise.all([
+      supabase.from('class_monthly_fees').select('class_id, amount, currency').eq('school_id', schoolId),
+      supabase.from('students').select('id, class_id').eq('school_id', schoolId).eq('status', 'active').limit(5000),
+      supabase.from('fee_payments').select('student_id, amount, currency, period_month')
+        .eq('school_id', schoolId).eq('reversed', false).neq('status', 'failed').limit(8000),
+    ]);
+    for (const q of [fees, learners, payments]) {
+      if (q.error) throw new ApiError(500, q.error.message);
+    }
+
+    const totals = monthlyFeeCardTotals({
+      year: yearNow,
+      currentMonth,
+      students: learners.data || [],
+      fees: fees.data || [],
+      payments: payments.data || [],
+    });
+    const currency = (fees.data || [])[0]?.currency
+      || (payments.data || [])[0]?.currency
+      || req.auth.school?.currency
+      || 'SOS';
+    res.json({ data: { ...totals, currency, current_month: currentMonth, year: yearNow } });
   } catch (e) { next(e); }
 });
 
