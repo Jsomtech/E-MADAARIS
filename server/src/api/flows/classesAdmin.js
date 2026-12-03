@@ -1,5 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import multer from 'multer';
+import ExcelJS from 'exceljs';
+import { Readable } from 'node:stream';
 import { requireDb } from '../../config/supabase.js';
 import { requirePermission } from '../../middleware/rbac.js';
 import { ApiError } from '../../middleware/error.js';
@@ -50,13 +53,20 @@ async function loadClass(schoolId, id) {
  */
 async function assertTeacher(schoolId, teacherId) {
   if (!teacherId) return null;
-  const { data } = await requireDb().from('school_users').select('id, full_name')
+  const { data } = await requireDb().from('school_users').select('id, full_name, avatar_url')
     .eq('id', teacherId).eq('school_id', schoolId).maybeSingle();
   if (!data) throw new ApiError(400, 'That teacher is not part of this school.');
   if (!await holdsTeacherRole(schoolId, teacherId)) {
     throw new ApiError(400, `${data.full_name} does not hold the Teacher role. Grant it in Users, or pick someone who teaches.`);
   }
   return data;
+}
+
+async function readAssignedTeacher(schoolId, teacherId) {
+  if (!teacherId) return null;
+  const { data } = await requireDb().from('school_users').select('id, full_name, avatar_url')
+    .eq('id', teacherId).eq('school_id', schoolId).maybeSingle();
+  return data || null;
 }
 
 function dropUnsupported(payload, hasExtras) {
@@ -88,13 +98,17 @@ async function sectionsForClasses(schoolId, classIds) {
 async function homeroomTeachers(schoolId, classIds) {
   if (!classIds.length) return new Map();
   const { data, error } = await requireDb().from('teacher_assignments')
-    .select('class_id, school_user_id, school_users(full_name)')
+    .select('class_id, school_user_id, school_users(full_name, avatar_url)')
     .eq('school_id', schoolId).eq('is_homeroom', true).in('class_id', classIds);
   if (error) return new Map();
   const map = new Map();
   for (const row of data || []) {
     if (row.class_id && row.school_users?.full_name) {
-      map.set(row.class_id, { id: row.school_user_id, name: row.school_users.full_name });
+      map.set(row.class_id, {
+        id: row.school_user_id,
+        name: row.school_users.full_name,
+        avatar_url: row.school_users.avatar_url || null,
+      });
     }
   }
   return map;
@@ -151,6 +165,7 @@ classAdminRouter.get('/overview', requirePermission('students.view'), async (req
         room: extras ? cls.room || null : null,
         teacher_id: teacher?.id || homeroom?.id || null,
         teacher_name: teacher?.full_name || homeroom?.name || null,
+        teacher_avatar: teacher?.avatar_url || homeroom?.avatar_url || null,
         student_count: countByClass.get(cls.id) || 0,
         sections: sectionsByClass.get(cls.id) || [],
       };
@@ -358,6 +373,208 @@ classAdminRouter.delete('/:id', requirePermission('students.delete'), async (req
   } catch (e) { next(e); }
 });
 
+const UNASSIGNED_SELECT = 'id, admission_number, full_name, first_name, middle_name, last_name, gender, photo_url, status, admission_date, academic_year_id, academic_years(name), phone';
+
+const CLASS_HEADER_ALIASES = {
+  name: ['name', 'classname', 'class', 'grade'],
+  level: ['level', 'gradelevel', 'yearlevel'],
+  room: ['room', 'classroom', 'roomname'],
+  teacher: ['teacher', 'assignedteacher', 'homeroomteacher', 'teacheremail', 'teachername'],
+  capacity: ['capacity', 'seats', 'maxstudents'],
+  sections: ['sections', 'section', 'streams'],
+};
+
+const normalizeClassHeader = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+function classCellText(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'object') {
+    if (Array.isArray(value.richText)) return value.richText.map((t) => t.text).join('');
+    if (value.text !== undefined) return String(value.text);
+    if (value.result !== undefined) return String(value.result);
+    if (value.error) return '';
+  }
+  return String(value).trim();
+}
+
+function pickClassColumnMap(headerRow) {
+  const map = {};
+  headerRow.eachCell((cell, colNumber) => {
+    const key = normalizeClassHeader(classCellText(cell.value));
+    if (!key) return;
+    for (const [field, aliases] of Object.entries(CLASS_HEADER_ALIASES)) {
+      if (!map[field] && aliases.includes(key)) map[field] = colNumber;
+    }
+  });
+  return map;
+}
+
+const classImportUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, cb) => {
+    const ok = /\.(csv|xlsx|xlsm)$/i.test(file.originalname)
+      || ['text/csv', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'].includes(file.mimetype);
+    cb(ok ? null : new ApiError(400, 'Attach a .csv or .xlsx file using the class template.'), ok);
+  },
+});
+
+/* ── Unassigned active students pool ──────────────────────────── */
+classAdminRouter.get('/unassigned', requirePermission('students.view'), async (req, res, next) => {
+  try {
+    const supabase = requireDb();
+    let query = supabase.from('students')
+      .select(UNASSIGNED_SELECT)
+      .eq('school_id', req.auth.schoolId)
+      .eq('status', 'active')
+      .is('class_id', null)
+      .order('full_name')
+      .limit(500);
+    if (req.query.q) {
+      const term = sanitizeSearch(req.query.q);
+      if (term) query = query.or(`full_name.ilike.%${term}%,admission_number.ilike.%${term}%`);
+    }
+    const { data, error } = await query;
+    if (error) throw new ApiError(500, error.message);
+    res.json({ data: data || [] });
+  } catch (e) { next(e); }
+});
+
+/* ── Downloadable CSV class template ──────────────────────────── */
+classAdminRouter.get('/import-template', requirePermission('students.create'), (req, res) => {
+  const csv = [
+    'Name,Grade Level,Room,Assigned Teacher,Capacity,Sections',
+    'BC01-3PM,1,BC01,,30,"A, B"',
+    'BC02-4PM,2,BC02,,30,',
+  ].join('\r\n');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="class-import-template.csv"');
+  res.send(`\uFEFF${csv}\r\n`);
+});
+
+/* ── Bulk import classes from CSV/XLSX ────────────────────────── */
+classAdminRouter.post('/import', requirePermission('students.create'), classImportUpload.single('file'), async (req, res, next) => {
+  try {
+    if (!req.file) throw new ApiError(400, 'Attach the completed CSV or Excel file.');
+    const ent = await checkEntitlement(req.auth, 'classes.subjects');
+    if (!ent.ok) throw new ApiError(ent.status, ent.error);
+
+    const wb = new ExcelJS.Workbook();
+    try {
+      if (/\.csv$/i.test(req.file.originalname)) await wb.csv.read(Readable.from([req.file.buffer]));
+      else await wb.xlsx.load(req.file.buffer);
+    } catch {
+      throw new ApiError(400, 'Could not read that file. Download the CSV template and fill it in.');
+    }
+
+    const sheet = wb.worksheets[0];
+    if (!sheet) throw new ApiError(400, 'The uploaded file has no rows.');
+
+    let headerRowNumber = 0;
+    let columnMap = {};
+    for (let r = 1; r <= Math.min(10, sheet.rowCount); r += 1) {
+      const candidate = pickClassColumnMap(sheet.getRow(r));
+      if (candidate.name) { headerRowNumber = r; columnMap = candidate; break; }
+    }
+    if (!headerRowNumber) throw new ApiError(400, 'Could not find a "Name" column. Use the provided template.');
+
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+    const [extras, { data: existingClasses }, teachers] = await Promise.all([
+      classesExtraColumns(),
+      supabase.from('classes').select('name').eq('school_id', schoolId),
+      teacherDirectory(schoolId),
+    ]);
+
+    const seenNames = new Set((existingClasses || []).map((c) => String(c.name || '').trim().toLowerCase()));
+    const teacherByEmail = new Map(teachers.filter((t) => t.email).map((t) => [t.email.trim().toLowerCase(), t]));
+    const teacherByName = new Map(teachers.filter((t) => t.full_name).map((t) => [t.full_name.trim().toLowerCase(), t]));
+
+    const errors = [];
+    let created = 0;
+    const maxRow = Math.min(sheet.rowCount, headerRowNumber + 200);
+    for (let r = headerRowNumber + 1; r <= maxRow; r += 1) {
+      const row = sheet.getRow(r);
+      const val = (f) => (columnMap[f] ? classCellText(row.getCell(columnMap[f]).value) : '');
+      const className = val('name');
+      const levelRaw = val('level');
+      const roomRaw = val('room');
+      const teacherRaw = val('teacher');
+      const capacityRaw = val('capacity');
+      const sectionsRaw = val('sections');
+
+      if (!className && !levelRaw && !roomRaw && !teacherRaw && !capacityRaw) continue;
+      if (className.length < 2 || className.length > 64) {
+        errors.push({ row: r, message: 'Class name must be 2 to 64 characters.' });
+        continue;
+      }
+      const key = className.toLowerCase();
+      if (seenNames.has(key)) {
+        errors.push({ row: r, message: `Class "${className}" already exists.` });
+        continue;
+      }
+
+      const level = levelRaw ? Number.parseInt(levelRaw, 10) : null;
+      if (levelRaw && Number.isNaN(level)) {
+        errors.push({ row: r, message: `Invalid grade level "${levelRaw}".` });
+        continue;
+      }
+      const capacity = capacityRaw ? Number.parseInt(capacityRaw, 10) : null;
+      if (capacityRaw && (Number.isNaN(capacity) || capacity < 0)) {
+        errors.push({ row: r, message: `Invalid capacity "${capacityRaw}".` });
+        continue;
+      }
+
+      let teacher = null;
+      if (teacherRaw) {
+        teacher = teacherByEmail.get(teacherRaw.toLowerCase()) || teacherByName.get(teacherRaw.toLowerCase()) || null;
+        if (!teacher) {
+          errors.push({ row: r, message: `Teacher "${teacherRaw}" was not found among active teachers.` });
+          continue;
+        }
+      }
+
+      const payload = dropUnsupported({
+        school_id: schoolId,
+        name: className,
+        level,
+        capacity,
+        room: roomRaw || null,
+        teacher_id: teacher?.id || null,
+      }, extras);
+
+      const { data: cls, error } = await supabase.from('classes').insert(payload).select().single();
+      if (error) {
+        errors.push({ row: r, message: error.message });
+        continue;
+      }
+      seenNames.add(key);
+
+      if (!extras && teacher) {
+        await supabase.from('teacher_assignments').insert({
+          school_id: schoolId, school_user_id: teacher.id, class_id: cls.id, is_homeroom: true,
+        });
+      }
+
+      const sectionList = [...new Set(sectionsRaw.split(/[;,]/).map((s) => s.trim()).filter(Boolean))];
+      if (sectionList.length) {
+        await supabase.from('sections').insert(
+          sectionList.map((sectionName) => ({ school_id: schoolId, class_id: cls.id, name: sectionName.slice(0, 32) })),
+        );
+      }
+      created += 1;
+    }
+
+    if (created) {
+      await audit(req, {
+        module: 'classes', action: 'imported',
+        summary: `Imported ${created} class${created === 1 ? '' : 'es'} from CSV`,
+      });
+    }
+    res.json({ data: { created, failed: errors.length, errors } });
+  } catch (e) { next(e); }
+});
+
 /* ── Detail: class, sections, enrolled students, unassigned pool ─ */
 classAdminRouter.get('/:id', requirePermission('students.view'), async (req, res, next) => {
   try {
@@ -369,10 +586,10 @@ classAdminRouter.get('/:id', requirePermission('students.view'), async (req, res
     const [sections, enrolled, unassigned] = await Promise.all([
       sectionsForClasses(schoolId, [cls.id]),
       supabase.from('students')
-        .select('id, admission_number, full_name, first_name, middle_name, last_name, gender, photo_url, status, section_id, phone, date_of_birth')
+        .select('id, admission_number, full_name, first_name, middle_name, last_name, gender, photo_url, status, section_id, phone, date_of_birth, admission_date, academic_year_id, academic_years(name)')
         .eq('school_id', schoolId).eq('class_id', cls.id).order('full_name'),
       supabase.from('students')
-        .select('id, admission_number, full_name, first_name, middle_name, last_name, gender, photo_url, status')
+        .select(UNASSIGNED_SELECT)
         .eq('school_id', schoolId).eq('status', 'active').is('class_id', null).order('full_name').limit(500),
     ]);
     if (enrolled.error) throw new ApiError(500, enrolled.error.message);
@@ -380,7 +597,7 @@ classAdminRouter.get('/:id', requirePermission('students.view'), async (req, res
 
     const attendance = await attendanceByStudent(schoolId, (enrolled.data || []).map((s) => s.id));
     const homerooms = await homeroomTeachers(schoolId, [cls.id]);
-    const columnTeacher = extras && cls.teacher_id ? await assertTeacher(schoolId, cls.teacher_id) : null;
+    const columnTeacher = extras && cls.teacher_id ? await readAssignedTeacher(schoolId, cls.teacher_id) : null;
     const homeroom = homerooms.get(cls.id);
 
     res.json({
@@ -390,6 +607,7 @@ classAdminRouter.get('/:id', requirePermission('students.view'), async (req, res
           room: extras ? cls.room || null : null,
           teacher_id: columnTeacher?.id || homeroom?.id || null,
           teacher_name: columnTeacher?.full_name || homeroom?.name || null,
+          teacher_avatar: columnTeacher?.avatar_url || homeroom?.avatar_url || null,
         },
         capabilities: { room: Boolean(extras), teacher: true },
         sections,
