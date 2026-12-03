@@ -1402,6 +1402,7 @@ revoke update, delete on audit_logs from authenticated, anon;
 -- 0019: Class management — homeroom teacher and room on classes.
 alter table classes add column if not exists room text;
 alter table classes add column if not exists teacher_id uuid references school_users (id) on delete set null;
+alter table classes add column if not exists header_color text;
 
 create index if not exists idx_classes_teacher on classes (school_id, teacher_id);
 

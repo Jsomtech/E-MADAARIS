@@ -9,7 +9,7 @@ import { ApiError } from '../../middleware/error.js';
 import { audit } from '../../services/audit.js';
 import { recordDeletion } from '../../services/trash.js';
 import { checkEntitlement } from '../../services/entitlement.js';
-import { classesExtraColumns } from '../../services/schemaSupport.js';
+import { classesExtraColumns, classesHeaderColorColumn } from '../../services/schemaSupport.js';
 import { holdsTeacherRole, listTeacherStaff } from '../../services/staffRoles.js';
 import { sanitizeSearch } from '../../core/crud.js';
 import { attendanceByStudent } from '../../services/studentMetrics.js';
@@ -35,6 +35,10 @@ const classSchema = z.object({
   capacity: optionalCount,
   room: z.preprocess((v) => (v === '' ? null : v), z.string().trim().max(64).nullable().optional()),
   teacher_id: z.preprocess((v) => (v === '' ? null : v), z.string().uuid().nullable().optional()),
+  header_color: z.preprocess(
+    (v) => (v === '' ? null : v),
+    z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, 'Enter a 6-digit hex color like #3b82f6').nullable().optional(),
+  ),
   sections: z.array(sectionSchema).max(30).optional(),
 });
 
@@ -197,7 +201,7 @@ classAdminRouter.post('/', requirePermission('students.create'), async (req, res
     const body = classSchema.parse(req.body || {});
     const supabase = requireDb();
     const schoolId = req.auth.schoolId;
-    const extras = await classesExtraColumns();
+    const [extras, hasColor] = await Promise.all([classesExtraColumns(), classesHeaderColorColumn()]);
     const teacher = await assertTeacher(schoolId, body.teacher_id);
 
     const payload = dropUnsupported({
@@ -207,6 +211,7 @@ classAdminRouter.post('/', requirePermission('students.create'), async (req, res
       capacity: body.capacity ?? null,
       room: body.room ?? null,
       teacher_id: teacher?.id || null,
+      ...(hasColor && body.header_color !== undefined ? { header_color: body.header_color } : {}),
     }, extras);
 
     const { data: cls, error } = await supabase.from('classes').insert(payload).select().single();
@@ -240,6 +245,7 @@ classAdminRouter.post('/', requirePermission('students.create'), async (req, res
       data: {
         ...cls,
         room: extras ? cls.room || null : null,
+        header_color: hasColor ? cls.header_color || body.header_color || null : (body.header_color || null),
         teacher_id: teacher?.id || null,
         teacher_name: teacher?.full_name || null,
         sections: createdSections,
@@ -256,13 +262,14 @@ classAdminRouter.patch('/:id', requirePermission('students.edit'), async (req, r
     const supabase = requireDb();
     const schoolId = req.auth.schoolId;
     const cls = await loadClass(schoolId, req.params.id);
-    const extras = await classesExtraColumns();
+    const [extras, hasColor] = await Promise.all([classesExtraColumns(), classesHeaderColorColumn()]);
 
     const payload = {};
     if (body.name !== undefined) payload.name = body.name;
     if (body.level !== undefined) payload.level = body.level;
     if (body.capacity !== undefined) payload.capacity = body.capacity;
     if (extras && body.room !== undefined) payload.room = body.room;
+    if (hasColor && body.header_color !== undefined) payload.header_color = body.header_color;
     let nextHomeroom;
     if (body.teacher_id !== undefined) {
       const teacher = await assertTeacher(schoolId, body.teacher_id);
@@ -339,7 +346,13 @@ classAdminRouter.patch('/:id', requirePermission('students.edit'), async (req, r
       module: 'classes', action: 'updated', recordId: cls.id,
       summary: `${updated.name} updated${removed ? ` (${removed} section${removed === 1 ? '' : 's'} removed)` : ''}`,
     });
-    res.json({ data: { ...updated, sections: await sectionsForClasses(schoolId, [cls.id]) } });
+    res.json({
+      data: {
+        ...updated,
+        header_color: hasColor ? updated.header_color || null : (body.header_color ?? null),
+        sections: await sectionsForClasses(schoolId, [cls.id]),
+      },
+    });
   } catch (e) { next(e); }
 });
 
@@ -605,6 +618,7 @@ classAdminRouter.get('/:id', requirePermission('students.view'), async (req, res
         class: {
           ...cls,
           room: extras ? cls.room || null : null,
+          header_color: cls.header_color || null,
           teacher_id: columnTeacher?.id || homeroom?.id || null,
           teacher_name: columnTeacher?.full_name || homeroom?.name || null,
           teacher_avatar: columnTeacher?.avatar_url || homeroom?.avatar_url || null,

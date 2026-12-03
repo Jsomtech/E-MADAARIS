@@ -36,6 +36,20 @@ export async function classesExtraColumns() {
   return true;
 }
 
+/** Migration 0028 adds header_color to classes. Probed safely so older DBs keep working. */
+let classesHeaderColor = null;
+
+export async function classesHeaderColorColumn() {
+  if (classesHeaderColor === true) return true;
+  const { error } = await requireDb().from('classes').select('id, header_color').limit(1);
+  if (!error) { classesHeaderColor = true; return true; }
+  if (/could not find|does not exist|schema cache|unknown column/i.test(error.message || '')) {
+    classesHeaderColor = false;
+    return false;
+  }
+  return true;
+}
+
 /**
  * Migration 0021 adds class_monthly_fees and fee_payments.period_month — the two facts the monthly
  * fee register is built from. Without them the screen cannot say who paid which month, so it asks

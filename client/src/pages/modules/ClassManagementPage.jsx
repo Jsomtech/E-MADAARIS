@@ -21,7 +21,8 @@ import ClassFormModal from './ClassFormModal.jsx';
 import ClassImportModal from './ClassImportModal.jsx';
 import UnassignedStudentsModal from './UnassignedStudentsModal.jsx';
 import {
-  attendanceTone, formatAttendance, initialsOf, pct, shortDate, studentNameOf,
+  attendanceTone, DEFAULT_CLASS_COLOR, formatAttendance, initialsOf, pct,
+  resolveClassColor, shortDate, studentNameOf,
 } from './classUtils.js';
 
 function StudentCircle({ student }) {
@@ -210,6 +211,7 @@ export default function ClassManagementPage() {
             const used = Number(cls.student_count) || 0;
             const capacity = Number(cls.capacity) || 0;
             const fill = pct(used, capacity);
+            const accent = resolveClassColor(cls);
             const menuOpen = menuId === cls.id;
 
             return (
@@ -303,7 +305,13 @@ export default function ClassManagementPage() {
                 </div>
 
                 <div className="cls-bar-track" aria-label={capacity ? `${fill}%` : undefined}>
-                  <span className="cls-bar-fill" style={{ width: `${capacity ? fill : 0}%` }} />
+                  <span
+                    className="cls-bar-fill"
+                    style={{
+                      width: `${capacity ? fill : 0}%`,
+                      backgroundColor: accent,
+                    }}
+                  />
                 </div>
 
                 <button
@@ -459,6 +467,8 @@ function ClassDetail({ classId, onBack, onChanged, mayAssign }) {
   const used = students.length;
   const capacity = Number(cls.capacity) || 0;
   const fill = pct(used, capacity);
+  const accent = resolveClassColor(cls);
+  const headerStyle = accent !== DEFAULT_CLASS_COLOR ? { background: accent } : undefined;
 
   return (
     <>
@@ -471,7 +481,7 @@ function ClassDetail({ classId, onBack, onChanged, mayAssign }) {
 
       {/* Hero blue summary card */}
       <section className="cls-blue-card">
-        <div className="cls-blue-header">
+        <div className="cls-blue-header" style={headerStyle}>
           <h2 className="cls-blue-title">{cls.name}</h2>
           <span className="cls-blue-pill">
             {t('sections.studentCountLabel', { defaultValue: '{{count}} students', count: used })}
@@ -504,7 +514,10 @@ function ClassDetail({ classId, onBack, onChanged, mayAssign }) {
             </div>
             <div className="cls-hero-val">{capacity ? `${fill}%` : '—'}</div>
             <div className="cls-bar-track mt-1">
-              <span className="cls-bar-fill" style={{ width: `${capacity ? fill : 0}%` }} />
+              <span
+                className="cls-bar-fill"
+                style={{ width: `${capacity ? fill : 0}%`, backgroundColor: accent }}
+              />
             </div>
           </div>
         </div>
@@ -627,7 +640,7 @@ function ClassDetail({ classId, onBack, onChanged, mayAssign }) {
 
       {/* Enrolled Students table card */}
       <section className="cls-blue-card mb-0">
-        <div className="cls-blue-header">
+        <div className="cls-blue-header" style={headerStyle}>
           <h2 className="cls-blue-title">
             <Users size={17} />
             {t('sections.enrolledStudents', { defaultValue: 'Enrolled Students' })}

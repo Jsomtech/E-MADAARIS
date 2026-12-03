@@ -36,3 +36,32 @@ export function attendanceTone(value) {
   if (value >= 50) return 'warn';
   return 'danger';
 }
+
+const COLOR_STORE_KEY = 'emadaaris.classHeaderColors';
+export const DEFAULT_CLASS_COLOR = '#3b82f6';
+
+export function isHexColor(value) {
+  return /^#[0-9a-fA-F]{6}$/.test(String(value || '').trim());
+}
+
+export function persistClassColor(classId, color) {
+  if (!classId || !isHexColor(color)) return;
+  try {
+    const raw = localStorage.getItem(COLOR_STORE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[classId] = color;
+    localStorage.setItem(COLOR_STORE_KEY, JSON.stringify(map));
+  } catch { /* ignore storage quota or private browsing errors */ }
+}
+
+export function resolveClassColor(cls) {
+  if (isHexColor(cls?.header_color)) return cls.header_color;
+  if (cls?.id) {
+    try {
+      const raw = localStorage.getItem(COLOR_STORE_KEY);
+      const map = raw ? JSON.parse(raw) : {};
+      if (isHexColor(map?.[cls.id])) return map[cls.id];
+    } catch { /* ignore storage errors */ }
+  }
+  return DEFAULT_CLASS_COLOR;
+}

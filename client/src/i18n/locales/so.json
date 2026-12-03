@@ -1181,7 +1181,17 @@
     "unassignedStudentsSubtitle": "Ardayda firfircoon ee aan hadda fasal lagu qorin.",
     "searchUnassignedHint": "Ku raadi ardayda aan fasalka lahayn magac ama ID...",
     "targetClass": "U qor fasalka",
-    "noSectionShort": "Fasalka oo dhan"
+    "noSectionShort": "Fasalka oo dhan",
+    "className": "Magaca Fasalka",
+    "classNameRequired": "Geli magaca fasalka",
+    "classCreated": "{{name}} waa la abuuray.",
+    "classUpdated": "{{name}} waa la cusboonaysiiyay.",
+    "editClassModalTitle": "Wax ka Beddel Fasalka",
+    "selectTeacherPlaceholder": "Dooro macallin...",
+    "roomNumberLabel": "Lambarka Qolka",
+    "currentStudentsLabel": "Ardayda Hadda",
+    "maxCapacityLabel": "Awoodda Ugu Badan",
+    "headerColorLabel": "Midabka Madaxa"
   },
   "timetable": {
     "today": "Maanta",

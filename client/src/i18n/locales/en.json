@@ -1181,7 +1181,17 @@
     "unassignedStudentsSubtitle": "Active students who are not currently assigned to any class.",
     "searchUnassignedHint": "Search unassigned students by name or ID...",
     "targetClass": "Assign to class",
-    "noSectionShort": "Whole class"
+    "noSectionShort": "Whole class",
+    "className": "Class Name",
+    "classNameRequired": "Enter a class name",
+    "classCreated": "{{name}} created.",
+    "classUpdated": "{{name}} updated.",
+    "editClassModalTitle": "Edit Class",
+    "selectTeacherPlaceholder": "Select a teacher...",
+    "roomNumberLabel": "Room Number",
+    "currentStudentsLabel": "Current Students",
+    "maxCapacityLabel": "Max Capacity",
+    "headerColorLabel": "Header Color"
   },
   "timetable": {
     "today": "Today",
