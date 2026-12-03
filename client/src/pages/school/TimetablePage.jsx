@@ -1,1058 +1,1531 @@
-/**
- * Master Timetable Workspace:
- *  - Perspectives: By Class, By Teacher, By Classroom
- *  - Views: Weekly Matrix Grid (all days × periods + breaks) & Day Editor (rapid inline entry)
- *  - Live school-wide conflict detection (double-booked teachers or classrooms)
- *  - Tools: Period Manager, Copy Day Schedule, Safe Per-Class Clear, Print / Export
- */
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { useTranslation } from 'react-i18next';
-import { toast } from 'react-toastify';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
-  AlertTriangle, Building2, CalendarDays, CheckCircle2, Clock, Coffee, Copy,
-  DoorOpen, GraduationCap, LayoutGrid, ListOrdered, Loader2, Pencil, Plus,
-  Printer, RefreshCw, Trash2, UserRound, Users, X,
+  AlertTriangle, Archive, BookOpen, Calendar, CheckCircle2, ChevronDown,
+  ChevronRight, Clock, Coffee, Download, Eye, FileSpreadsheet, FileText,
+  GitBranch, GraduationCap, Home, Plus, RotateCcw, Save, Settings,
+  Sparkles, Upload, Users,
 } from 'lucide-react';
-import { apiDelete, apiPatch, apiPost } from '../../api/client.js';
-import { useApi } from '../../hooks/useApi.js';
+import { toast } from 'react-toastify';
 import { useAuth } from '../../context/AuthContext.jsx';
-import { ConfirmDialog } from '../../components/ui/Modal.jsx';
-import { EmptyState, ErrorState, PageHeader, Spinner } from '../../components/ui/Basics.jsx';
-import TimetableWeeklyGrid from '../../components/timetable/TimetableWeeklyGrid.jsx';
+import { useApi } from '../../hooks/useApi.js';
+import { apiGet, apiPatch, apiPost, downloadFile } from '../../api/client.js';
+import { ErrorState, Spinner } from '../../components/ui/Basics.jsx';
 import {
-  ClearTimetableModal, ConflictsModal, CopyDayModal, LessonModal,
-  NewClassroomModal, NewSubjectModal, PeriodsModal,
-} from '../../components/timetable/TimetableModals.jsx';
-import {
-  DAYS, DAY_LABEL, DAY_SHORT, analyzeTimetableConflicts, buildPeriodTimeline,
-  formatDuration, initials, lessonLiveStatus, nowMinutes, periodDurationMinutes,
-  periodTime, slotAvailability, sortPeriods, subjectColor, timeText, todayName, workingDaySet,
-} from '../../components/timetable/timetableUtils.js';
+  BreakModal,
+  ExportTimetableModal,
+  ImportTimetableModal,
+  LessonModal,
+  SCHOOL_DAYS_ORDER,
+  TeacherScheduleModal,
+  TimetableSettingsModal,
+  fmtTimeHHMM,
+  subjectColorClass,
+} from '../../components/timetable/TimetableWorkspaceModals.jsx';
 
-export default function TimetablePage({ initialPerspective = 'class', initialTeacherId = '' } = {}) {
-  const { t } = useTranslation();
-  const { can, profile } = useAuth();
-  const [params, setParams] = useSearchParams();
+const DAY_SHORT = {
+  Saturday: 'Sat',
+  Sunday: 'Sun',
+  Monday: 'Mon',
+  Tuesday: 'Tue',
+  Wednesday: 'Wed',
+  Thursday: 'Thu',
+  Friday: 'Fri',
+};
 
-  const mayWrite = can('school.edit') || can('timetable.manage')
-    || can('timetable.create') || can('timetable.edit');
-  const mayDelete = can('school.edit') || can('timetable.manage') || can('timetable.delete');
-  const canAddSubject = mayWrite && (can('students.create') || can('students.edit')
-    || can('students.manage') || can('school.edit'));
+function shortTeacherName(fullName) {
+  if (!fullName) return '';
+  const parts = String(fullName).trim().split(/\s+/);
+  return parts.length > 1 ? parts[0] : parts[0];
+}
 
-  const board = useApi('/school/timetable/board');
-  const data = board.data || {};
+function initialsOf(name) {
+  return String(name || 'T').split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase() || 'T';
+}
 
-  const [perspective, setPerspective] = useState(() => {
-    const fromUrl = params.get('view');
-    if (fromUrl === 'class' || fromUrl === 'teacher' || fromUrl === 'room') return fromUrl;
-    return initialPerspective;
+function buildMatrixColumns(lessons = [], breaks = [], enabledDays = []) {
+  // Group periods by period_number across the week and position breaks chronologically by start_time
+  const periodMap = new Map();
+  for (const l of lessons) {
+    const pNum = Number(l.period_number) || 1;
+    if (!periodMap.has(pNum)) {
+      periodMap.set(pNum, {
+        kind: 'period',
+        key: `period-${pNum}`,
+        periodNumber: pNum,
+        label: `Period ${pNum}`,
+        times: new Set(),
+        earliest: fmtTimeHHMM(l.start_time) || '08:00',
+      });
+    }
+    const entry = periodMap.get(pNum);
+    const st = fmtTimeHHMM(l.start_time);
+    const et = fmtTimeHHMM(l.end_time);
+    if (st && et) {
+      entry.times.add(`${st}–${et}`);
+      if (st < entry.earliest) entry.earliest = st;
+    }
+  }
+
+  // Ensure at least default visual columns if draft timetable has no lessons yet
+  if (periodMap.size === 0) {
+    for (let p = 1; p <= 5; p += 1) {
+      const hour = 7 + p;
+      const st = `${String(hour).padStart(2, '0')}:00`;
+      const et = `${String(hour).padStart(2, '0')}:40`;
+      periodMap.set(p, {
+        kind: 'period',
+        key: `period-${p}`,
+        periodNumber: p,
+        label: `Period ${p}`,
+        times: new Set([`${st}–${et}`]),
+        earliest: st,
+      });
+    }
+  }
+
+  const periodCols = [...periodMap.values()].map((p) => {
+    const timeArr = [...p.times];
+    return {
+      ...p,
+      sublabel: timeArr.length === 1 ? timeArr[0] : (timeArr.length > 1 ? 'Custom times' : ''),
+      sortKey: `${p.earliest}-0-${String(p.periodNumber).padStart(2, '0')}`,
+    };
   });
-  const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'day'
-  const [showAllDays, setShowAllDays] = useState(false);
 
-  const [classId, setClassId] = useState(params.get('class') || '');
-  const [teacherId, setTeacherId] = useState(params.get('teacher') || initialTeacherId || '');
-  const [classroomId, setClassroomId] = useState(params.get('room') || '');
-  const [day, setDay] = useState(() => (DAYS.includes(todayName()) ? todayName() : DAYS[0]));
+  // Deduplicate breaks matching exact name + start + end into break columns
+  const breakGroupMap = new Map();
+  for (const b of breaks) {
+    const st = fmtTimeHHMM(b.start_time);
+    const et = fmtTimeHHMM(b.end_time);
+    const k = `${b.break_name}__${st}__${et}`;
+    if (!breakGroupMap.has(k)) {
+      breakGroupMap.set(k, {
+        kind: 'break',
+        key: `break-${k}`,
+        label: b.break_name || 'Break',
+        sublabel: `${st}–${et}`,
+        startTime: st,
+        endTime: et,
+        sortKey: `${st}-1-${b.break_name}`,
+        items: [],
+      });
+    }
+    breakGroupMap.get(k).items.push(b);
+  }
+  const breakCols = [...breakGroupMap.values()];
 
-  const [saving, setSaving] = useState('');
-  const [periodsOpen, setPeriodsOpen] = useState(false);
-  const [clearOpen, setClearOpen] = useState(false);
-  const [copyOpen, setCopyOpen] = useState(false);
-  const [conflictsOpen, setConflictsOpen] = useState(false);
-  const [removeTarget, setRemoveTarget] = useState(null);
-  const [lessonTarget, setLessonTarget] = useState(null);
-  const [newSubjectFor, setNewSubjectFor] = useState(null);
-  const [newClassroomFor, setNewClassroomFor] = useState(null);
+  return [...periodCols, ...breakCols].sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+}
 
-  const [clockTick, setClockTick] = useState(() => nowMinutes());
+export default function TimetablePage({ initialPerspective } = {}) {
+  const { profile, can } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const dropInputRef = useRef(null);
+  const nameInputRef = useRef(null);
+
+  const canManage = can('timetable.manage') || can('timetable.create') || can('timetable.edit') || can('school.edit');
+  const canPublish = can('timetable.publish') || can('timetable.manage') || can('school.edit');
+  const canExport = can('timetable.export') || can('timetable.view') || canManage;
+  const canManageClassSubjects = can('school.edit') || can('classes.manage') || can('subjects.manage') || canManage;
+
+  const isPureTeacher = useMemo(() => {
+    if (initialPerspective === 'teacher') return !canManage;
+    const roles = profile?.roles || [];
+    const staffManager = roles.some((r) => ['school_admin', 'principal', 'vice_principal', 'registrar', 'exam_officer'].includes(r));
+    return !canManage && !staffManager && roles.includes('teacher');
+  }, [initialPerspective, canManage, profile]);
+
+  const [selectedYearFilter, setSelectedYearFilter] = useState(searchParams.get('year') || '');
+  const summaryReq = useApi('/school/timetables/summary', selectedYearFilter ? { academic_year_id: selectedYearFilter } : undefined);
+  const summary = summaryReq.data;
+
+  // Selected timetable detail
+  const [selectedTimetableId, setSelectedTimetableId] = useState(searchParams.get('timetable') || '');
+  const [detail, setDetail] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+
+  // Class Management integration state (?class=<id>&section=<id>)
+  const queryClassId = searchParams.get('class') || '';
+  const querySectionId = searchParams.get('section') || '';
+  const queryTeacherId = searchParams.get('teacher') || '';
+  const queryView = searchParams.get('view') || '';
+  const [missingClassBanner, setMissingClassBanner] = useState(null);
+
+  // View toggle inside Timetable Card: weekly | daily
+  const [viewMode, setViewMode] = useState('weekly');
+  const [selectedDailyDay, setSelectedDailyDay] = useState('Saturday');
+
+  // Top action dropdowns
+  const [openMenu, setOpenMenu] = useState(null);
+
+  // Left card Create/Edit form state
+  const [editingMetaId, setEditingMetaId] = useState(null);
+  const [form, setForm] = useState({
+    academic_year_id: '',
+    class_id: '',
+    section_id: '',
+    name: '',
+    effective_start_date: '',
+    effective_end_date: '',
+    status: 'draft',
+  });
+  const [formBusy, setFormBusy] = useState(false);
+
+  // Bottom-Left Teacher Preview Card state
+  const [previewTeacherId, setPreviewTeacherId] = useState('');
+  const [teacherPreview, setTeacherPreview] = useState(null);
+  const [teacherPreviewLoading, setTeacherPreviewLoading] = useState(false);
+
+  // Bottom-Center Download / Dropzone state
+  const [templateFormat, setTemplateFormat] = useState('xlsx');
+  const [dragging, setDragging] = useState(false);
+  const [droppedFile, setDroppedFile] = useState(null);
+
+  // Modals state
+  const [lessonModal, setLessonModal] = useState({ open: false, lesson: null, presetDay: '', presetPeriod: 1, presetStartTime: '', presetEndTime: '' });
+  const [breakModalOpen, setBreakModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [importModal, setImportModal] = useState({ open: false, file: null });
+  const [teacherModalOpen, setTeacherModalOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+
+  // Close top dropdown menu on outside click
   useEffect(() => {
-    const id = setInterval(() => setClockTick(nowMinutes()), 60_000);
-    return () => clearInterval(id);
+    if (!openMenu) return undefined;
+    const close = () => setOpenMenu(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [openMenu]);
+
+  // Initialize default form values once summary loads
+  useEffect(() => {
+    if (!summary) return;
+    const defYear = summary.settings?.academic_year_id || summary.academicYears?.[0]?.id || '';
+    const yearObj = summary.academicYears?.find((y) => y.id === defYear) || summary.academicYears?.[0];
+    setForm((prev) => {
+      if (prev.academic_year_id || prev.class_id) return prev;
+      const firstClass = summary.classes?.find((c) => c.id === queryClassId) || summary.classes?.[0];
+      const matchingSec = summary.sections?.find((s) => s.class_id === firstClass?.id && (!querySectionId || s.id === querySectionId));
+      return {
+        academic_year_id: defYear,
+        class_id: firstClass?.id || '',
+        section_id: matchingSec?.id || '',
+        name: firstClass ? `${firstClass.name}${matchingSec ? `-${matchingSec.name}` : ''} Timetable` : '',
+        effective_start_date: yearObj?.start_date || new Date().toISOString().slice(0, 10),
+        effective_end_date: yearObj?.end_date || `${new Date().getFullYear() + 1}-06-30`,
+        status: 'draft',
+      };
+    });
+
+    // Pick initial teacher for Teacher Timetable summary card
+    setPreviewTeacherId((prev) => {
+      if (prev) return prev;
+      if (isPureTeacher) return profile?.id || '';
+      if (queryTeacherId) return queryTeacherId;
+      return summary.teachers?.[0]?.id || '';
+    });
+
+    if (queryView === 'teacher' && queryTeacherId) {
+      setTeacherModalOpen(true);
+    }
+  }, [summary, queryClassId, querySectionId, queryTeacherId, queryView, isPureTeacher, profile?.id]);
+
+  // Resolve URL deep link (?class=...&section=...) from Class Management
+  useEffect(() => {
+    if (!summary?.schemaReady) return;
+    if (queryClassId) {
+      apiGet(`/school/timetables/classes/${queryClassId}/resolve`, {
+        ...(querySectionId ? { section_id: querySectionId } : {}),
+        ...(selectedYearFilter ? { academic_year_id: selectedYearFilter } : {}),
+      })
+        .then((res) => {
+          const match = res.data?.timetable;
+          if (match?.id) {
+            setSelectedTimetableId(match.id);
+            setMissingClassBanner(null);
+          } else {
+            const clsObj = summary.classes?.find((c) => c.id === queryClassId);
+            const secObj = summary.sections?.find((s) => s.id === querySectionId);
+            setMissingClassBanner({
+              classId: queryClassId,
+              sectionId: querySectionId,
+              className: clsObj?.name || 'Selected Class',
+              sectionName: secObj?.name || '',
+            });
+          }
+        })
+        .catch(() => { /* fallback below */ });
+      return;
+    }
+    if (!selectedTimetableId && summary.timetables?.length) {
+      const preferred = summary.timetables.find((t) => t.status === 'published') || summary.timetables[0];
+      setSelectedTimetableId(preferred.id);
+    }
+  }, [summary, queryClassId, querySectionId, selectedYearFilter, selectedTimetableId]);
+
+  const loadDetail = useCallback(async (id) => {
+    if (!id) {
+      setDetail(null);
+      return;
+    }
+    setDetailLoading(true);
+    try {
+      const res = await apiGet(`/school/timetables/${id}`);
+      setDetail(res.data);
+      if (res.data?.enabledDays?.length) {
+        setSelectedDailyDay((prev) => (res.data.enabledDays.includes(prev) ? prev : res.data.enabledDays[0]));
+      }
+    } catch (err) {
+      toast.error(err.message || 'Could not load timetable details.');
+      setDetail(null);
+    } finally {
+      setDetailLoading(false);
+    }
   }, []);
 
-  const classRows = data.classes || [];
-  const sortedPeriods = useMemo(() => sortPeriods(data.periods || []), [data.periods]);
-  const allEntries = data.entries || [];
-  const subjects = data.subjects || [];
-  const classrooms = data.classrooms || [];
-  const classSubjects = data.classSubjects || [];
-  const academicYears = data.academicYears || [];
-  const teachers = data.teachers || [];
-  const settings = data.settings || {};
-
-  const workingDays = useMemo(
-    () => workingDaySet(settings.school_working_days),
-    [settings.school_working_days],
-  );
-
-  const currentYearId = useMemo(() => {
-    if (settings.academic_year_id) return settings.academic_year_id;
-    return (academicYears.find((y) => y.is_current) || academicYears[0])?.id || '';
-  }, [settings.academic_year_id, academicYears]);
-
-  const currentYearName = useMemo(
-    () => academicYears.find((y) => y.id === currentYearId)?.name || '',
-    [academicYears, currentYearId],
-  );
-
-  // Merge teaching staff directory with anyone already scheduled in timetable_entries
-  const teacherOptions = useMemo(() => {
-    const byId = new Map();
-    for (const u of teachers) {
-      if (u?.id) byId.set(u.id, { value: u.id, label: u.full_name });
-    }
-    for (const entry of allEntries) {
-      if (entry.teacher_id && !byId.has(entry.teacher_id)) {
-        byId.set(entry.teacher_id, {
-          value: entry.teacher_id,
-          label: entry.school_users?.full_name
-            || t('sections.assignedTeacher', { defaultValue: 'Current assignee' }),
-        });
-      }
-    }
-    return [...byId.values()].sort((a, b) => a.label.localeCompare(b.label));
-  }, [teachers, allEntries, t]);
-
-  const classroomOptions = useMemo(
-    () => classrooms.map((c) => ({ value: c.id, label: c.capacity ? `${c.name} (${c.capacity})` : c.name, name: c.name })),
-    [classrooms],
-  );
-
-  const subjectOptions = useMemo(() => {
-    const linkedIds = new Set(
-      classSubjects.filter((row) => !classId || row.class_id === classId).map((row) => row.subject_id).filter(Boolean),
-    );
-    const byId = new Map();
-    for (const subject of subjects) {
-      if (!subject?.id) continue;
-      byId.set(subject.id, {
-        value: subject.id,
-        label: subject.code ? `${subject.name} · ${subject.code}` : subject.name,
-        linked: linkedIds.has(subject.id),
-      });
-    }
-    for (const row of classSubjects) {
-      if (!row?.subject_id || (classId && row.class_id !== classId)) continue;
-      const current = byId.get(row.subject_id);
-      byId.set(row.subject_id, {
-        value: row.subject_id,
-        label: current?.label || row.subjects?.name || row.subject_id,
-        linked: true,
-      });
-    }
-    return [...byId.values()].sort((a, b) => a.label.localeCompare(b.label));
-  }, [classSubjects, subjects, classId]);
-
-  // Auto-select initial class / teacher / classroom once data arrives
   useEffect(() => {
-    if (!classId && classRows.length) {
-      const fromUrl = params.get('class');
-      setClassId(classRows.some((c) => c.id === fromUrl) ? fromUrl : classRows[0].id);
+    if (summary?.schemaReady && selectedTimetableId) {
+      loadDetail(selectedTimetableId);
+    } else if (!selectedTimetableId) {
+      setDetail(null);
     }
-  }, [classRows, classId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [summary?.schemaReady, selectedTimetableId, loadDetail]);
 
-  useEffect(() => {
-    if (!teacherId && teacherOptions.length) {
-      const preferred = params.get('teacher') || initialTeacherId || profile?.userId;
-      const found = preferred && teacherOptions.some((o) => o.value === preferred);
-      setTeacherId(found ? preferred : teacherOptions[0].value);
-    }
-  }, [teacherOptions, teacherId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    if (!classroomId && classroomOptions.length) {
-      const fromUrl = params.get('room');
-      setClassroomId(classroomOptions.some((o) => o.value === fromUrl) ? fromUrl : classroomOptions[0].value);
-    }
-  }, [classroomOptions, classroomId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Keep shareable URL params in sync
-  useEffect(() => {
-    const next = new URLSearchParams(params);
-    if (perspective === 'class' && classId) {
-      next.set('class', classId);
-      next.delete('view');
-      next.delete('teacher');
-      next.delete('room');
-    } else if (perspective === 'teacher' && teacherId) {
-      next.set('view', 'teacher');
-      next.set('teacher', teacherId);
-    } else if (perspective === 'room' && classroomId) {
-      next.set('view', 'room');
-      next.set('room', classroomId);
-    }
-    if (next.toString() !== params.toString()) {
-      setParams(next, { replace: true });
-    }
-  }, [perspective, classId, teacherId, classroomId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // School-wide conflict calculation
-  const conflicts = useMemo(() => analyzeTimetableConflicts(allEntries), [allEntries]);
-
-  // Count lessons per entity so dropdowns show how populated each one is
-  const countsByEntity = useMemo(() => {
-    const byClass = {};
-    const byTeacher = {};
-    const byRoom = {};
-    for (const e of allEntries) {
-      if (e.class_id) byClass[e.class_id] = (byClass[e.class_id] || 0) + 1;
-      if (e.teacher_id) byTeacher[e.teacher_id] = (byTeacher[e.teacher_id] || 0) + 1;
-      if (e.classroom_id) byRoom[e.classroom_id] = (byRoom[e.classroom_id] || 0) + 1;
-    }
-    return { byClass, byTeacher, byRoom };
-  }, [allEntries]);
-
-  // Active entries for the selected perspective + target
-  const scopedEntries = useMemo(() => {
-    if (perspective === 'teacher') return allEntries.filter((e) => e.teacher_id === teacherId);
-    if (perspective === 'room') return allEntries.filter((e) => e.classroom_id === classroomId);
-    return allEntries.filter((e) => e.class_id === classId);
-  }, [allEntries, perspective, classId, teacherId, classroomId]);
-
-  // Map `${day}|${period_id}` -> array of entries (supports stacked view if teacher/room clashes!)
-  const cellMap = useMemo(() => {
-    const map = new Map();
-    for (const entry of scopedEntries) {
-      const k = `${entry.day_of_week}|${entry.period_id}`;
-      if (!map.has(k)) map.set(k, []);
-      map.get(k).push(entry);
-    }
-    return map;
-  }, [scopedEntries]);
-
-  // Single-entry quick map for Day Editor inline dropdowns (Class perspective)
-  const classDayEntryMap = useMemo(() => {
-    const map = new Map();
-    for (const entry of scopedEntries) {
-      if (entry.day_of_week === day) map.set(entry.period_id, entry);
-    }
-    return map;
-  }, [scopedEntries, day]);
-
-  const dayCounts = useMemo(() => {
-    const counts = Object.fromEntries(DAYS.map((d) => [d, 0]));
-    for (const entry of scopedEntries) {
-      if (counts[entry.day_of_week] !== undefined) counts[entry.day_of_week] += 1;
-    }
-    return counts;
-  }, [scopedEntries]);
-
-  // Visible columns in the Weekly Matrix: working days + any non-working day that has lessons
-  const visibleDays = useMemo(() => {
-    if (showAllDays) return DAYS;
-    return DAYS.filter((d) => workingDays.has(d) || (dayCounts[d] || 0) > 0);
-  }, [showAllDays, workingDays, dayCounts]);
-
-  // Subject breakdown pills for the active timetable
-  const subjectBreakdown = useMemo(() => {
-    const counts = new Map();
-    for (const e of scopedEntries) {
-      const key = e.subject_id || e.subjects?.name || 'other';
-      const current = counts.get(key) || {
-        key,
-        name: e.subjects?.name || '—',
-        code: e.subjects?.code || '',
-        count: 0,
-      };
-      current.count += 1;
-      counts.set(key, current);
-    }
-    return [...counts.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  }, [scopedEntries]);
-
-  const activeConflictsCount = useMemo(() => {
-    if (perspective === 'class' && classId) {
-      return scopedEntries.filter((e) => conflicts.byEntry.has(e.id)).length;
-    }
-    return conflicts.incidents.length;
-  }, [perspective, classId, scopedEntries, conflicts]);
-
-  const selectedClass = classRows.find((c) => c.id === classId) || null;
-  const selectedTeacher = teacherOptions.find((o) => o.value === teacherId) || null;
-  const selectedRoom = classroomOptions.find((o) => o.value === classroomId) || null;
-
-  const activeEntityLabel = perspective === 'teacher'
-    ? (selectedTeacher?.label || t('sections.teacher', { defaultValue: 'Teacher' }))
-    : perspective === 'room'
-      ? (selectedRoom?.name || selectedRoom?.label || t('sections.classroom', { defaultValue: 'Classroom' }))
-      : (selectedClass?.name || t('sections.class', { defaultValue: 'Class' }));
-
-  const totalWorkingSlots = visibleDays.length * sortedPeriods.length;
-  const fillPct = totalWorkingSlots ? Math.min(100, Math.round((scopedEntries.length / totalWorkingSlots) * 100)) : 0;
-  const uniqueTeachersInScope = new Set(scopedEntries.map((e) => e.teacher_id).filter(Boolean)).size;
-
-  const isUserTeacher = Boolean(profile?.userId && teacherOptions.some((o) => o.value === profile.userId));
-  const nowDay = todayName();
-  const timeline = useMemo(() => buildPeriodTimeline(sortedPeriods), [sortedPeriods]);
-
-  const reloadAll = useCallback(() => board.reload(), [board.reload]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const saveField = async (period, field, value) => {
-    if (!classId) return;
-    const entry = classDayEntryMap.get(period.id);
-    setSaving(`${period.id}:${field}`);
+  const loadTeacherPreview = useCallback(async (tid) => {
+    if (!tid || !summary?.schemaReady) return;
+    setTeacherPreviewLoading(true);
     try {
-      if (field === 'subject_id') {
-        if (!value) {
-          if (entry) await apiDelete(`/timetable-entries/${entry.id}`);
-        } else if (entry) {
-          await apiPatch(`/timetable-entries/${entry.id}`, { subject_id: value });
-        } else {
-          await apiPost('/timetable-entries', {
-            class_id: classId,
-            subject_id: value,
-            day_of_week: day,
-            period_id: period.id,
-            ...(currentYearId ? { academic_year_id: currentYearId } : {}),
-          });
-        }
-      } else if (entry) {
-        await apiPatch(`/timetable-entries/${entry.id}`, { [field]: value || null });
-      }
-      reloadAll();
-    } catch (err) {
-      if (err.status === 409 || /duplicate|unique/i.test(err.message)) {
-        toast.error(t('sections.lessonConflict', {
-          defaultValue: 'That day and period already has a lesson for this class.',
-        }));
-      } else { toast.error(err.message); }
-    } finally { setSaving(''); }
-  };
+      const res = await apiGet(`/school/timetables/teachers/${tid}/schedule`, {
+        ...(selectedYearFilter ? { academic_year_id: selectedYearFilter } : {}),
+      });
+      setTeacherPreview(res.data);
+    } catch {
+      setTeacherPreview(null);
+    } finally {
+      setTeacherPreviewLoading(false);
+    }
+  }, [summary?.schemaReady, selectedYearFilter]);
 
-  const removeEntry = async () => {
-    if (!removeTarget) return;
-    setSaving(removeTarget.id);
-    try {
-      await apiDelete(`/timetable-entries/${removeTarget.id}`);
-      toast.success(t('sections.lessonRemoved', { defaultValue: 'Lesson removed.' }));
-      setRemoveTarget(null);
-      reloadAll();
-    } catch (err) { toast.error(err.message); } finally { setSaving(''); }
-  };
+  useEffect(() => {
+    if (previewTeacherId && summary?.schemaReady) {
+      loadTeacherPreview(previewTeacherId);
+    }
+  }, [previewTeacherId, summary?.schemaReady, loadTeacherPreview]);
 
-  const jumpToClass = (targetClassId, targetDay) => {
-    setPerspective('class');
-    setClassId(targetClassId);
-    if (targetDay && DAYS.includes(targetDay)) setDay(targetDay);
-  };
+  const refreshAll = useCallback(() => {
+    summaryReq.refetch();
+    if (selectedTimetableId) loadDetail(selectedTimetableId);
+    if (previewTeacherId) loadTeacherPreview(previewTeacherId);
+  }, [summaryReq, selectedTimetableId, loadDetail, previewTeacherId, loadTeacherPreview]);
 
-  if (board.loading && !board.data) {
-    return <div className="card-soft p-4"><Spinner label={t('common.loading')} /></div>;
+  // Sections filtered by currently picked Class in Create form
+  const formSections = useMemo(
+    () => (summary?.sections || []).filter((s) => !form.class_id || s.class_id === form.class_id),
+    [summary?.sections, form.class_id],
+  );
+
+  function resetCreateForm(presetClassId = '', presetSectionId = '') {
+    const defYear = selectedYearFilter || summary?.settings?.academic_year_id || summary?.academicYears?.[0]?.id || '';
+    const yearObj = summary?.academicYears?.find((y) => y.id === defYear) || summary?.academicYears?.[0];
+    const cls = summary?.classes?.find((c) => c.id === presetClassId) || summary?.classes?.[0];
+    const secs = (summary?.sections || []).filter((s) => s.class_id === cls?.id);
+    const sec = secs.find((s) => s.id === presetSectionId) || secs[0];
+    setEditingMetaId(null);
+    setForm({
+      academic_year_id: defYear,
+      class_id: cls?.id || '',
+      section_id: sec?.id || '',
+      name: cls ? `${cls.name}${sec ? `-${sec.name}` : ''} Timetable` : '',
+      effective_start_date: yearObj?.start_date || new Date().toISOString().slice(0, 10),
+      effective_end_date: yearObj?.end_date || `${new Date().getFullYear() + 1}-06-30`,
+      status: 'draft',
+    });
+    setTimeout(() => nameInputRef.current?.focus(), 20);
   }
-  if (board.error) return <ErrorState error={board.error} onRetry={reloadAll} />;
+
+  function loadIntoCreateForm(tt) {
+    if (!tt) return;
+    setEditingMetaId(tt.id);
+    setForm({
+      academic_year_id: tt.academic_year_id || '',
+      class_id: tt.class_id || '',
+      section_id: tt.section_id || '',
+      name: tt.name || '',
+      effective_start_date: tt.effective_start_date || '',
+      effective_end_date: tt.effective_end_date || '',
+      status: tt.status === 'published' ? 'published' : 'draft',
+    });
+  }
+
+  async function handleSaveTimetable(e) {
+    e.preventDefault();
+    if (!form.academic_year_id || !form.class_id || !form.name.trim()) {
+      toast.error('Academic year, class, and timetable name are required.');
+      return;
+    }
+    setFormBusy(true);
+    try {
+      if (editingMetaId) {
+        await apiPatch(`/school/timetables/${editingMetaId}`, {
+          name: form.name.trim(),
+          effective_start_date: form.effective_start_date,
+          effective_end_date: form.effective_end_date,
+        });
+        if (form.status === 'published' && detail?.timetable?.status === 'draft') {
+          await apiPost(`/school/timetables/${editingMetaId}/publish`, {});
+          toast.success('Timetable saved and published.');
+        } else {
+          toast.success('Timetable updated.');
+        }
+        refreshAll();
+      } else {
+        const res = await apiPost('/school/timetables', {
+          academic_year_id: form.academic_year_id,
+          class_id: form.class_id,
+          section_id: form.section_id || null,
+          name: form.name.trim(),
+          effective_start_date: form.effective_start_date,
+          effective_end_date: form.effective_end_date,
+          status: form.status,
+        });
+        const created = res.data;
+        toast.success(`Timetable "${created.name}" created cleanly.`);
+        setMissingClassBanner(null);
+        setSelectedTimetableId(created.id);
+        setEditingMetaId(created.id);
+        refreshAll();
+      }
+    } catch (err) {
+      toast.error(err.message || 'Could not save timetable.');
+    } finally {
+      setFormBusy(false);
+    }
+  }
+
+  async function handlePublishCurrent() {
+    if (!detail?.timetable?.id) return;
+    try {
+      await apiPost(`/school/timetables/${detail.timetable.id}/publish`, {});
+      toast.success(`"${detail.timetable.name}" published! Students and teachers can now view it.`);
+      refreshAll();
+    } catch (err) {
+      toast.error(err.message || 'Cannot publish timetable yet.');
+    }
+  }
+
+  async function handleCreateNewVersion() {
+    if (!detail?.timetable?.id) return;
+    try {
+      const res = await apiPost(`/school/timetables/${detail.timetable.id}/new-version`, {});
+      toast.success(`Draft Version v${res.data?.version} created. Current published schedule remains live until you publish the new version.`);
+      setSelectedTimetableId(res.data.new_timetable_id);
+      refreshAll();
+    } catch (err) {
+      toast.error(err.message || 'Could not create new draft version.');
+    }
+  }
+
+  async function handleArchiveCurrent() {
+    if (!detail?.timetable?.id) return;
+    try {
+      await apiPost(`/school/timetables/${detail.timetable.id}/archive`, {});
+      toast.success('Timetable archived.');
+      refreshAll();
+    } catch (err) {
+      toast.error(err.message || 'Could not archive timetable.');
+    }
+  }
+
+  async function handleDownloadTemplate(fmt) {
+    try {
+      await downloadFile(`/school/timetables/template?format=${fmt}`, `E-MADAARIS_Timetable_Import_Template.${fmt}`);
+      toast.success(`Downloaded ${fmt.toUpperCase()} template.`);
+    } catch (err) {
+      toast.error(err.message || 'Could not download template.');
+    }
+  }
+
+  function openImportWithFile(file) {
+    setDroppedFile(file || null);
+    setImportModal({ open: true, file: file || null });
+  }
+
+  if (summaryReq.loading) return <Spinner label="Loading Timetable Management…" />;
+  if (summaryReq.error) return <ErrorState error={summaryReq.error} onRetry={summaryReq.reload} />;
+
+  const stats = summary?.stats || {
+    classesWithTimetables: 0,
+    weeklyLessons: 0,
+    assignedTeachers: 0,
+    schoolDays: 5,
+    draftTimetables: 0,
+    publishedTimetables: 0,
+  };
+
+  const activeTt = detail?.timetable || null;
+  const enabledDays = detail?.enabledDays || summary?.settings?.school_working_days || ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday'];
+  const lessons = detail?.lessons || [];
+  const breaks = detail?.breaks || [];
+  const conflicts = detail?.conflicts || [];
+  const columns = buildMatrixColumns(lessons, breaks, enabledDays);
+  const canEditActiveDraft = canManage && activeTt?.status === 'draft';
+
+  // Daily ordered timeline merging lessons & breaks for selectedDailyDay
+  const dailyTimeline = [
+    ...lessons.filter((l) => l.day_of_week === selectedDailyDay).map((l) => ({ kind: 'lesson', start: fmtTimeHHMM(l.start_time), end: fmtTimeHHMM(l.end_time), item: l })),
+    ...breaks.filter((b) => (b.applicable_days?.length ? b.applicable_days : enabledDays).includes(selectedDailyDay)).map((b) => ({ kind: 'break', start: fmtTimeHHMM(b.start_time), end: fmtTimeHHMM(b.end_time), item: b })),
+  ].sort((a, b) => a.start.localeCompare(b.start));
+
+  const wl = teacherPreview?.workload || { totalLessons: 0, totalHours: 0, classesCount: 0, daysCount: 0, subjects: [] };
+  const previewTeacherObj = teacherPreview?.teacher || (summary?.teachers || []).find((t) => t.id === previewTeacherId);
 
   return (
-    <div className="tt-workspace">
-      {/* Print-only school header */}
-      <div className="tt-print-header d-none d-print-flex">
-        <div>
-          <div className="fw-bold fs-5">{profile?.school?.school_name || 'E-MADAARIS'}</div>
-          <div className="small text-muted">
-            {activeEntityLabel} · {t('timetable.weeklySchedule', { defaultValue: 'Weekly Timetable' })}
-            {currentYearName ? ` · ${currentYearName}` : ''}
+    <div className="ttm-page">
+      {/* Top Page Header + Breadcrumb */}
+      <div className="ttm-topbar">
+        <div className="ttm-title-wrap">
+          <div className="ttm-title-icon"><Calendar size={22} /></div>
+          <div>
+            <h1 className="ttm-title">Timetable Management</h1>
+            <p className="ttm-subtitle">Create, manage and view class timetables</p>
           </div>
         </div>
-        <div className="small text-muted">{new Date().toLocaleDateString()}</div>
+        <div className="ttm-breadcrumb">
+          <Link to="/school" className="text-decoration-none text-muted d-inline-flex align-items-center"><Home size={14} /></Link>
+          <span>/</span>
+          <span>Academic Management</span>
+          <span>/</span>
+          <strong>Timetable</strong>
+        </div>
       </div>
 
-      <div className="no-print">
-        <PageHeader
-          title={perspective === 'teacher' && teacherId === profile?.userId
-            ? t('timetable.myTeachingTitle', { defaultValue: 'My teaching schedule' })
-            : t('sections.timetableBuilder', { defaultValue: 'Timetable' })}
-          subtitle={mayWrite
-            ? t('timetable.workspaceHintWrite', {
-              defaultValue: 'View the full week at a glance, spot teacher or room clashes automatically, and click any slot to assign or update lessons.',
-            })
-            : t('timetable.workspaceHintRead', {
-              defaultValue: 'Browse weekly timetables by class, teacher or classroom with automatic break and clash indicators.',
-            })}
-          actions={(
-            <>
-              <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
-                onClick={reloadAll} disabled={board.loading}>
-                <RefreshCw size={14} className={board.loading ? 'animate-spin' : undefined} /> {t('common.refresh')}
-              </button>
-              {sortedPeriods.length > 0 && (
-                <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
-                  onClick={() => window.print()}>
-                  <Printer size={14} /> {t('timetable.print', { defaultValue: 'Print' })}
-                </button>
-              )}
-              {mayWrite && (
-                <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
-                  onClick={() => setPeriodsOpen(true)}>
-                  <Clock size={14} /> {t('sections.managePeriods', { defaultValue: 'Periods' })}
-                  <span className="badge rounded-pill text-bg-light border ms-1">{sortedPeriods.length}</span>
-                </button>
-              )}
-              {mayWrite && perspective === 'class' && classId && sortedPeriods.length > 0 && scopedEntries.length > 0 && (
-                <button type="button" className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1"
-                  onClick={() => setCopyOpen(true)}>
-                  <Copy size={14} /> {t('timetable.copyDay', { defaultValue: 'Copy day' })}
-                </button>
-              )}
-              {mayDelete && allEntries.length > 0 && (
-                <button type="button" className="btn btn-sm btn-outline-danger d-inline-flex align-items-center gap-1"
-                  onClick={() => setClearOpen(true)}>
-                  <Trash2 size={14} /> {t('timetable.clearBtn', { defaultValue: 'Clear' })}
-                </button>
-              )}
-            </>
-          )}
-        />
-      </div>
-
-      {/* Empty prerequisites */}
-      {classRows.length === 0 && (
-        <div className="card-soft p-3">
-          <EmptyState icon={CalendarDays}
-            title={t('sections.timetableNeedsClass', { defaultValue: 'Create a class first' })}
-            hint={t('sections.timetableNeedsClassHint', {
-              defaultValue: 'A timetable belongs to a class. Add one in Classes & sections, then come back here.',
-            })} />
+      {!summary?.schemaReady && (
+        <div className="alert alert-warning d-flex align-items-start gap-2 mb-0">
+          <AlertTriangle size={18} className="mt-1 flex-shrink-0" />
+          <div>
+            <strong>Database migration required:</strong> Apply <code>supabase/migrations/0029_timetable_management.sql</code> to enable full multi-version timetables, breaks, import validation, and exports.
+          </div>
         </div>
       )}
 
-      {classRows.length > 0 && sortedPeriods.length === 0 && (
-        <div className="card-soft p-3">
-          <EmptyState icon={Clock}
-            title={t('sections.timetableNeedsPeriods', { defaultValue: 'Add the school periods first' })}
-            hint={t('sections.timetableNeedsPeriodsHint', {
-              defaultValue: 'Periods are the lesson slots (1st 08:00–08:45, 2nd 08:45–09:30…). Add them once, then every class uses them.',
-            })} />
-          {mayWrite && (
-            <div className="text-center pb-3">
-              <button type="button" className="btn btn-primary btn-sm d-inline-flex align-items-center gap-1"
-                onClick={() => setPeriodsOpen(true)}>
-                <Plus size={15} /> {t('sections.addPeriods', { defaultValue: 'Add periods' })}
+      {/* 6 Pastel KPI Summary Cards */}
+      <div className="ttm-kpi-grid">
+        <div className="ttm-kpi-card ttm-kpi-blue">
+          <div className="ttm-kpi-icon"><GraduationCap size={20} /></div>
+          <div>
+            <div className="ttm-kpi-val">{stats.classesWithTimetables}</div>
+            <div className="ttm-kpi-lbl">Classes with Timetables</div>
+          </div>
+        </div>
+        <div className="ttm-kpi-card ttm-kpi-green">
+          <div className="ttm-kpi-icon"><BookOpen size={20} /></div>
+          <div>
+            <div className="ttm-kpi-val">{stats.weeklyLessons}</div>
+            <div className="ttm-kpi-lbl">Weekly Lessons</div>
+          </div>
+        </div>
+        <div className="ttm-kpi-card ttm-kpi-purple">
+          <div className="ttm-kpi-icon"><Users size={20} /></div>
+          <div>
+            <div className="ttm-kpi-val">{stats.assignedTeachers}</div>
+            <div className="ttm-kpi-lbl">Assigned Teachers</div>
+          </div>
+        </div>
+        <div className="ttm-kpi-card ttm-kpi-amber">
+          <div className="ttm-kpi-icon"><Calendar size={20} /></div>
+          <div>
+            <div className="ttm-kpi-val">{stats.schoolDays}</div>
+            <div className="ttm-kpi-lbl">School Days</div>
+          </div>
+        </div>
+        <div className="ttm-kpi-card ttm-kpi-mint">
+          <div className="ttm-kpi-icon"><FileText size={20} /></div>
+          <div>
+            <div className="ttm-kpi-val">{stats.draftTimetables}</div>
+            <div className="ttm-kpi-lbl">Draft Timetables</div>
+          </div>
+        </div>
+        <div className="ttm-kpi-card ttm-kpi-sky">
+          <div className="ttm-kpi-icon"><CheckCircle2 size={20} /></div>
+          <div>
+            <div className="ttm-kpi-val">{stats.publishedTimetables}</div>
+            <div className="ttm-kpi-lbl">Published</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Main 6-Button Action Bar */}
+      <div className="ttm-action-bar">
+        {canManage && (
+          <button
+            type="button"
+            className="ttm-btn-primary"
+            onClick={() => resetCreateForm()}
+          >
+            <Plus size={15} /> Create Timetable
+          </button>
+        )}
+
+        {canManage && (
+          <div className="position-relative" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="ttm-btn-outline"
+              onClick={() => setOpenMenu((m) => (m === 'tpl' ? null : 'tpl'))}
+            >
+              <Download size={14} /> Download Template <ChevronDown size={13} />
+            </button>
+            {openMenu === 'tpl' && (
+              <div className="dropdown-menu show shadow-sm" style={{ minWidth: 190, zIndex: 40 }}>
+                <button type="button" className="dropdown-item small" onClick={() => { setOpenMenu(null); handleDownloadTemplate('xlsx'); }}>Excel Template (.xlsx)</button>
+                <button type="button" className="dropdown-item small" onClick={() => { setOpenMenu(null); handleDownloadTemplate('csv'); }}>CSV Template (.csv)</button>
+                <button type="button" className="dropdown-item small" onClick={() => { setOpenMenu(null); handleDownloadTemplate('docx'); }}>Word Template (.docx)</button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {canManage && (
+          <button
+            type="button"
+            className="ttm-btn-outline"
+            onClick={() => openImportWithFile(null)}
+          >
+            <Upload size={14} /> Import Timetable <ChevronDown size={13} />
+          </button>
+        )}
+
+        {!isPureTeacher && (
+          <button
+            type="button"
+            className="ttm-btn-outline"
+            onClick={() => {
+              const el = document.getElementById('ttm-weekly-board');
+              el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}
+          >
+            <Eye size={14} /> View Class Timetable
+          </button>
+        )}
+
+        <button
+          type="button"
+          className="ttm-btn-outline"
+          onClick={() => setTeacherModalOpen(true)}
+        >
+          <Users size={14} /> View Teacher Timetable
+        </button>
+
+        {canExport && (
+          <button
+            type="button"
+            className="ttm-btn-outline"
+            onClick={() => setExportModalOpen(true)}
+          >
+            <FileSpreadsheet size={14} /> Export Timetable <ChevronDown size={13} />
+          </button>
+        )}
+
+        {(summary?.academicYears?.length || 0) > 1 && (
+          <div className="ms-auto d-flex align-items-center gap-2">
+            <span className="small text-muted fw-semibold">Academic Year:</span>
+            <select
+              className="form-select form-select-sm"
+              style={{ width: 160 }}
+              value={selectedYearFilter}
+              onChange={(e) => {
+                setSelectedYearFilter(e.target.value);
+                setSelectedTimetableId('');
+              }}
+            >
+              <option value="">All Academic Years</option>
+              {summary.academicYears.map((y) => <option key={y.id} value={y.id}>{y.name}</option>)}
+            </select>
+          </div>
+        )}
+      </div>
+
+      {/* Empty Class Timetable Alert (when navigated from Class Management with no timetable yet) */}
+      {missingClassBanner && (
+        <div className="alert alert-info d-flex align-items-center justify-content-between flex-wrap gap-2 mb-0">
+          <div className="d-flex align-items-center gap-2 small">
+            <Calendar size={17} />
+            <span>
+              No timetable exists yet for <strong>{missingClassBanner.className}{missingClassBanner.sectionName ? ` (${missingClassBanner.sectionName})` : ''}</strong>.
+            </span>
+          </div>
+          <div className="d-flex gap-2">
+            {canManage && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => {
+                  resetCreateForm(missingClassBanner.classId, missingClassBanner.sectionId);
+                  setMissingClassBanner(null);
+                }}
+              >
+                <Plus size={14} className="me-1" /> Create Timetable for Class
               </button>
-            </div>
-          )}
+            )}
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary"
+              onClick={() => {
+                setMissingClassBanner(null);
+                setSearchParams({});
+              }}
+            >
+              Show All Timetables
+            </button>
+          </div>
         </div>
       )}
 
-      {classRows.length > 0 && sortedPeriods.length > 0 && (
-        <>
-          {/* Summary KPI strip */}
-          <div className="tt-kpi-strip mb-3 no-print">
-            <div className="tt-kpi-card">
-              <div className="tt-kpi-icon tone-brand"><CalendarDays size={18} /></div>
-              <div className="min-width-0 flex-grow-1">
-                <div className="tt-kpi-label">{t('timetable.scheduledLessons', { defaultValue: 'Weekly load' })}</div>
-                <div className="tt-kpi-value">
-                  {scopedEntries.length}
-                  {perspective === 'class' && totalWorkingSlots > 0 && (
-                    <span className="tt-kpi-sub"> / {totalWorkingSlots} ({fillPct}%)</span>
+      {/* Main 2-Column Workspace: Create Timetable (Left) + Weekly/Daily Timetable Matrix (Right) */}
+      {!isPureTeacher && (
+        <div className="ttm-main-grid" id="ttm-weekly-board">
+          {/* Left Panel: Create / Edit Timetable Card */}
+          <div className="ttm-card">
+            <div className="ttm-navy-head">
+              <h2 className="ttm-navy-title">{editingMetaId ? 'Timetable Details' : 'Create Timetable'}</h2>
+              {editingMetaId && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-light py-0 px-2"
+                  style={{ fontSize: '0.72rem', fontWeight: 700 }}
+                  onClick={() => resetCreateForm()}
+                >
+                  + New
+                </button>
+              )}
+            </div>
+            <form className="ttm-card-body justify-content-between gap-3" onSubmit={handleSaveTimetable}>
+              <div className="d-flex flex-column gap-3">
+                <div className="ttm-form-grid-3">
+                  <div>
+                    <label className="ttm-field-lbl">Academic Year <span className="req">*</span></label>
+                    <select
+                      className="ttm-select"
+                      value={form.academic_year_id}
+                      disabled={Boolean(editingMetaId)}
+                      onChange={(e) => {
+                        const y = summary?.academicYears?.find((item) => item.id === e.target.value);
+                        setForm((prev) => ({
+                          ...prev,
+                          academic_year_id: e.target.value,
+                          effective_start_date: y?.start_date || prev.effective_start_date,
+                          effective_end_date: y?.end_date || prev.effective_end_date,
+                        }));
+                      }}
+                      required
+                    >
+                      <option value="">Select…</option>
+                      {(summary?.academicYears || []).map((y) => <option key={y.id} value={y.id}>{y.name}</option>)}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="ttm-field-lbl">Class <span className="req">*</span></label>
+                    <select
+                      className="ttm-select"
+                      value={form.class_id}
+                      disabled={Boolean(editingMetaId)}
+                      onChange={(e) => {
+                        const clsId = e.target.value;
+                        const clsObj = (summary?.classes || []).find((c) => c.id === clsId);
+                        const matchingSecs = (summary?.sections || []).filter((s) => s.class_id === clsId);
+                        const firstSec = matchingSecs[0];
+                        setForm((prev) => ({
+                          ...prev,
+                          class_id: clsId,
+                          section_id: firstSec?.id || '',
+                          name: clsObj ? `${clsObj.name}${firstSec ? `-${firstSec.name}` : ''} Timetable` : prev.name,
+                        }));
+                      }}
+                      required
+                    >
+                      <option value="">Select…</option>
+                      {(summary?.classes || []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="ttm-field-lbl">Section</label>
+                    <select
+                      className="ttm-select"
+                      value={form.section_id}
+                      disabled={Boolean(editingMetaId)}
+                      onChange={(e) => {
+                        const secId = e.target.value;
+                        const clsObj = (summary?.classes || []).find((c) => c.id === form.class_id);
+                        const secObj = formSections.find((s) => s.id === secId);
+                        setForm((prev) => ({
+                          ...prev,
+                          section_id: secId,
+                          name: clsObj ? `${clsObj.name}${secObj ? `-${secObj.name}` : ''} Timetable` : prev.name,
+                        }));
+                      }}
+                    >
+                      <option value="">{formSections.length ? 'All / None' : 'No sections'}</option>
+                      {formSections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="ttm-form-grid-3">
+                  <div>
+                    <label className="ttm-field-lbl">Timetable Name</label>
+                    <input
+                      ref={nameInputRef}
+                      type="text"
+                      className="ttm-input"
+                      placeholder="F2-A Timetable"
+                      value={form.name}
+                      onChange={(e) => setForm({ ...form, name: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="ttm-field-lbl">Start Date <span className="req">*</span></label>
+                    <input
+                      type="date"
+                      className="ttm-input"
+                      value={form.effective_start_date}
+                      onChange={(e) => setForm({ ...form, effective_start_date: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="ttm-field-lbl">End Date <span className="req">*</span></label>
+                    <input
+                      type="date"
+                      className="ttm-input"
+                      value={form.effective_end_date}
+                      onChange={(e) => setForm({ ...form, effective_end_date: e.target.value })}
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="ttm-field-lbl">Status</label>
+                  <div className="ttm-radio-row">
+                    <label className="ttm-radio-lbl">
+                      <input
+                        type="radio"
+                        name="ttm_form_status"
+                        checked={form.status === 'draft'}
+                        disabled={!canManage}
+                        onChange={() => setForm({ ...form, status: 'draft' })}
+                      />
+                      Draft
+                    </label>
+                    <label className="ttm-radio-lbl">
+                      <input
+                        type="radio"
+                        name="ttm_form_status"
+                        checked={form.status === 'published'}
+                        disabled={!canPublish}
+                        onChange={() => setForm({ ...form, status: 'published' })}
+                      />
+                      Published
+                    </label>
+                  </div>
+                  {form.status === 'published' && !editingMetaId && (
+                    <div className="text-muted mt-1" style={{ fontSize: '0.71rem' }}>
+                      Note: Save as Draft first to schedule lessons & breaks, then Publish when complete.
+                    </div>
                   )}
                 </div>
               </div>
-            </div>
 
-            <div className="tt-kpi-card">
-              <div className="tt-kpi-icon tone-info"><GraduationCap size={18} /></div>
-              <div className="min-width-0 flex-grow-1">
-                <div className="tt-kpi-label">{t('timetable.curriculum', { defaultValue: 'Coverage' })}</div>
-                <div className="tt-kpi-value">
-                  {subjectBreakdown.length} <span className="tt-kpi-sub">{t('timetable.subjectsLower', { defaultValue: 'subjects' })}</span>
-                  {perspective === 'class' && (
-                    <span className="tt-kpi-sub"> · {uniqueTeachersInScope} {t('timetable.teachersLower', { defaultValue: 'teachers' })}</span>
-                  )}
+              {canManage && (
+                <div className="d-flex align-items-center gap-2 pt-2 border-top">
+                  <button type="submit" className="ttm-btn-primary" disabled={formBusy}>
+                    <Save size={14} /> {formBusy ? 'Saving…' : 'Save Timetable'}
+                  </button>
+                  <button type="button" className="ttm-btn-outline" onClick={() => resetCreateForm()} disabled={formBusy}>
+                    <RotateCcw size={14} /> Reset
+                  </button>
                 </div>
+              )}
+            </form>
+          </div>
+
+          {/* Right Panel: Weekly / Daily Timetable Matrix Card */}
+          <div className="ttm-card">
+            <div className="ttm-navy-head flex-wrap">
+              <div className="d-flex align-items-center gap-2 min-width-0">
+                <h2 className="ttm-navy-title text-truncate">
+                  {viewMode === 'weekly' ? 'Weekly Timetable' : `Daily Timetable (${selectedDailyDay})`}
+                  {activeTt ? ` – ${activeTt.classes?.name || ''}${activeTt.sections?.name ? ` ${activeTt.sections.name}` : ''}` : ''}
+                </h2>
+              </div>
+
+              <div className="d-flex align-items-center gap-2">
+                {activeTt && (
+                  <span className={`ttm-status-pill ttm-status-${activeTt.status}`}>
+                    {activeTt.status === 'published' && <CheckCircle2 size={13} />}
+                    {activeTt.status.charAt(0).toUpperCase() + activeTt.status.slice(1)} · v{activeTt.version || 1}
+                  </span>
+                )}
+                {(summary?.timetables?.length || 0) > 0 && (
+                  <select
+                    className="form-select form-select-sm"
+                    style={{ maxWidth: 210, fontSize: '0.76rem', fontWeight: 600 }}
+                    value={selectedTimetableId}
+                    onChange={(e) => {
+                      setSelectedTimetableId(e.target.value);
+                      const picked = summary.timetables.find((x) => x.id === e.target.value);
+                      if (picked) loadIntoCreateForm(picked);
+                    }}
+                  >
+                    {summary.timetables.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.classes?.name}{t.sections?.name ? ` (${t.sections.name})` : ''} — {t.status} v{t.version || 1}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             </div>
 
-            <div className="tt-kpi-card">
-              <div className="tt-kpi-icon tone-ok"><Clock size={18} /></div>
-              <div className="min-width-0 flex-grow-1">
-                <div className="tt-kpi-label">{t('timetable.dailySlots', { defaultValue: 'Daily slots' })}</div>
-                <div className="tt-kpi-value">
-                  {sortedPeriods.length} <span className="tt-kpi-sub">{t('sections.periodsLower', { defaultValue: 'periods' })} · {visibleDays.length}d</span>
+            {activeTt && (
+              <div className="ttm-matrix-toolbar">
+                <div className="d-flex align-items-center gap-2 flex-wrap">
+                  <div className="ttm-segmented">
+                    <button type="button" className={`ttm-seg-btn ${viewMode === 'weekly' ? 'active' : ''}`} onClick={() => setViewMode('weekly')}>
+                      Weekly View
+                    </button>
+                    <button type="button" className={`ttm-seg-btn ${viewMode === 'daily' ? 'active' : ''}`} onClick={() => setViewMode('daily')}>
+                      Daily View
+                    </button>
+                  </div>
+                  <span className="small text-muted">
+                    {activeTt.academic_years?.name || ''} · {lessons.length} lessons · {breaks.length} breaks
+                  </span>
+                  {conflicts.length > 0 && (
+                    <span className="badge bg-danger-subtle text-danger border border-danger-subtle d-inline-flex align-items-center gap-1">
+                      <AlertTriangle size={12} /> {conflicts.length} conflict(s)
+                    </span>
+                  )}
+                </div>
+
+                <div className="d-flex align-items-center gap-1 flex-wrap">
+                  {canEditActiveDraft && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary d-inline-flex align-items-center gap-1"
+                        style={{ fontSize: '0.76rem' }}
+                        onClick={() => setLessonModal({
+                          open: true,
+                          lesson: null,
+                          presetDay: enabledDays[0] || 'Saturday',
+                          presetPeriod: (lessons.reduce((m, l) => Math.max(m, Number(l.period_number) || 0), 0)) + 1,
+                          presetStartTime: '',
+                          presetEndTime: '',
+                        })}
+                      >
+                        <Plus size={13} /> Add Lesson
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
+                        style={{ fontSize: '0.76rem' }}
+                        onClick={() => setBreakModalOpen(true)}
+                      >
+                        <Coffee size={13} /> Breaks
+                      </button>
+                    </>
+                  )}
+
+                  {canManage && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
+                      style={{ fontSize: '0.76rem' }}
+                      onClick={() => setSettingsModalOpen(true)}
+                    >
+                      <Settings size={13} /> Days & History
+                    </button>
+                  )}
+
+                  {canEditActiveDraft && canPublish && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-success d-inline-flex align-items-center gap-1"
+                      style={{ fontSize: '0.76rem' }}
+                      onClick={handlePublishCurrent}
+                    >
+                      <Sparkles size={13} /> Publish
+                    </button>
+                  )}
+
+                  {canManage && activeTt.status === 'published' && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1"
+                      style={{ fontSize: '0.76rem' }}
+                      onClick={handleCreateNewVersion}
+                    >
+                      <GitBranch size={13} /> Edit (New Draft v{(activeTt.version || 1) + 1})
+                    </button>
+                  )}
+
+                  {canManage && activeTt.status !== 'archived' && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
+                      style={{ fontSize: '0.76rem' }}
+                      onClick={handleArchiveCurrent}
+                    >
+                      <Archive size={13} /> Archive
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Matrix Content */}
+            {detailLoading ? (
+              <Spinner label="Loading schedule…" />
+            ) : !activeTt ? (
+              <div className="p-4 text-center text-muted small">
+                {summary?.timetables?.length === 0
+                  ? 'No timetables created yet. Fill out "Create Timetable" on the left to build your first class schedule.'
+                  : 'Select a timetable from the dropdown above or create a new one on the left.'}
+              </div>
+            ) : viewMode === 'weekly' ? (
+              <div className="ttm-matrix-wrap">
+                <table className="ttm-matrix-table">
+                  <thead>
+                    <tr>
+                      <th className="ttm-col-day">Day</th>
+                      {columns.map((col) => (
+                        <th key={col.key} className={col.kind === 'break' ? 'ttm-col-break' : ''}>
+                          {col.label}
+                          {col.sublabel && <span className="ttm-col-subtime">{col.sublabel}</span>}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {enabledDays.map((day) => (
+                      <tr key={day}>
+                        <td className="ttm-day-cell">{day}</td>
+                        {columns.map((col) => {
+                          if (col.kind === 'break') {
+                            const matchBrk = col.items.find((b) => (b.applicable_days?.length ? b.applicable_days : enabledDays).includes(day));
+                            return (
+                              <td key={col.key} className="ttm-slot-cell is-break">
+                                {matchBrk ? (
+                                  <div
+                                    className="ttm-break-pill"
+                                    role={canManage ? 'button' : undefined}
+                                    onClick={() => canManage && setBreakModalOpen(true)}
+                                    title={matchBrk.description || `${matchBrk.break_name} (${col.sublabel})`}
+                                  >
+                                    <span>{matchBrk.break_name}</span>
+                                    <small>{fmtTimeHHMM(matchBrk.start_time)}–{fmtTimeHHMM(matchBrk.end_time)}</small>
+                                  </div>
+                                ) : (
+                                  <div className="ttm-break-pill" style={{ opacity: 0.45 }}>—</div>
+                                )}
+                              </td>
+                            );
+                          }
+
+                          const matchLesson = lessons.find((l) => l.day_of_week === day && Number(l.period_number) === col.periodNumber);
+                          const colTimeSplit = col.sublabel && col.sublabel.includes('–') ? col.sublabel.split('–') : [];
+                          return (
+                            <td key={col.key} className="ttm-slot-cell">
+                              {matchLesson ? (
+                                <div
+                                  className={`ttm-lesson-pill ${subjectColorClass(matchLesson.subject_id, summary?.subjects)}`}
+                                  role={canEditActiveDraft ? 'button' : undefined}
+                                  onClick={() => canEditActiveDraft && setLessonModal({ open: true, lesson: matchLesson })}
+                                  title={`${matchLesson.subjects?.name || ''} · ${matchLesson.school_users?.full_name || ''} · ${fmtTimeHHMM(matchLesson.start_time)}–${fmtTimeHHMM(matchLesson.end_time)}${matchLesson.classrooms?.name ? ` · Room ${matchLesson.classrooms.name}` : ''}`}
+                                >
+                                  <div className="ttm-lp-subj">{matchLesson.subjects?.name || 'Subject'}</div>
+                                  <div className="ttm-lp-teacher">({shortTeacherName(matchLesson.school_users?.full_name || 'Teacher')})</div>
+                                  <div className="ttm-lp-meta">
+                                    {matchLesson.classrooms?.name ? `${matchLesson.classrooms.name} · ` : ''}
+                                    {fmtTimeHHMM(matchLesson.start_time)}–{fmtTimeHHMM(matchLesson.end_time)}
+                                  </div>
+                                </div>
+                              ) : canEditActiveDraft ? (
+                                <button
+                                  type="button"
+                                  className="ttm-empty-slot"
+                                  onClick={() => setLessonModal({
+                                    open: true,
+                                    lesson: null,
+                                    presetDay: day,
+                                    presetPeriod: col.periodNumber,
+                                    presetStartTime: colTimeSplit[0] || '',
+                                    presetEndTime: colTimeSplit[1] || '',
+                                  })}
+                                >
+                                  <Plus size={13} /> Add
+                                </button>
+                              ) : (
+                                <div className="ttm-empty-slot" style={{ cursor: 'default', opacity: 0.55 }}>—</div>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              /* Daily View inside the right panel */
+              <div className="p-3">
+                <div className="d-flex flex-wrap gap-1 mb-3">
+                  {enabledDays.map((day) => (
+                    <button
+                      type="button"
+                      key={day}
+                      className={`btn btn-sm ${selectedDailyDay === day ? 'btn-primary' : 'btn-outline-secondary'}`}
+                      onClick={() => setSelectedDailyDay(day)}
+                    >
+                      {DAY_SHORT[day] || day} · {day}
+                    </button>
+                  ))}
+                </div>
+                {dailyTimeline.length === 0 ? (
+                  <div className="p-4 text-center border rounded bg-light text-muted small">
+                    No lessons scheduled on {selectedDailyDay}.
+                    {canEditActiveDraft && (
+                      <div className="mt-2">
+                        <button type="button" className="btn btn-sm btn-primary" onClick={() => setLessonModal({ open: true, lesson: null, presetDay: selectedDailyDay, presetPeriod: 1 })}>
+                          <Plus size={14} className="me-1" /> Schedule First Lesson
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="row g-2">
+                    {dailyTimeline.map((entry) => {
+                      if (entry.kind === 'break') {
+                        const b = entry.item;
+                        return (
+                          <div key={`brk-${b.id}`} className="col-12">
+                            <div className="d-flex align-items-center justify-content-between p-2 rounded border bg-light" style={{ borderStyle: 'dashed' }}>
+                              <div className="d-flex align-items-center gap-2">
+                                <Coffee size={16} className="text-secondary" />
+                                <strong className="small">{b.break_name}</strong>
+                                <span className="badge bg-secondary-subtle text-secondary text-uppercase" style={{ fontSize: '0.67rem' }}>{b.break_type}</span>
+                                {b.description && <span className="small text-muted">· {b.description}</span>}
+                              </div>
+                              <span className="small fw-semibold text-muted">{entry.start} – {entry.end}</span>
+                            </div>
+                          </div>
+                        );
+                      }
+                      const l = entry.item;
+                      return (
+                        <div key={l.id} className="col-md-6 col-xl-4">
+                          <div
+                            className={`p-3 rounded border ${subjectColorClass(l.subject_id, summary?.subjects)}`}
+                            style={{ cursor: canEditActiveDraft ? 'pointer' : 'default' }}
+                            onClick={() => canEditActiveDraft && setLessonModal({ open: true, lesson: l })}
+                          >
+                            <div className="d-flex justify-content-between align-items-start mb-1">
+                              <span className="badge bg-white text-dark border">Period {l.period_number}</span>
+                              <span className="small fw-bold">{entry.start} – {entry.end}</span>
+                            </div>
+                            <div className="fw-bold fs-6">{l.subjects?.name || 'Subject'}</div>
+                            <div className="small mt-1">{l.school_users?.full_name || 'Assigned Teacher'}</div>
+                            <div className="small opacity-75">
+                              {l.classrooms?.name ? `Room: ${l.classrooms.name}` : 'No room'}
+                              {l.notes ? ` · ${l.notes}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Pure Teacher Full Schedule Hero when signed in directly as Teacher */}
+      {isPureTeacher && (
+        <div className="ttm-card">
+          <div className="ttm-navy-head">
+            <h2 className="ttm-navy-title">My Teaching Schedule & Workload</h2>
+            <span className="ttm-status-pill ttm-status-published">Published Lessons</span>
+          </div>
+          <div className="ttm-card-body">
+            <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+              <div className="d-flex gap-3 flex-wrap">
+                <span className="badge bg-primary-subtle text-primary p-2">Total Lessons: <strong>{wl.totalLessons}</strong></span>
+                <span className="badge bg-info-subtle text-info-emphasis p-2">Teaching Hours: <strong>{wl.totalHours}h</strong></span>
+                <span className="badge bg-success-subtle text-success p-2">Classes Taught: <strong>{wl.classesCount}</strong></span>
+                <span className="badge bg-secondary-subtle text-dark p-2">Teaching Days: <strong>{wl.daysCount}</strong></span>
+              </div>
+              <button type="button" className="btn btn-sm btn-primary" onClick={() => setTeacherModalOpen(true)}>
+                View Detailed Grid <ChevronRight size={14} />
+              </button>
+            </div>
+            {(teacherPreview?.lessons || []).length === 0 ? (
+              <div className="text-muted small py-3 text-center">No published timetable lessons assigned to you yet.</div>
+            ) : (
+              <div className="row g-2">
+                {enabledDays.map((day) => {
+                  const dayItems = (teacherPreview?.lessons || []).filter((l) => l.day_of_week === day);
+                  return (
+                    <div key={day} className="col-md-6 col-lg-4">
+                      <div className="p-2 border rounded bg-light h-100">
+                        <div className="fw-bold small border-bottom pb-1 mb-2 d-flex justify-content-between">
+                          <span>{day}</span>
+                          <span className="text-muted">{dayItems.length}</span>
+                        </div>
+                        {dayItems.length === 0 ? (
+                          <div className="small text-muted text-center py-2">No lessons</div>
+                        ) : (
+                          dayItems.map((l) => (
+                            <div key={l.id} className="p-2 mb-1 rounded bg-white border small">
+                              <div className="fw-bold">{l.subjects?.name} <span className="text-muted">(P{l.period_number})</span></div>
+                              <div>{l.classes?.name}{l.sections?.name ? ` (${l.sections.name})` : ''}</div>
+                              <div className="text-muted" style={{ fontSize: '0.73rem' }}>{fmtTimeHHMM(l.start_time)}–{fmtTimeHHMM(l.end_time)}{l.classrooms?.name ? ` · ${l.classrooms.name}` : ''}</div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Bottom 3-Column Section: Teacher Timetable | Download & Import Templates | Quick Actions */}
+      <div className="ttm-bottom-grid">
+        {/* Card 1: Teacher Timetable Summary Card */}
+        <div className="ttm-card">
+          <div className="ttm-navy-head">
+            <h2 className="ttm-navy-title">Teacher Timetable</h2>
+            {!isPureTeacher && (summary?.teachers?.length || 0) > 0 && (
+              <select
+                className="form-select form-select-sm"
+                style={{ maxWidth: 165, fontSize: '0.74rem' }}
+                value={previewTeacherId}
+                onChange={(e) => setPreviewTeacherId(e.target.value)}
+              >
+                {summary.teachers.map((t) => <option key={t.id} value={t.id}>{t.full_name}</option>)}
+              </select>
+            )}
+          </div>
+          <div className="ttm-card-body justify-content-between">
+            <div>
+              <div className="ttm-teacher-head">
+                <div className="ttm-teacher-prof">
+                  <div className="ttm-teacher-avatar">
+                    {previewTeacherObj?.avatar_url
+                      ? <img src={previewTeacherObj.avatar_url} alt={previewTeacherObj.full_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                      : initialsOf(previewTeacherObj?.full_name)}
+                  </div>
+                  <div className="min-width-0">
+                    <div className="fw-bold text-truncate" style={{ fontSize: '0.93rem' }}>
+                      {previewTeacherObj?.full_name || 'No Teacher Selected'}
+                    </div>
+                    <div className="text-muted text-truncate" style={{ fontSize: '0.76rem' }}>
+                      {wl.subjects?.length ? `${wl.subjects.slice(0, 2).map((s) => s.name || s).join(', ')} Teacher` : 'Teaching Workload'}
+                    </div>
+                  </div>
+                </div>
+                <div className="ttm-teacher-total-pill">
+                  <div className="fw-bold" style={{ fontSize: '1.15rem', color: '#0b3c7c' }}>
+                    {teacherPreviewLoading ? '…' : wl.totalLessons}
+                  </div>
+                  <div className="text-muted fw-semibold" style={{ fontSize: '0.7rem' }}>Total Lessons</div>
+                </div>
+              </div>
+
+              <div className="ttm-teacher-stats">
+                <div className="ttm-tstat ttm-kpi-blue">
+                  <Clock size={16} className="text-primary flex-shrink-0" />
+                  <div>
+                    <div className="ttm-tstat-val">{wl.totalHours}h</div>
+                    <div className="ttm-tstat-lbl">Teaching Hours</div>
+                  </div>
+                </div>
+                <div className="ttm-tstat ttm-kpi-green">
+                  <BookOpen size={16} className="text-success flex-shrink-0" />
+                  <div>
+                    <div className="ttm-tstat-val">{wl.classesCount}</div>
+                    <div className="ttm-tstat-lbl">Classes</div>
+                  </div>
+                </div>
+                <div className="ttm-tstat ttm-kpi-purple">
+                  <Calendar size={16} style={{ color: '#6d28d9' }} className="flex-shrink-0" />
+                  <div>
+                    <div className="ttm-tstat-val">{wl.daysCount}</div>
+                    <div className="ttm-tstat-lbl">Days</div>
+                  </div>
                 </div>
               </div>
             </div>
 
             <button
               type="button"
-              className={`tt-kpi-card tt-kpi-btn ${conflicts.incidents.length > 0 ? 'has-conflicts' : ''}`}
-              onClick={() => setConflictsOpen(true)}
+              className="ttm-btn-outline justify-content-center w-100"
+              onClick={() => setTeacherModalOpen(true)}
             >
-              <div className={`tt-kpi-icon ${conflicts.incidents.length > 0 ? 'tone-danger' : 'tone-ok'}`}>
-                {conflicts.incidents.length > 0 ? <AlertTriangle size={18} /> : <CheckCircle2 size={18} />}
-              </div>
-              <div className="min-width-0 flex-grow-1 text-start">
-                <div className="tt-kpi-label">{t('timetable.conflictsLabel', { defaultValue: 'School clashes' })}</div>
-                <div className="tt-kpi-value">
-                  {conflicts.incidents.length === 0
-                    ? t('timetable.allClear', { defaultValue: '0 clashes' })
-                    : t('timetable.clashCount', {
-                      defaultValue: '{{count}} clash(es)',
-                      count: conflicts.incidents.length,
-                    })}
-                </div>
-              </div>
+              View Full Schedule <ChevronRight size={15} />
             </button>
           </div>
+        </div>
 
-          {/* Unified Control Toolbar */}
-          <div className="card-soft p-2 p-md-3 mb-3 tt-toolbar no-print">
-            {/* Perspective segmented control */}
-            <div className="tt-segmented" role="tablist" aria-label={t('timetable.perspective', { defaultValue: 'Perspective' })}>
-              <button type="button" role="tab" aria-selected={perspective === 'class'}
-                className={perspective === 'class' ? 'active' : ''}
-                onClick={() => setPerspective('class')}>
-                <GraduationCap size={14} /> {t('timetable.byClass', { defaultValue: 'By class' })}
-              </button>
-              <button type="button" role="tab" aria-selected={perspective === 'teacher'}
-                className={perspective === 'teacher' ? 'active' : ''}
-                onClick={() => setPerspective('teacher')}>
-                <Users size={14} /> {t('timetable.byTeacher', { defaultValue: 'By teacher' })}
-              </button>
-              <button type="button" role="tab" aria-selected={perspective === 'room'}
-                className={perspective === 'room' ? 'active' : ''}
-                onClick={() => setPerspective('room')}>
-                <Building2 size={14} /> {t('timetable.byRoom', { defaultValue: 'By room' })}
-              </button>
-            </div>
-
-            {/* Entity dropdown */}
-            <div className="tt-entity-picker">
-              {perspective === 'class' && (
-                <select id="timetable-class" className="form-select form-select-sm"
-                  aria-label={t('sections.class', { defaultValue: 'Class' })}
-                  value={classId} onChange={(e) => setClassId(e.target.value)}>
-                  {classRows.map((cls) => (
-                    <option key={cls.id} value={cls.id}>
-                      {cls.name} ({countsByEntity.byClass[cls.id] || 0})
-                    </option>
-                  ))}
-                </select>
-              )}
-              {perspective === 'teacher' && (
-                <select id="timetable-teacher" className="form-select form-select-sm"
-                  aria-label={t('sections.teacher', { defaultValue: 'Teacher' })}
-                  value={teacherId} onChange={(e) => setTeacherId(e.target.value)}>
-                  {teacherOptions.length === 0 && (
-                    <option value="">{t('timetable.noTeachersYet', { defaultValue: 'No teachers yet' })}</option>
-                  )}
-                  {teacherOptions.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label} ({countsByEntity.byTeacher[o.value] || 0})
-                    </option>
-                  ))}
-                </select>
-              )}
-              {perspective === 'room' && (
-                <select id="timetable-room" className="form-select form-select-sm"
-                  aria-label={t('sections.classroom', { defaultValue: 'Classroom' })}
-                  value={classroomId} onChange={(e) => setClassroomId(e.target.value)}>
-                  {classroomOptions.length === 0 && (
-                    <option value="">{t('sections.noClassroomsYet', { defaultValue: 'No classrooms yet' })}</option>
-                  )}
-                  {classroomOptions.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label} ({countsByEntity.byRoom[o.value] || 0})
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-
-            {isUserTeacher && (perspective !== 'teacher' || teacherId !== profile?.userId) && (
-              <button type="button" className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1"
-                onClick={() => { setPerspective('teacher'); setTeacherId(profile.userId); }}>
-                <UserRound size={14} /> {t('timetable.mySchedule', { defaultValue: 'My schedule' })}
-              </button>
-            )}
-
-            <div className="ms-auto d-flex flex-wrap align-items-center gap-2">
-              {viewMode === 'grid' && (
-                <button type="button" className="btn btn-sm btn-outline-secondary"
-                  onClick={() => setShowAllDays((prev) => !prev)}>
-                  {showAllDays
-                    ? t('timetable.schoolDaysOnly', { defaultValue: 'School days ({{n}})', n: workingDays.size })
-                    : t('timetable.showAllDays', { defaultValue: 'All 7 days' })}
+        {/* Card 2: Download & Import Templates */}
+        {!isPureTeacher && (
+        <div className="ttm-card">
+          <div className="ttm-navy-head">
+            <h2 className="ttm-navy-title">Download &amp; Import Templates</h2>
+          </div>
+          <div className="ttm-card-body">
+            <div className="ttm-tpl-split">
+              <div className="d-flex flex-column justify-content-between">
+                <div className="ttm-tpl-tiles">
+                  <button
+                    type="button"
+                    className={`ttm-tpl-tile ${templateFormat === 'xlsx' ? 'active' : ''}`}
+                    onClick={() => setTemplateFormat('xlsx')}
+                  >
+                    <div className="ttm-tpl-badge" style={{ background: '#15803d' }}>X</div>
+                    <div className="fw-bold" style={{ fontSize: '0.76rem' }}>Excel</div>
+                    <div className="text-muted" style={{ fontSize: '0.69rem' }}>(.xlsx)</div>
+                  </button>
+                  <button
+                    type="button"
+                    className={`ttm-tpl-tile ${templateFormat === 'csv' ? 'active' : ''}`}
+                    onClick={() => setTemplateFormat('csv')}
+                  >
+                    <div className="ttm-tpl-badge" style={{ background: '#2563eb' }}>CSV</div>
+                    <div className="fw-bold" style={{ fontSize: '0.76rem' }}>CSV</div>
+                    <div className="text-muted" style={{ fontSize: '0.69rem' }}>(.csv)</div>
+                  </button>
+                  <button
+                    type="button"
+                    className={`ttm-tpl-tile ${templateFormat === 'docx' ? 'active' : ''}`}
+                    onClick={() => setTemplateFormat('docx')}
+                  >
+                    <div className="ttm-tpl-badge" style={{ background: '#1e40af' }}>W</div>
+                    <div className="fw-bold" style={{ fontSize: '0.76rem' }}>Word</div>
+                    <div className="text-muted" style={{ fontSize: '0.69rem' }}>(.docx)</div>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="ttm-btn-primary justify-content-center w-100"
+                  onClick={() => handleDownloadTemplate(templateFormat)}
+                >
+                  <Download size={14} /> Download Template
                 </button>
-              )}
+              </div>
 
-              <div className="tt-segmented" role="group" aria-label={t('timetable.viewMode', { defaultValue: 'View mode' })}>
-                <button type="button" className={viewMode === 'grid' ? 'active' : ''}
-                  onClick={() => setViewMode('grid')}>
-                  <LayoutGrid size={14} /> {t('timetable.weeklyGrid', { defaultValue: 'Weekly grid' })}
-                </button>
-                <button type="button" className={viewMode === 'day' ? 'active' : ''}
-                  onClick={() => setViewMode('day')}>
-                  <ListOrdered size={14} /> {mayWrite && perspective === 'class'
-                    ? t('timetable.dayEditor', { defaultValue: 'Day editor' })
-                    : t('timetable.dayView', { defaultValue: 'Day view' })}
+              <div className="d-flex flex-column justify-content-between">
+                <input
+                  ref={dropInputRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv,.docx"
+                  className="d-none"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) openImportWithFile(f);
+                    e.target.value = '';
+                  }}
+                />
+                <div
+                  className={`ttm-dropzone ${dragging ? 'dragging' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => canManage ? dropInputRef.current?.click() : toast.info('Only authorized admins can import timetables.')}
+                  onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragging(false);
+                    if (!canManage) return;
+                    const f = e.dataTransfer?.files?.[0];
+                    if (f) openImportWithFile(f);
+                  }}
+                >
+                  <Upload size={26} className="text-primary mb-1" />
+                  <div className="fw-semibold" style={{ fontSize: '0.78rem' }}>
+                    {droppedFile ? droppedFile.name : 'Drag & drop file here or click to upload'}
+                  </div>
+                  <div className="text-muted" style={{ fontSize: '0.69rem' }}>Supports: XLSX, CSV, DOCX</div>
+                </div>
+                <button
+                  type="button"
+                  className="ttm-btn-primary justify-content-center w-100"
+                  disabled={!canManage}
+                  onClick={() => openImportWithFile(droppedFile)}
+                >
+                  <Upload size={14} /> Import File
                 </button>
               </div>
             </div>
           </div>
+        </div>
+        )}
 
-          {perspective === 'room' && classroomOptions.length === 0 ? (
-            <div className="card-soft p-3">
-              <EmptyState icon={DoorOpen}
-                title={t('timetable.noRoomsTitle', { defaultValue: 'No classrooms added yet' })}
-                hint={t('sections.noClassroomsHint', {
-                  defaultValue: 'Add classrooms while scheduling a lesson.',
-                })} />
+        {/* Card 3: Quick Actions */}
+        <div className="ttm-card">
+          <div className="ttm-navy-head">
+            <h2 className="ttm-navy-title">Quick Actions</h2>
+          </div>
+          <div className="ttm-card-body">
+            <div className="ttm-quick-list">
+              <button
+                type="button"
+                className="ttm-quick-row"
+                onClick={() => {
+                  setViewMode('weekly');
+                  document.getElementById('ttm-weekly-board')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+              >
+                <span className="d-flex align-items-center gap-2">
+                  <span className="ttm-quick-ico" style={{ background: '#fff7ed', color: '#d97706' }}><Calendar size={15} /></span>
+                  View Class Timetable
+                </span>
+                <ChevronRight size={15} className="text-muted" />
+              </button>
+
+              <button
+                type="button"
+                className="ttm-quick-row"
+                onClick={() => setTeacherModalOpen(true)}
+              >
+                <span className="d-flex align-items-center gap-2">
+                  <span className="ttm-quick-ico" style={{ background: '#e0f2fe', color: '#0284c7' }}><Users size={15} /></span>
+                  View Teacher Timetable
+                </span>
+                <ChevronRight size={15} className="text-muted" />
+              </button>
+
+              <button
+                type="button"
+                className="ttm-quick-row"
+                disabled={!canExport}
+                onClick={() => setExportModalOpen(true)}
+              >
+                <span className="d-flex align-items-center gap-2">
+                  <span className="ttm-quick-ico" style={{ background: '#eff6ff', color: '#2563eb' }}><FileSpreadsheet size={15} /></span>
+                  Export Timetable
+                </span>
+                <ChevronRight size={15} className="text-muted" />
+              </button>
+
+              <button
+                type="button"
+                className="ttm-quick-row"
+                disabled={!canManage || !activeTt}
+                onClick={() => setBreakModalOpen(true)}
+              >
+                <span className="d-flex align-items-center gap-2">
+                  <span className="ttm-quick-ico" style={{ background: '#ffe4e6', color: '#e11d48' }}><Coffee size={15} /></span>
+                  Manage Break Times
+                </span>
+                <ChevronRight size={15} className="text-muted" />
+              </button>
+
+              <button
+                type="button"
+                className="ttm-quick-row"
+                disabled={!canManage || !activeTt}
+                onClick={() => setSettingsModalOpen(true)}
+              >
+                <span className="d-flex align-items-center gap-2">
+                  <span className="ttm-quick-ico" style={{ background: '#dcfce7', color: '#16a34a' }}><Settings size={15} /></span>
+                  Timetable Settings
+                </span>
+                <ChevronRight size={15} className="text-muted" />
+              </button>
             </div>
-          ) : viewMode === 'grid' ? (
-            <TimetableWeeklyGrid
-              days={visibleDays}
-              workingDays={workingDays}
-              sortedPeriods={sortedPeriods}
-              cellMap={cellMap}
-              perspective={perspective}
-              nowDay={nowDay}
-              nowMin={clockTick}
-              mayWrite={mayWrite}
-              conflictsByEntry={conflicts.byEntry}
-              busyId={saving}
-              onSelectCell={({ day: cellDay, period, entry }) => {
-                if (!mayWrite) return;
-                setLessonTarget({ day: cellDay, period, entry });
-              }}
-              onRemoveEntry={mayWrite ? (entry) => setRemoveTarget(entry) : undefined}
-            />
-          ) : (
-            /* ── Day View / Rapid Day Editor ─────────────────────── */
-            <>
-              <div className="timetable-days mb-3 no-print" role="tablist" aria-label={t('sections.day', { defaultValue: 'Day' })}>
-                {DAYS.map((name) => {
-                  const count = dayCounts[name] || 0;
-                  const isToday = name === nowDay;
-                  return (
-                    <button key={name} type="button" role="tab" aria-selected={day === name}
-                      className={`timetable-day ${day === name ? 'active' : ''} ${isToday ? 'is-today' : ''}`}
-                      onClick={() => setDay(name)}>
-                      <span className="fw-semibold d-inline-flex align-items-center gap-1">
-                        {t(DAY_LABEL[name], { defaultValue: DAY_SHORT[name] })}
-                        {isToday && <span className="tt-day-dot" />}
-                      </span>
-                      <span className="small">{count}/{sortedPeriods.length}</span>
-                    </button>
-                  );
-                })}
-              </div>
+          </div>
+        </div>
+      </div>
 
-              <div className="card-soft p-0 overflow-hidden">
-                <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 p-3 border-bottom">
-                  <div className="fw-semibold">
-                    {activeEntityLabel} · {t(DAY_LABEL[day], { defaultValue: DAY_SHORT[day] })}
-                    {day === nowDay && (
-                      <span className="tt-today-pill ms-2">{t('timetable.today', { defaultValue: 'Today' })}</span>
-                    )}
-                  </div>
-                  <span className="small text-muted">
-                    {t('sections.dayLessons', {
-                      defaultValue: '{{count}} of {{total}} periods have a lesson',
-                      count: dayCounts[day] || 0,
-                      total: sortedPeriods.length,
-                    })}
-                  </span>
-                </div>
-
-                <div className="table-responsive">
-                  <table className="table align-middle mb-0 timetable-day-table">
-                    <thead className="bg-white">
-                      <tr>
-                        <th style={{ minWidth: 140 }}>{t('sections.period', { defaultValue: 'Period' })}</th>
-                        <th style={{ minWidth: 210 }}>{t('sections.subject', { defaultValue: 'Subject' })}</th>
-                        {perspective === 'class' ? (
-                          <>
-                            <th style={{ minWidth: 200 }}>{t('sections.teacher', { defaultValue: 'Teacher' })}</th>
-                            <th style={{ minWidth: 160 }}>{t('sections.classroom', { defaultValue: 'Classroom' })}</th>
-                          </>
-                        ) : (
-                          <>
-                            <th style={{ minWidth: 160 }}>{t('sections.class', { defaultValue: 'Class' })}</th>
-                            <th style={{ minWidth: 160 }}>
-                              {perspective === 'room'
-                                ? t('sections.teacher', { defaultValue: 'Teacher' })
-                                : t('sections.classroom', { defaultValue: 'Classroom' })}
-                            </th>
-                          </>
-                        )}
-                        {mayWrite && <th className="text-end" style={{ width: 96 }}>{t('common.actions')}</th>}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {timeline.map((item) => {
-                        if (item.kind === 'break') {
-                          return (
-                            <tr key={item.id} className="tt-break-row">
-                              <td colSpan={mayWrite ? 5 : 4}>
-                                <div className="tt-break-banner">
-                                  <Coffee size={13} />
-                                  <span className="fw-semibold">{t('timetable.breakLabel', { defaultValue: 'Break' })}</span>
-                                  <span className="tabular-nums text-muted">
-                                    {timeText(item.start_time)} – {timeText(item.end_time)} · {formatDuration(item.minutes)}
-                                  </span>
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        }
-
-                        const { period, minutes } = item;
-                        const entriesHere = cellMap.get(`${day}|${period.id}`) || [];
-                        const entry = entriesHere[0] || null;
-                        const rowBusy = saving.startsWith(`${period.id}:`) || (entry && saving === entry.id);
-                        const state = lessonLiveStatus(day, period, nowDay, clockTick);
-
-                        if (perspective === 'class') {
-                          const avail = slotAvailability({
-                            allEntries,
-                            day,
-                            periodId: period.id,
-                            classId,
-                            ignoreEntryId: entry?.id,
-                          });
-                          const clash = entry ? conflicts.byEntry.get(entry.id) : null;
-                          const palette = entry ? subjectColor(entry.subject_id || entry.subjects?.name) : null;
-
-                          return (
-                            <tr key={period.id} className={`${entry ? '' : 'timetable-row-empty'} ${state === 'now' ? 'tt-row-now' : ''}`}>
-                              <td>
-                                <div className="d-flex align-items-center gap-2">
-                                  <span className="fw-semibold">{period.name}</span>
-                                  {state === 'now' && <span className="now-pill">{t('sections.now', { defaultValue: 'Now' })}</span>}
-                                </div>
-                                <div className="small text-muted tabular-nums">
-                                  {periodTime(period)}{minutes ? ` · ${formatDuration(minutes)}` : ''}
-                                </div>
-                              </td>
-                              <td>
-                                {mayWrite ? (
-                                  <div className="d-flex align-items-center gap-2">
-                                    {palette && <span className="tt-subject-dot" style={{ background: palette.accent }} />}
-                                    <select className="form-select form-select-sm" value={entry?.subject_id || ''} disabled={rowBusy}
-                                      aria-label={`${period.name} ${t('sections.subject', { defaultValue: 'Subject' })}`}
-                                      onChange={(e) => {
-                                        if (e.target.value === '__new') { setNewSubjectFor(period); return; }
-                                        saveField(period, 'subject_id', e.target.value);
-                                      }}>
-                                      <option value="">{t('sections.noLesson', { defaultValue: '— no lesson —' })}</option>
-                                      {subjectOptions.some((o) => o.linked) && (
-                                        <optgroup label={t('sections.classSubjects', { defaultValue: 'Subjects for this class' })}>
-                                          {subjectOptions.filter((o) => o.linked).map((o) => (
-                                            <option key={o.value} value={o.value}>{o.label}</option>
-                                          ))}
-                                        </optgroup>
-                                      )}
-                                      {(subjectOptions.some((o) => !o.linked) || subjectOptions.length === 0) && (
-                                        <optgroup label={t('sections.allSubjects', { defaultValue: 'All school subjects' })}>
-                                          {subjectOptions.filter((o) => !o.linked).map((o) => (
-                                            <option key={o.value} value={o.value}>{o.label}</option>
-                                          ))}
-                                          {subjectOptions.length === 0 && (
-                                            <option value="" disabled>{t('sections.noSubjectsYet', { defaultValue: 'No subjects yet' })}</option>
-                                          )}
-                                        </optgroup>
-                                      )}
-                                      {canAddSubject && (
-                                        <option value="__new">{t('sections.addNewSubject', { defaultValue: '＋ Add new subject…' })}</option>
-                                      )}
-                                    </select>
-                                  </div>
-                                ) : (
-                                  <div className="d-flex align-items-center gap-2">
-                                    {palette && <span className="tt-subject-dot" style={{ background: palette.accent }} />}
-                                    <span className="fw-semibold">{entry?.subjects?.name || '—'}</span>
-                                  </div>
-                                )}
-                                {clash && (
-                                  <div className="small text-danger d-flex align-items-center gap-1 mt-1">
-                                    <AlertTriangle size={12} />
-                                    {clash.teacher?.length
-                                      ? t('timetable.teacherBusyWith', {
-                                        defaultValue: 'Teacher busy: {{classes}}',
-                                        classes: clash.teacher.map((c) => c.classes?.name).join(', '),
-                                      })
-                                      : t('timetable.roomBusyWith', {
-                                        defaultValue: 'Room busy: {{classes}}',
-                                        classes: clash.classroom.map((c) => c.classes?.name).join(', '),
-                                      })}
-                                  </div>
-                                )}
-                              </td>
-                              <td>
-                                {mayWrite ? (
-                                  <select className="form-select form-select-sm" value={entry?.teacher_id || ''} disabled={!entry || rowBusy}
-                                    aria-label={`${period.name} ${t('sections.teacher', { defaultValue: 'Teacher' })}`}
-                                    onChange={(e) => saveField(period, 'teacher_id', e.target.value)}>
-                                    <option value="">{t('sections.noneOption', { defaultValue: '— none —' })}</option>
-                                    {teacherOptions.map((o) => {
-                                      const busyList = avail.teacherBusy.get(o.value);
-                                      const suffix = busyList?.length
-                                        ? ` (${t('timetable.busyIn', { defaultValue: 'Busy: {{where}}', where: busyList.map((b) => b.classes?.name).join(', ') })})`
-                                        : '';
-                                      return <option key={o.value} value={o.value}>{o.label}{suffix}</option>;
-                                    })}
-                                  </select>
-                                ) : <span>{entry?.school_users?.full_name || '—'}</span>}
-                              </td>
-                              <td>
-                                {mayWrite ? (
-                                  <select className="form-select form-select-sm" value={entry?.classroom_id || ''} disabled={!entry || rowBusy}
-                                    aria-label={`${period.name} ${t('sections.classroom', { defaultValue: 'Classroom' })}`}
-                                    onChange={(e) => {
-                                      if (e.target.value === '__new') { setNewClassroomFor({ period, entry }); return; }
-                                      saveField(period, 'classroom_id', e.target.value);
-                                    }}>
-                                    <option value="">{t('sections.noneOption', { defaultValue: '— none —' })}</option>
-                                    {classroomOptions.map((o) => {
-                                      const busyList = avail.roomBusy.get(o.value);
-                                      const suffix = busyList?.length
-                                        ? ` (${t('timetable.inUseBy', { defaultValue: 'In use: {{where}}', where: busyList.map((b) => b.classes?.name).join(', ') })})`
-                                        : '';
-                                      return <option key={o.value} value={o.value}>{o.label}{suffix}</option>;
-                                    })}
-                                    <option value="__new">{t('sections.addNewClassroom', { defaultValue: '＋ Add new classroom…' })}</option>
-                                  </select>
-                                ) : <span>{entry?.classrooms?.name || '—'}</span>}
-                              </td>
-                              {mayWrite && (
-                                <td className="text-end text-nowrap">
-                                  <button type="button" className="btn-icon sm me-1" disabled={rowBusy}
-                                    aria-label={entry ? t('common.edit') : t('sections.addLesson', { defaultValue: 'Add lesson' })}
-                                    title={entry ? t('common.edit') : t('sections.addLesson', { defaultValue: 'Add lesson' })}
-                                    onClick={() => setLessonTarget({ day, period, entry })}>
-                                    <Pencil size={14} />
-                                  </button>
-                                  {entry ? (
-                                    <button type="button" className="btn-icon sm text-danger" disabled={rowBusy}
-                                      aria-label={t('common.delete')} title={t('common.delete')}
-                                      onClick={() => setRemoveTarget(entry)}>
-                                      {rowBusy ? <Loader2 size={14} className="animate-spin" /> : <X size={15} />}
-                                    </button>
-                                  ) : null}
-                                </td>
-                              )}
-                            </tr>
-                          );
-                        }
-
-                        // Teacher / Room Day View (supports multiple clashing rows per slot)
-                        if (entriesHere.length === 0) {
-                          return (
-                            <tr key={period.id} className="timetable-row-empty">
-                              <td>
-                                <div className="fw-semibold">{period.name}</div>
-                                <div className="small text-muted tabular-nums">
-                                  {periodTime(period)}{minutes ? ` · ${formatDuration(minutes)}` : ''}
-                                </div>
-                              </td>
-                              <td colSpan={mayWrite ? 4 : 3} className="small text-muted">
-                                {t('timetable.freeSlot', { defaultValue: 'Free' })}
-                              </td>
-                            </tr>
-                          );
-                        }
-
-                        return (
-                          <Fragment key={period.id}>
-                            {entriesHere.map((rowEntry, idx) => {
-                              const palette = subjectColor(rowEntry.subject_id || rowEntry.subjects?.name);
-                              const clash = conflicts.byEntry.get(rowEntry.id);
-                              return (
-                                <tr key={rowEntry.id} className={state === 'now' ? 'tt-row-now' : undefined}>
-                                  <td>
-                                    {idx === 0 && (
-                                      <>
-                                        <div className="d-flex align-items-center gap-2">
-                                          <span className="fw-semibold">{period.name}</span>
-                                          {state === 'now' && <span className="now-pill">{t('sections.now', { defaultValue: 'Now' })}</span>}
-                                        </div>
-                                        <div className="small text-muted tabular-nums">
-                                          {periodTime(period)}{minutes ? ` · ${formatDuration(minutes)}` : ''}
-                                        </div>
-                                      </>
-                                    )}
-                                  </td>
-                                  <td>
-                                    <div className="d-flex align-items-center gap-2">
-                                      <span className="tt-subject-dot" style={{ background: palette.accent }} />
-                                      <span className="fw-semibold">{rowEntry.subjects?.name || '—'}</span>
-                                      {clash && (
-                                        <span className="badge-soft tone-danger">
-                                          <span className="dot" /> {t('timetable.clashBadge', { defaultValue: 'Clash' })}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </td>
-                                  <td className="fw-semibold">{rowEntry.classes?.name || '—'}</td>
-                                  <td>
-                                    {perspective === 'room' ? (
-                                      rowEntry.school_users?.full_name ? (
-                                        <span className="teacher-cell">
-                                          <span className="teacher-avatar">{initials(rowEntry.school_users.full_name)}</span>
-                                          {rowEntry.school_users.full_name}
-                                        </span>
-                                      ) : '—'
-                                    ) : (
-                                      rowEntry.classrooms?.name || '—'
-                                    )}
-                                  </td>
-                                  {mayWrite && (
-                                    <td className="text-end text-nowrap">
-                                      <button type="button" className="btn-icon sm me-1"
-                                        title={t('common.edit')}
-                                        onClick={() => setLessonTarget({ day, period, entry: rowEntry })}>
-                                        <Pencil size={14} />
-                                      </button>
-                                      <button type="button" className="btn-icon sm text-danger"
-                                        title={t('common.delete')}
-                                        onClick={() => setRemoveTarget(rowEntry)}>
-                                        <X size={15} />
-                                      </button>
-                                    </td>
-                                  )}
-                                </tr>
-                              );
-                            })}
-                          </Fragment>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </>
-          )}
-
-          {/* Subject Legend / Weekly Curriculum Load */}
-          {subjectBreakdown.length > 0 && (
-            <div className="card-soft p-3 mt-3">
-              <div className="small fw-semibold text-muted text-uppercase mb-2" style={{ letterSpacing: '0.06em', fontSize: '0.7rem' }}>
-                {t('timetable.subjectDistribution', { defaultValue: 'Weekly subject distribution' })}
-              </div>
-              <div className="d-flex flex-wrap gap-2">
-                {subjectBreakdown.map((item) => {
-                  const palette = subjectColor(item.key);
-                  return (
-                    <span
-                      key={item.key}
-                      className="tt-legend-chip"
-                      style={{ '--tt-bg': palette.bg, '--tt-border': palette.border, '--tt-accent': palette.accent, '--tt-text': palette.text }}
-                    >
-                      <span className="tt-subject-dot" style={{ background: palette.accent }} />
-                      <span className="fw-semibold">{item.name}</span>
-                      {item.code && <span className="opacity-75">({item.code})</span>}
-                      <span className="tt-legend-count">{item.count}</span>
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {activeConflictsCount > 0 && (
-            <div className="small text-danger mt-2 d-flex align-items-center gap-2 no-print">
-              <AlertTriangle size={14} />
-              <span>
-                {t('timetable.conflictFooterTip', {
-                  defaultValue: 'Highlighted cells show a teacher or classroom scheduled in two classes at the same time. Click “School clashes” above to inspect and resolve them.',
-                })}
-              </span>
-            </div>
-          )}
-        </>
-      )}
-
+      {/* Modals */}
       <LessonModal
-        open={Boolean(lessonTarget)}
-        target={lessonTarget}
-        day={lessonTarget?.day || day}
-        classId={classId}
-        className={selectedClass?.name}
-        subjects={subjectOptions}
-        teachers={teacherOptions}
-        classrooms={classroomOptions}
-        allEntries={allEntries}
-        currentYearId={currentYearId}
-        onClassroomCreated={reloadAll}
-        onSubjectCreated={reloadAll}
-        onClose={() => setLessonTarget(null)}
-        onSaved={reloadAll}
+        open={lessonModal.open}
+        onClose={() => setLessonModal((s) => ({ ...s, open: false }))}
+        timetable={activeTt}
+        enabledDays={enabledDays}
+        lesson={lessonModal.lesson}
+        presetDay={lessonModal.presetDay}
+        presetPeriod={lessonModal.presetPeriod}
+        presetStartTime={lessonModal.presetStartTime}
+        presetEndTime={lessonModal.presetEndTime}
+        catalog={summary}
+        lessons={lessons}
+        breaks={breaks}
+        canManageClassSubjects={canManageClassSubjects}
+        onSaved={refreshAll}
+        onRefreshCatalog={() => summaryReq.refetch()}
       />
 
-      <NewClassroomModal
-        open={Boolean(newClassroomFor)}
-        onClose={() => setNewClassroomFor(null)}
-        onCreated={(room) => {
-          const target = newClassroomFor;
-          setNewClassroomFor(null);
-          reloadAll();
-          if (target?.entry) saveField(target.period, 'classroom_id', room.id);
+      <BreakModal
+        open={breakModalOpen}
+        onClose={() => setBreakModalOpen(false)}
+        timetable={activeTt}
+        breaks={breaks}
+        enabledDays={enabledDays}
+        onSaved={refreshAll}
+      />
+
+      <TimetableSettingsModal
+        open={settingsModalOpen}
+        onClose={() => setSettingsModalOpen(false)}
+        timetable={activeTt}
+        enabledDays={enabledDays}
+        versions={detail?.versions || []}
+        auditLogs={detail?.auditLogs || []}
+        onSaved={refreshAll}
+        onSelectTimetableId={(id) => setSelectedTimetableId(id)}
+      />
+
+      <ImportTimetableModal
+        open={importModal.open}
+        onClose={() => setImportModal({ open: false, file: null })}
+        initialFile={importModal.file}
+        onImported={(res) => {
+          if (res?.timetable_ids?.[0]) setSelectedTimetableId(res.timetable_ids[0]);
+          refreshAll();
         }}
       />
 
-      <PeriodsModal
-        open={periodsOpen}
-        periods={sortedPeriods}
-        mayWrite={mayWrite}
-        onClose={() => setPeriodsOpen(false)}
-        onChanged={reloadAll}
+      <TeacherScheduleModal
+        open={teacherModalOpen}
+        onClose={() => setTeacherModalOpen(false)}
+        initialTeacherId={previewTeacherId || profile?.id}
+        teachers={summary?.teachers || []}
+        academicYearId={selectedYearFilter || summary?.settings?.academic_year_id || ''}
+        canChooseTeacher={!isPureTeacher}
+        canIncludeDraft={canManage}
       />
 
-      <CopyDayModal
-        open={copyOpen}
-        classId={classId}
-        className={selectedClass?.name}
-        defaultSourceDay={day}
-        dayCounts={dayCounts}
-        onClose={() => setCopyOpen(false)}
-        onCopied={reloadAll}
-      />
-
-      <ConflictsModal
-        open={conflictsOpen}
-        incidents={conflicts.incidents}
-        onJumpToClass={jumpToClass}
-        onClose={() => setConflictsOpen(false)}
-      />
-
-      <ClearTimetableModal
-        open={clearOpen}
-        classId={perspective === 'class' ? classId : ''}
-        className={selectedClass?.name}
-        classRowCount={perspective === 'class' ? scopedEntries.length : 0}
-        totalSchoolRows={allEntries.length}
-        onClose={() => setClearOpen(false)}
-        onCleared={() => { setClearOpen(false); reloadAll(); }}
-      />
-
-      <NewSubjectModal
-        open={Boolean(newSubjectFor)}
-        classId={classId}
-        className={selectedClass?.name}
-        onClose={() => setNewSubjectFor(null)}
-        onCreated={(subject) => {
-          const period = newSubjectFor;
-          setNewSubjectFor(null);
-          reloadAll();
-          if (period && subject?.id) saveField(period, 'subject_id', subject.id);
-        }}
-      />
-
-      <ConfirmDialog
-        open={Boolean(removeTarget)}
-        title={t('sections.removeLesson', { defaultValue: 'Remove lesson' })}
-        message={t('sections.removeLessonConfirm', {
-          defaultValue: 'Remove {{subject}} from {{day}}?',
-          subject: removeTarget?.subjects?.name || t('sections.lesson', { defaultValue: 'this lesson' }),
-          day: t(DAY_LABEL[removeTarget?.day_of_week] || 'sections.daySat', { defaultValue: DAY_SHORT[removeTarget?.day_of_week] || '' }),
-        })}
-        confirmLabel={t('common.remove', { defaultValue: 'Remove' })}
-        busy={Boolean(saving)}
-        onConfirm={removeEntry}
-        onClose={() => setRemoveTarget(null)}
+      <ExportTimetableModal
+        open={exportModalOpen}
+        onClose={() => setExportModalOpen(false)}
+        timetable={activeTt}
+        teachers={summary?.teachers || []}
+        defaultTeacherId={previewTeacherId || profile?.id}
+        enabledDays={enabledDays}
+        academicYearId={selectedYearFilter || summary?.settings?.academic_year_id || ''}
+        pureTeacher={isPureTeacher}
       />
     </div>
   );

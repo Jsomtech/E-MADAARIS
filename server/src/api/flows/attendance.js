@@ -94,10 +94,15 @@ attendanceRouter.post('/sessions', requirePermission('attendance.create'), async
     const cls = await teacherClassIds(req.auth);
     if (cls && !cls.includes(body.class_id)) {
       // A teacher can also be scheduled through the timetable without an explicit assignment.
-      const { data: scheduled } = await supabase.from('timetable_entries').select('id')
-        .eq('school_id', req.auth.schoolId).eq('teacher_id', req.auth.userId)
-        .eq('class_id', body.class_id).limit(1);
-      if (!(scheduled || []).length) {
+      const [{ data: scheduled }, { data: scheduledPub }] = await Promise.all([
+        supabase.from('timetable_entries').select('id')
+          .eq('school_id', req.auth.schoolId).eq('teacher_id', req.auth.userId)
+          .eq('class_id', body.class_id).limit(1),
+        supabase.from('timetable_lessons').select('id, timetables!inner(status)')
+          .eq('school_id', req.auth.schoolId).eq('teacher_id', req.auth.userId)
+          .eq('class_id', body.class_id).eq('timetables.status', 'published').limit(1),
+      ]);
+      if (!(scheduled || []).length && !(scheduledPub || []).length) {
         throw new ApiError(403, 'You may only take attendance for your assigned classes');
       }
     }
@@ -106,15 +111,19 @@ attendanceRouter.post('/sessions', requirePermission('attendance.create'), async
       if (!body.subject_id) {
         throw new ApiError(400, 'Select the subject you are taking attendance for.');
       }
-      const [{ data: assigned }, { data: lessons }] = await Promise.all([
+      const [{ data: assigned }, { data: lessons }, { data: pubLessons }] = await Promise.all([
         supabase.from('teacher_assignments').select('id')
           .eq('school_id', req.auth.schoolId).eq('school_user_id', req.auth.userId)
           .eq('class_id', body.class_id).eq('subject_id', body.subject_id).limit(1),
         supabase.from('timetable_entries').select('id')
           .eq('school_id', req.auth.schoolId).eq('teacher_id', req.auth.userId)
           .eq('class_id', body.class_id).eq('subject_id', body.subject_id).limit(1),
+        supabase.from('timetable_lessons').select('id, timetables!inner(status)')
+          .eq('school_id', req.auth.schoolId).eq('teacher_id', req.auth.userId)
+          .eq('class_id', body.class_id).eq('subject_id', body.subject_id)
+          .eq('timetables.status', 'published').limit(1),
       ]);
-      if (!(assigned || []).length && !(lessons || []).length) {
+      if (!(assigned || []).length && !(lessons || []).length && !(pubLessons || []).length) {
         throw new ApiError(403, 'That subject is not assigned to you in this class.');
       }
     }

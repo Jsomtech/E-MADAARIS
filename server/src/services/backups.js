@@ -17,6 +17,8 @@ export const BACKUP_MODULE = 'backup';
 const TABLES = [
   'school_settings', 'academic_years', 'terms', 'classes', 'sections', 'subjects', 'class_subjects',
   'classrooms', 'teacher_assignments', 'timetable_periods', 'timetable_entries',
+  'timetables', 'timetable_days', 'timetable_lessons', 'timetable_breaks',
+  'timetable_versions', 'timetable_import_jobs', 'timetable_audit_logs',
   'students', 'guardians', 'student_guardians', 'student_documents',
   'staff_departments', 'staff_profiles', 'staff_attendance', 'staff_documents', 'leave_requests',
   'attendance_sessions', 'attendance_records', 'attendance_corrections',

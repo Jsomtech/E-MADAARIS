@@ -1124,6 +1124,8 @@
     "noClassesAskAdmin": "A school administrator or registrar can create the first class.",
     "viewStudents": "View Students",
     "classTimetable": "Class timetable",
+    "timetable": "Timetable",
+    "viewTeacherTimetable": "Teacher Timetable",
     "editClass": "Edit class",
     "noTeacher": "No homeroom teacher",
     "assignedTeacher": "Assigned Teacher",

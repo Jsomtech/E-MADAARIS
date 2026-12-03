@@ -20,7 +20,10 @@ import { reclaimIdentity, temporaryPassword } from '../services/authIdentity.js'
 import { listTeacherStaff } from '../services/staffRoles.js';
 import { sendAccountConfirmation } from '../services/accountEmails.js';
 import { alertUsers } from '../services/notify.js';
-import { notificationOpsReady } from '../services/schemaSupport.js';
+import { notificationOpsReady, timetableMgmtSchemaReady } from '../services/schemaSupport.js';
+import {
+  calculateTeacherWorkload, normalizeSchoolDays, parseTimeHHMM, sortLessons,
+} from '../services/timetableValidation.js';
 import { env } from '../config/env.js';
 
 export const schoolRouter = Router();
@@ -418,19 +421,27 @@ schoolRouter.get('/me/teaching', requirePermission('attendance.view', 'timetable
   try {
     const schoolId = req.auth.schoolId;
     const supabase = requireDb();
-    const [{ data: assigned, error: ae }, { data: lessons, error: le }] = await Promise.all([
+    const hasNewTt = await timetableMgmtSchemaReady();
+    const [{ data: assigned, error: ae }, { data: lessons, error: le }, pubLessonsRes] = await Promise.all([
       supabase.from('teacher_assignments')
         .select('class_id, subject_id, classes(name), subjects(name)')
         .eq('school_id', schoolId).eq('school_user_id', req.auth.userId).limit(500),
       supabase.from('timetable_entries')
         .select('class_id, subject_id, classes(name), subjects(name)')
         .eq('school_id', schoolId).eq('teacher_id', req.auth.userId).limit(2000),
+      hasNewTt
+        ? supabase.from('timetable_lessons')
+          .select('class_id, subject_id, classes(name), subjects(name), timetables!inner(status)')
+          .eq('school_id', schoolId).eq('teacher_id', req.auth.userId)
+          .eq('timetables.status', 'published').limit(2000)
+        : Promise.resolve({ data: [], error: null }),
     ]);
     if (ae) throw new ApiError(500, ae.message);
     if (le) throw new ApiError(500, le.message);
+    if (pubLessonsRes.error) throw new ApiError(500, pubLessonsRes.error.message);
     const classMap = new Map();
     const pairs = new Map();
-    for (const row of [...(assigned || []), ...(lessons || [])]) {
+    for (const row of [...(assigned || []), ...(lessons || []), ...(pubLessonsRes.data || [])]) {
       if (!row.class_id) continue;
       if (!classMap.has(row.class_id)) classMap.set(row.class_id, row.classes?.name || 'Class');
       if (row.subject_id && !pairs.has(`${row.class_id}:${row.subject_id}`)) {
@@ -957,11 +968,82 @@ function sortPeriods(rows) {
   });
 }
 
+const PERSONAL_LESSON_SELECT = 'id, school_id, timetable_id, academic_year_id, class_id, section_id, day_of_week, period_number, subject_id, teacher_id, classroom_id, start_time, end_time, notes, classes(id, name), sections(id, name), subjects(id, name, code), classrooms(id, name, capacity), school_users!timetable_lessons_teacher_id_fkey(id, full_name, avatar_url)';
+
+function compatEntriesFromLessons(lessons) {
+  return sortLessons(lessons).map((l) => {
+    const st = parseTimeHHMM(l.start_time);
+    const et = parseTimeHHMM(l.end_time);
+    const pid = `slot:${l.period_number}:${st}:${et}`;
+    return {
+      ...l,
+      period_id: pid,
+      timetable_periods: {
+        id: pid,
+        name: `Period ${l.period_number}`,
+        start_time: st,
+        end_time: et,
+        sort_order: Number(l.period_number) || 1,
+      },
+    };
+  });
+}
+
+function periodsFromCompatEntries(compatEntries) {
+  const byId = new Map();
+  for (const e of compatEntries) {
+    if (e.timetable_periods && !byId.has(e.period_id)) byId.set(e.period_id, e.timetable_periods);
+  }
+  return sortPeriods([...byId.values()]);
+}
+
+async function resolvePublishedClassSchedule(supabase, schoolId, student, defaultWorkingDays) {
+  if (!student?.class_id) return null;
+  const { data: classTts } = await supabase.from('timetables')
+    .select('id, name, status, section_id, academic_year_id, effective_start_date, effective_end_date, school_days, version, published_at, academic_years(id, name)')
+    .eq('school_id', schoolId).eq('class_id', student.class_id).order('published_at', { ascending: false });
+
+  if (!classTts?.length) return null; // Caller may fall back to legacy timetable_entries
+
+  const publishedList = classTts.filter((t) => t.status === 'published');
+  const picked = (student.section_id && publishedList.find((t) => t.section_id === student.section_id && (!student.academic_year_id || t.academic_year_id === student.academic_year_id)))
+    || publishedList.find((t) => (!t.section_id || t.section_id === student.section_id) && (!student.academic_year_id || t.academic_year_id === student.academic_year_id))
+    || (student.section_id && publishedList.find((t) => t.section_id === student.section_id))
+    || publishedList.find((t) => !t.section_id)
+    || publishedList[0]
+    || null;
+
+  if (!picked) {
+    // Draft or archived timetables exist for this class — strictly hide unpublished schedules
+    return { timetable: null, lessons: [], breaks: [], entries: [], periods: [], workingDays: normalizeSchoolDays(defaultWorkingDays), draftHidden: true };
+  }
+
+  const [{ data: lessons }, { data: breaks }, { data: days }] = await Promise.all([
+    supabase.from('timetable_lessons').select(PERSONAL_LESSON_SELECT).eq('timetable_id', picked.id),
+    supabase.from('timetable_breaks').select('*').eq('timetable_id', picked.id).order('start_time'),
+    supabase.from('timetable_days').select('*').eq('timetable_id', picked.id).order('sort_order'),
+  ]);
+  const enabledDays = days?.length
+    ? TIMETABLE_DAYS.filter((d) => days.find((r) => r.day_of_week === d)?.is_school_day)
+    : normalizeSchoolDays(picked.school_days || defaultWorkingDays);
+  const compat = compatEntriesFromLessons(lessons);
+  return {
+    timetable: picked,
+    lessons: sortLessons(lessons),
+    breaks: breaks || [],
+    entries: compat,
+    periods: periodsFromCompatEntries(compat),
+    workingDays: enabledDays,
+    draftHidden: false,
+  };
+}
+
 // ── The signed-in student, parent or teacher's personal weekly timetable ──
 schoolRouter.get('/me/timetable', async (req, res, next) => {
   try {
     const supabase = requireDb();
     const schoolId = req.auth.schoolId;
+    const hasNewTt = await timetableMgmtSchemaReady();
 
     const [{ data: periods }, { data: settings }] = await Promise.all([
       supabase.from('timetable_periods').select('*').eq('school_id', schoolId).limit(200),
@@ -972,11 +1054,29 @@ schoolRouter.get('/me/timetable', async (req, res, next) => {
     const timezone = settings?.timezone || 'Africa/Mogadishu';
 
     const { data: ownStudent, error } = await supabase.from('students')
-      .select('id, full_name, first_name, last_name, admission_number, class_id, section_id, classes(name), sections(name)')
+      .select('id, full_name, first_name, last_name, admission_number, class_id, section_id, academic_year_id, classes(name), sections(name)')
       .eq('school_id', schoolId).eq('user_id', req.auth.userId).maybeSingle();
     if (error) throw new ApiError(500, error.message);
 
     if (ownStudent) {
+      const resolved = hasNewTt ? await resolvePublishedClassSchedule(supabase, schoolId, ownStudent, workingDays) : null;
+      if (resolved) {
+        res.json({
+          data: {
+            mode: 'student',
+            student: ownStudent,
+            children: [ownStudent],
+            timetable: resolved.timetable,
+            lessons: resolved.lessons,
+            breaks: resolved.breaks,
+            entries: resolved.entries,
+            periods: resolved.periods,
+            workingDays: resolved.workingDays,
+            timezone,
+          },
+        });
+        return;
+      }
       const { data, error: entryError } = await supabase.from('timetable_entries')
         .select(TIMETABLE_SELECT)
         .eq('school_id', schoolId)
@@ -996,16 +1096,36 @@ schoolRouter.get('/me/timetable', async (req, res, next) => {
       return;
     }
 
-    // Parent / guardian fallback: show linked children's class timetables
+    // Parent / guardian fallback: show linked children's published class timetables
     const visibleIds = await visibleStudentIds(req.auth);
     if (visibleIds && visibleIds.length) {
       const { data: children, error: childErr } = await supabase.from('students')
-        .select('id, full_name, first_name, last_name, admission_number, class_id, section_id, classes(name), sections(name)')
+        .select('id, full_name, first_name, last_name, admission_number, class_id, section_id, academic_year_id, classes(name), sections(name)')
         .eq('school_id', schoolId).in('id', visibleIds).order('full_name');
       if (childErr) throw new ApiError(500, childErr.message);
       const list = children || [];
       const requestedId = String(req.query.student_id || '');
       const activeChild = list.find((c) => c.id === requestedId) || list[0] || null;
+      const resolved = (hasNewTt && activeChild)
+        ? await resolvePublishedClassSchedule(supabase, schoolId, activeChild, workingDays)
+        : null;
+      if (resolved) {
+        res.json({
+          data: {
+            mode: 'parent',
+            student: activeChild,
+            children: list,
+            timetable: resolved.timetable,
+            lessons: resolved.lessons,
+            breaks: resolved.breaks,
+            entries: resolved.entries,
+            periods: resolved.periods,
+            workingDays: resolved.workingDays,
+            timezone,
+          },
+        });
+        return;
+      }
       let entries = [];
       if (activeChild?.class_id) {
         const { data, error: entryError } = await supabase.from('timetable_entries')
@@ -1019,19 +1139,57 @@ schoolRouter.get('/me/timetable', async (req, res, next) => {
       return;
     }
 
-    // Teacher personal timetable fallback
-    const { data: teacherRows, error: tErr } = await supabase.from('timetable_entries')
-      .select(TIMETABLE_SELECT).eq('school_id', schoolId).eq('teacher_id', req.auth.userId);
-    if (tErr) throw new ApiError(500, tErr.message);
-    if ((teacherRows || []).length > 0 || req.auth.roles?.includes('teacher')) {
+    // Teacher personal published timetable + live workload
+    let teacherLessons = [];
+    if (hasNewTt) {
+      const { data: pubTts } = await supabase.from('timetables').select('id')
+        .eq('school_id', schoolId).eq('status', 'published');
+      const pubIds = (pubTts || []).map((t) => t.id);
+      if (pubIds.length) {
+        const { data: tLessons, error: tErr } = await supabase.from('timetable_lessons')
+          .select(PERSONAL_LESSON_SELECT).eq('school_id', schoolId).eq('teacher_id', req.auth.userId)
+          .in('timetable_id', pubIds);
+        if (tErr) throw new ApiError(500, tErr.message);
+        teacherLessons = sortLessons(tLessons);
+      }
+    }
+    if (teacherLessons.length > 0) {
+      const compat = compatEntriesFromLessons(teacherLessons);
       res.json({
         data: {
           mode: 'teacher',
           student: null,
           children: [],
-          entries: sortTimetableEntries(teacherRows),
+          lessons: teacherLessons,
+          workload: calculateTeacherWorkload(teacherLessons),
+          entries: compat,
+          periods: periodsFromCompatEntries(compat),
+          workingDays: normalizeSchoolDays(workingDays),
+          timezone,
+        },
+      });
+      return;
+    }
+
+    const { data: teacherRows, error: tErr } = await supabase.from('timetable_entries')
+      .select(TIMETABLE_SELECT).eq('school_id', schoolId).eq('teacher_id', req.auth.userId);
+    if (tErr) throw new ApiError(500, tErr.message);
+    if ((teacherRows || []).length > 0 || req.auth.roles?.includes('teacher')) {
+      const legacyCompat = sortTimetableEntries(teacherRows);
+      const legacyWorkload = calculateTeacherWorkload(legacyCompat.map((e) => ({
+        ...e,
+        start_time: e.timetable_periods?.start_time,
+        end_time: e.timetable_periods?.end_time,
+      })));
+      res.json({
+        data: {
+          mode: 'teacher',
+          student: null,
+          children: [],
+          workload: legacyWorkload,
+          entries: legacyCompat,
           periods: sortedPeriods,
-          workingDays,
+          workingDays: normalizeSchoolDays(workingDays),
           timezone,
         },
       });
@@ -1369,15 +1527,32 @@ async function buildDashboard(req, role) {  const supabase = requireDb();
         .select('class_id, subject_id, classes(name), subjects(name)').eq('school_user_id', uid).eq('school_id', schoolId);
       const classIds = [...new Set((assignments || []).map((a) => a.class_id).filter(Boolean))];
       const day = todayName();
-      const { data: timetable } = await supabase.from('timetable_entries')
-        .select('*, classes(name), subjects(name), timetable_periods(name, start_time, end_time), classrooms(name)')
-        .eq('school_id', schoolId).eq('teacher_id', uid).eq('day_of_week', day)
-        .order('start_time', { foreignTable: 'timetable_periods' });
+      let timetable = [];
+      const hasNewTt = await timetableMgmtSchemaReady();
+      const { data: schoolTts } = hasNewTt
+        ? await supabase.from('timetables').select('id, status').eq('school_id', schoolId)
+        : { data: [] };
+      if (hasNewTt && schoolTts?.length) {
+        const pubIds = schoolTts.filter((t) => t.status === 'published').map((t) => t.id);
+        if (pubIds.length) {
+          const { data: lessons } = await supabase.from('timetable_lessons')
+            .select(PERSONAL_LESSON_SELECT)
+            .eq('school_id', schoolId).eq('teacher_id', uid).eq('day_of_week', day)
+            .in('timetable_id', pubIds);
+          timetable = compatEntriesFromLessons(lessons);
+        }
+      } else {
+        const { data: legacy } = await supabase.from('timetable_entries')
+          .select('*, classes(name), subjects(name), timetable_periods(name, start_time, end_time), classrooms(name)')
+          .eq('school_id', schoolId).eq('teacher_id', uid).eq('day_of_week', day)
+          .order('start_time', { foreignTable: 'timetable_periods' });
+        timetable = legacy || [];
+      }
       const { data: sessionToday } = await supabase.from('attendance_sessions')
         .select('id, class_id, status, classes(name)').eq('school_id', schoolId).eq('session_date', today).in('class_id', classIds.length ? classIds : ['00000000-0000-0000-0000-000000000000']);
       const { data: openAssignments } = await supabase.from('assignments').select('id, title, due_date, class_id, classes(name)')
         .eq('school_id', schoolId).eq('teacher_id', uid).eq('status', 'open').order('due_date').limit(8);
-      return { ...base, myClasses: assignments || [], todayTimetable: timetable || [],
+      return { ...base, myClasses: assignments || [], todayTimetable: timetable,
         attendanceSessionsToday: sessionToday || [], myAssignments: openAssignments || [] };
     }
     case 'student': {
@@ -1396,11 +1571,21 @@ async function buildDashboard(req, role) {  const supabase = requireDb();
       const { data: fees } = await supabase.from('student_fee_assignments').select('amount, paid_amount, status').eq('student_id', student.id).neq('status', 'paid');
       const feeBalance = (fees || []).reduce((s, r) => s + Number(r.amount) - Number(r.paid_amount), 0);
       const day = todayName();
-      const { data: timetable } = await supabase.from('timetable_entries')
-        .select('*, subjects(name), timetable_periods(name, start_time, end_time), school_users!timetable_entries_teacher_id_fkey(full_name), classrooms(name)')
-        .eq('school_id', schoolId).eq('class_id', student.class_id || '00000000-0000-0000-0000-000000000000').eq('day_of_week', day);
+      let timetable = [];
+      const hasNewTt = await timetableMgmtSchemaReady();
+      const resolved = hasNewTt ? await resolvePublishedClassSchedule(supabase, schoolId, student, ['Sat', 'Sun', 'Mon', 'Tue', 'Wed']) : null;
+      if (resolved) {
+        timetable = resolved.draftHidden
+          ? []
+          : compatEntriesFromLessons((resolved.lessons || []).filter((l) => l.day_of_week === day));
+      } else {
+        const { data: legacy } = await supabase.from('timetable_entries')
+          .select('*, subjects(name), timetable_periods(name, start_time, end_time), school_users!timetable_entries_teacher_id_fkey(full_name), classrooms(name)')
+          .eq('school_id', schoolId).eq('class_id', student.class_id || '00000000-0000-0000-0000-000000000000').eq('day_of_week', day);
+        timetable = legacy || [];
+      }
       return { ...base, student, attendance: { ...tally, total, rate: total ? Math.round(((tally.present + tally.late) / total) * 100) : null },
-        pendingAssignments: pending, todayTimetable: timetable || [], feeBalance };
+        pendingAssignments: pending, todayTimetable: timetable, feeBalance };
     }
     case 'parent': {
       const { data: guardians } = await supabase.from('guardians').select('id').eq('school_id', schoolId).eq('user_id', req.auth.userId);

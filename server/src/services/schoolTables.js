@@ -29,6 +29,8 @@ export const CLEAR_TABLES = [
   'certificates', 'library_transactions', 'library_books', 'discipline_records', 'students', 'guardians',
   'staff_attendance', 'staff_documents', 'leave_requests', 'staff_profiles', 'staff_departments',
   // academics
+  'timetable_audit_logs', 'timetable_versions', 'timetable_import_jobs', 'timetable_breaks',
+  'timetable_lessons', 'timetable_days', 'timetables',
   'timetable_entries', 'teacher_assignments', 'class_subjects', 'sections', 'classes',
   'timetable_periods', 'classrooms', 'subjects', 'terms', 'academic_years',
   // operations

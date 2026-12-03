@@ -167,3 +167,29 @@ export async function notificationAckColumns() {
   if (/could not find|does not exist|schema cache|unknown column/i.test(error.message || '')) return false;
   return true;
 }
+
+/**
+ * Migration 0029 adds the full Timetable Management tables (timetables, timetable_days,
+ * timetable_lessons, timetable_breaks, timetable_versions, timetable_import_jobs, timetable_audit_logs).
+ * Never caches false permanently so running the SQL migration unlocks the module without restart.
+ */
+let timetableMgmt = null;
+
+export async function timetableMgmtSchemaReady() {
+  if (timetableMgmt === true) return true;
+  const checks = await Promise.all([
+    requireDb().from('timetables').select('id, status, version').limit(1),
+    requireDb().from('timetable_days').select('id, day_of_week, is_school_day').limit(1),
+    requireDb().from('timetable_lessons').select('id, period_number, start_time, end_time').limit(1),
+    requireDb().from('timetable_breaks').select('id, break_type, start_time, end_time').limit(1),
+    requireDb().from('timetable_versions').select('id, version_number').limit(1),
+    requireDb().from('timetable_import_jobs').select('id, status').limit(1),
+    requireDb().from('timetable_audit_logs').select('id, action').limit(1),
+  ]);
+  const error = checks.find((c) => c.error)?.error;
+  if (!error) { timetableMgmt = true; return true; }
+  if (/could not find|does not exist|schema cache|unknown column|relation/i.test(error.message || '')) {
+    return false;
+  }
+  return true;
+}

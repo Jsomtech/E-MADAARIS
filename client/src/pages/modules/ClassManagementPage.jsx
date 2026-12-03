@@ -474,9 +474,18 @@ function ClassDetail({ classId, onBack, onChanged, mayAssign }) {
     <>
       <div className="cls-page-bar">
         <h1 className="cls-page-title">{cls.name} - {t('sections.studentsTitle', { defaultValue: 'Students' })}</h1>
-        <button type="button" className="btn-cls-back" onClick={onBack}>
-          <ArrowLeft size={14} /> {t('sections.backToClasses', { defaultValue: 'Back to Classes' })}
-        </button>
+        <div className="d-flex align-items-center gap-2 flex-wrap">
+          <Link
+            to={`/school/timetable?class=${cls.id}${sectionId ? `&section=${sectionId}` : ''}`}
+            className="btn btn-sm btn-primary d-inline-flex align-items-center gap-1"
+            style={{ borderRadius: 8, fontWeight: 600 }}
+          >
+            <CalendarDays size={14} /> {t('sections.timetable', { defaultValue: 'Timetable' })}
+          </Link>
+          <button type="button" className="btn-cls-back" onClick={onBack}>
+            <ArrowLeft size={14} /> {t('sections.backToClasses', { defaultValue: 'Back to Classes' })}
+          </button>
+        </div>
       </div>
 
       {/* Hero blue summary card */}

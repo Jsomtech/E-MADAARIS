@@ -1,10 +1,10 @@
 // School directory: staff accounts (GET /school/users) and students (GET /students) in separate tabs.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import {
-  Ban, Briefcase, CheckCircle2, Crown, Eye, GraduationCap, ImagePlus, KeyRound, Pencil,
+  Ban, Briefcase, Calendar, CheckCircle2, Crown, Eye, GraduationCap, ImagePlus, KeyRound, Pencil,
   RefreshCw, Search, ShieldAlert, UserPlus, Users, Wallet,
 } from 'lucide-react';
 import { useApi } from '../../hooks/useApi.js';
@@ -181,6 +181,15 @@ export default function UsersPage() {
       className: 'text-end white-space-nowrap',
       render: (row) => (
         <div className="d-inline-flex gap-1">
+          {(row.roles || []).includes('teacher') && (
+            <Link
+              to={`/school/timetable?view=teacher&teacher=${row.id}`}
+              className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1"
+              title={t('sections.viewTeacherTimetable', { defaultValue: 'Teacher Timetable' })}
+            >
+              <Calendar size={13} />
+            </Link>
+          )}
           {mayEdit && (
             <button className="btn btn-sm btn-outline-primary" title={t('sections.showPassword', { defaultValue: 'Show password' })}
               aria-label={t('sections.showPassword', { defaultValue: 'Show password' })} onClick={() => setCredentialFor(row)}>

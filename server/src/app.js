@@ -22,6 +22,7 @@ import {
 } from './api/flows/extras.js';
 import { studentAdminRouter } from './api/flows/studentsAdmin.js';
 import { classAdminRouter } from './api/flows/classesAdmin.js';
+import { timetablesRouter } from './api/flows/timetables.js';
 import { transfersRouter } from './api/flows/transfers.js';
 import { lessonsRouter } from './api/flows/lessons.js';
 import { clearanceRouter } from './api/flows/clearance.js';
@@ -73,6 +74,7 @@ export function createApp() {
   gated.use('/school/trash', trashRouter);
   gated.use('/school/students', studentAdminRouter);
   gated.use('/school/classes', classAdminRouter);
+  gated.use('/school/timetables', timetablesRouter);
   gated.use('/school/transfers', transfersRouter);
   gated.use('/school/lessons', lessonsRouter);
   gated.use('/school/clearance', clearanceRouter);

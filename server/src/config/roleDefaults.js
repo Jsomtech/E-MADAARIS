@@ -34,7 +34,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
   school_admin: expand({
     school: ['view', 'edit'], users: ALL, roles: ['view', 'manage'],
     students: ALL, admissions: ALL, teachers: ALL, staff: ALL, guardians: ALL,
-    attendance: ['view', 'create', 'edit', 'approve'], timetable: ['view', 'manage'],
+    attendance: ['view', 'create', 'edit', 'approve'], timetable: [...ALL, 'publish'],
     examinations: ALL, marks: ['view', 'submit'], results: ['view', 'approve', 'publish'],
     finance: ALL, learning: ALL, announcements: ['view', 'create', 'publish'],
     reports: ['view', 'export'], certificates: ALL, library: ALL, discipline: ALL,
@@ -45,13 +45,13 @@ export const DEFAULT_ROLE_PERMISSIONS = {
   }),
   principal: expand({
     school: ['view'], students: ['view'], teachers: ['view'], staff: ['view'],
-    guardians: ['view'], attendance: ['view'], timetable: ['view'],
+    guardians: ['view'], attendance: ['view'], timetable: ['view', 'approve', 'export'],
     examinations: ['view'], marks: ['view'], results: ['view', 'approve', 'reject'],
     finance: ['view'], reports: ['view', 'export'], announcements: ['view', 'create'],
     discipline: ['view'], notifications: ['view', 'send', 'export'], elections: ['view', 'export'],
   }),
   vice_principal: expand({
-    students: ['view'], teachers: ['view'], attendance: ['view'], timetable: ['view'],
+    students: ['view'], teachers: ['view'], attendance: ['view'], timetable: ['view', 'export'],
     examinations: ['view'], results: ['view'], reports: ['view'], announcements: ['view'],
     discipline: ['view', 'create'], notifications: ['view'],
   }),
