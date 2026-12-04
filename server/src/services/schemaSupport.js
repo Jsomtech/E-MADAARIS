@@ -193,3 +193,24 @@ export async function timetableMgmtSchemaReady() {
   }
   return true;
 }
+
+/**
+ * Migration 0030 adds subject_categories and extended columns on subjects / class_subjects.
+ * Never caches false permanently so applying SQL updates works live without restart.
+ */
+let subjectsMgmt = null;
+
+export async function subjectsMgmtSchemaReady() {
+  if (subjectsMgmt === true) return true;
+  const checks = await Promise.all([
+    requireDb().from('subject_categories').select('id, name, color').limit(1),
+    requireDb().from('subjects').select('id, category_id, description, status').limit(1),
+    requireDb().from('class_subjects').select('id, academic_year_id, section_id, teacher_id, status').limit(1),
+  ]);
+  const error = checks.find((c) => c.error)?.error;
+  if (!error) { subjectsMgmt = true; return true; }
+  if (/could not find|does not exist|schema cache|unknown column|relation/i.test(error.message || '')) {
+    return false;
+  }
+  return true;
+}

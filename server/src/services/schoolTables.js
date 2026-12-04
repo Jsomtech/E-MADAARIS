@@ -32,7 +32,7 @@ export const CLEAR_TABLES = [
   'timetable_audit_logs', 'timetable_versions', 'timetable_import_jobs', 'timetable_breaks',
   'timetable_lessons', 'timetable_days', 'timetables',
   'timetable_entries', 'teacher_assignments', 'class_subjects', 'sections', 'classes',
-  'timetable_periods', 'classrooms', 'subjects', 'terms', 'academic_years',
+  'timetable_periods', 'classrooms', 'subjects', 'subject_categories', 'terms', 'academic_years',
   // operations
   'transport_routes', 'transport_vehicles', 'transport_drivers', 'equipment_allocations',
   'lab_equipment', 'visitors', 'appointments', 'announcements', 'notifications',

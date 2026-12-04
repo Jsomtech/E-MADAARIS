@@ -178,7 +178,7 @@ export function LessonModal({
     if (!assignSubjectId || !timetable?.class_id) return;
     setAssigningSubj(true);
     try {
-      await apiPost('/school/class-subjects', { class_id: timetable.class_id, subject_id: assignSubjectId });
+      await apiPost('/school/subjects/class-subjects', { class_id: timetable.class_id, subject_id: assignSubjectId });
       toast.success('Subject assigned to class.');
       setShowAssignSubj(false);
       setAssignSubjectId('');

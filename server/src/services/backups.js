@@ -15,7 +15,7 @@ export const BACKUP_MODULE = 'backup';
 // Every tenant table that belongs to the school's own data. Row caps keep a 10-second
 // scheduler round bounded; the largest transactional tables get a higher ceiling.
 const TABLES = [
-  'school_settings', 'academic_years', 'terms', 'classes', 'sections', 'subjects', 'class_subjects',
+  'school_settings', 'academic_years', 'terms', 'classes', 'sections', 'subject_categories', 'subjects', 'class_subjects',
   'classrooms', 'teacher_assignments', 'timetable_periods', 'timetable_entries',
   'timetables', 'timetable_days', 'timetable_lessons', 'timetable_breaks',
   'timetable_versions', 'timetable_import_jobs', 'timetable_audit_logs',

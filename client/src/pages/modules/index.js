@@ -15,10 +15,12 @@ import LessonsPage from './LessonsPage.jsx';
 import ElectionsPage from './ElectionsPage.jsx';
 import TimetableModulePage from './TimetableModulePage.jsx';
 import StudentRecordsPage from './StudentRecordsPage.jsx';
+import SubjectsManagementPage from './SubjectsManagementPage.jsx';
 
 export const SPECIAL_MODULES = {
   students: StudentRecordsPage,
   classes: ClassManagementPage,
+  subjects: SubjectsManagementPage,
   attendance: AttendancePage,
   marks: MarksPage,
   results: ResultsPage,
