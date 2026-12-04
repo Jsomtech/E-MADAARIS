@@ -10,6 +10,8 @@ import { sendMail } from '../services/mailer.js';
 import { derivePrimaryRole } from '../services/provisioning.js';
 import { readSiteContent } from '../services/siteContent.js';
 import { readConfirmToken } from '../services/accountEmails.js';
+import { studentInitialPassword } from '../services/studentAccounts.js';
+import { getIssuedCredential } from '../services/credentialVault.js';
 
 export const authRouter = Router();
 export const publicRouter = Router();
@@ -80,7 +82,7 @@ authRouter.post('/student-login', async (req, res, next) => {
     if (!anon) throw new ApiError(503, 'Server not configured');
     const supabase = requireDb();
 
-    const wanted = [...new Set([student_id, student_id.toUpperCase()])];
+    const wanted = [...new Set([student_id, student_id.toUpperCase(), student_id.toLowerCase()])];
     const { data: students } = await supabase.from('students')
       .select('id, school_id, admission_number, user_id')
       .in('admission_number', wanted).limit(5);
@@ -88,14 +90,43 @@ authRouter.post('/student-login', async (req, res, next) => {
     let session = null;
     if (candidates.length) {
       const { data: members } = await supabase.from('school_users')
-        .select('id, email, status')
+        .select('id, school_id, email, status, auth_user_id')
         .in('id', candidates.map((s) => s.user_id))
         .eq('status', 'active');
       const matches = [];
       for (const member of members || []) {
         if (!member.email) continue;
-        const attempt = await anon.auth.signInWithPassword({ email: member.email, password });
-        if (!attempt.error && attempt.data?.session) matches.push(attempt.data);
+        const student = candidates.find((s) => s.user_id === member.id) || null;
+        const admission = student?.admission_number || student_id;
+        const initialPassword = studentInitialPassword(admission);
+        // Student-ID first-password convention: the initial password is the student ID
+        // (padded to GoTrue's minimum for unusually short legacy IDs).
+        const passwordAttempts = [...new Set([password, ...(password === admission || password === initialPassword ? [initialPassword] : [])])];
+        let authData = null;
+        for (const attemptPassword of passwordAttempts) {
+          const attempt = await anon.auth.signInWithPassword({ email: member.email, password: attemptPassword });
+          if (!attempt.error && attempt.data?.session) { authData = attempt.data; break; }
+        }
+        // Self-heal accounts where provisioning recorded the student-ID password but
+        // GoTrue's stored password drifted. Only repair an untouched, system-issued
+        // account whose sealed credential proves the student-ID password was issued.
+        if (!authData && member.auth_user_id && (password === admission || password === initialPassword)) {
+          const issued = await getIssuedCredential(member.auth_user_id, {
+            schoolId: member.school_id || student?.school_id || null,
+            membershipId: member.id,
+          }).catch(() => null);
+          if (issued?.password === password || issued?.password === initialPassword || issued?.password === admission) {
+            const { error: resetError } = await supabase.auth.admin.updateUserById(member.auth_user_id, {
+              password: initialPassword,
+              email_confirm: true,
+            });
+            if (!resetError) {
+              const retry = await anon.auth.signInWithPassword({ email: member.email, password: initialPassword });
+              if (!retry.error && retry.data?.session) authData = retry.data;
+            }
+          }
+        }
+        if (authData) matches.push(authData);
       }
       // Admission numbers are only unique per school, so two schools can mint the same ID.
       // Never guess a tenant when the credentials fit more than one student.

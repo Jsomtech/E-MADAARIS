@@ -1,19 +1,107 @@
-// Student home: profile banner, attendance, timetable, pending assignments and fee balance.
-import { useTranslation } from 'react-i18next';
+// Student home: the learner's academic overview, weekly timetable, results, subjects and notices.
 import { Link } from 'react-router-dom';
-import { Wallet, BookOpen, ClipboardList, ShieldAlert, Users, Clock } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import {
+  ArrowRight, Atom, BookMarked, BookOpen, CalendarDays, CheckCircle2, ClipboardList,
+  Clock, Dna, FlaskConical, Globe2, GraduationCap, Languages, MapPin, MoreHorizontal,
+  Sparkles, Trophy, UserRound, Wallet,
+} from 'lucide-react';
 import { useApi } from '../../hooks/useApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
-import { PageHeader, StatCard, Spinner, ErrorState, EmptyState, Badge, money, dateOnly } from '../../components/ui/Basics.jsx';
-import { DoughnutView } from '../../components/ui/Charts.jsx';
-import BrandLogo from '../../components/brand/BrandLogo.jsx';
+import { Spinner, ErrorState, EmptyState, money } from '../../components/ui/Basics.jsx';
 import {
-  lessonLiveStatus, nowMinutes, periodTime, subjectColor, todayName,
+  DAY_SHORT, DAYS, initials, minuteOfDay, nowMinutes, subjectColor, timeText, todayName,
 } from '../../components/timetable/timetableUtils.js';
+
+const SUBJECT_ICONS = [
+  [/math|algebra|geometry|calcul|xisaab/i, Atom],
+  [/physics|chemistry|kimistari|fiisig/i, FlaskConical],
+  [/biology|science|bayoloji/i, Dna],
+  [/geograph|juqraafi|history|civic/i, Globe2],
+  [/english|somali|somlai|arabic|language|luqad/i, Languages],
+  [/islam|tarbiyo|quran|diin|relig/i, BookOpen],
+];
+
+function subjectIcon(name) {
+  for (const [pattern, Icon] of SUBJECT_ICONS) if (pattern.test(String(name || ''))) return Icon;
+  return BookMarked;
+}
+
+function prettyLabel(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  return text
+    .replace(/^form\s*([a-z0-9]+)/i, (_, level) => `Form ${level.charAt(0).toUpperCase()}${level.slice(1)}`)
+    .replace(/\b([a-z])/g, (match) => match.toUpperCase());
+}
+
+function normalizeLesson(lesson) {
+  const period = lesson.timetable_periods || {};
+  const start = timeText(lesson.start_time || period.start_time);
+  const end = timeText(lesson.end_time || period.end_time);
+  return {
+    id: lesson.id,
+    day: lesson.day_of_week || '',
+    periodNumber: Number(lesson.period_number ?? period.sort_order) || null,
+    periodName: period.name || (lesson.period_number ? `Period ${lesson.period_number}` : ''),
+    subject: lesson.subjects?.name || '',
+    subjectId: lesson.subject_id || lesson.subjects?.id || lesson.subjects?.name,
+    teacher: lesson.school_users?.full_name || '',
+    classroom: prettyLabel(lesson.classrooms?.name),
+    start,
+    end,
+    startMin: minuteOfDay(start) ?? 9999,
+    endMin: minuteOfDay(end) ?? 9999,
+    timeLabel: [start, end].filter(Boolean).join(' – ') || '—',
+  };
+}
+
+function nowMinutesInTz(timezone) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone || 'Africa/Mogadishu',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date());
+    const map = {};
+    for (const part of parts) map[part.type] = part.value;
+    return ((Number(map.hour) || 0) % 24) * 60 + (Number(map.minute) || 0);
+  } catch {
+    return nowMinutes();
+  }
+}
+
+function shortDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ''
+    : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function WelcomeAvatar({ name, url }) {
+  return url
+    ? <img src={url} alt="" className="sd-welcome-photo" />
+    : <div className="sd-welcome-photo sd-welcome-initials" aria-hidden="true">{initials(name)}</div>;
+}
+
+function CardHead({ icon: Icon, title, to, linkLabel }) {
+  return (
+    <div className="sd-card-head">
+      <h2 className="sd-card-title"><Icon size={16} /> {title}</h2>
+      {to && linkLabel ? (
+        <Link to={to} className="sd-card-link">
+          {linkLabel} <ArrowRight size={13} />
+        </Link>
+      ) : null}
+    </div>
+  );
+}
 
 export default function StudentDashboard() {
   const { t } = useTranslation();
-  const { hasRole, profile } = useAuth();
+  const { profile } = useAuth();
   const { data, loading, error, reload } = useApi('/school/dashboard');
 
   if (loading && !data) return <Spinner label={t('common.loading')} />;
@@ -22,35 +110,87 @@ export default function StudentDashboard() {
   const student = data?.student || null;
   if (!student) {
     return (
-      <>
-        <PageHeader title={t('dashboards.studentHome', { defaultValue: 'My learning' })} subtitle={data?.school?.school_name} />
-        <EmptyState
-          icon={Users}
-          title={t('dashboards.noStudentProfile', { defaultValue: 'Your account is not linked to a student record yet' })}
-          hint={t('dashboards.noStudentProfileHint', { defaultValue: 'Contact your school office so they can link this login to your enrolment.' })}
-        />
-      </>
+      <EmptyState
+        icon={UserRound}
+        title={t('dashboards.noStudentProfile', { defaultValue: 'Your account is not linked to a student record yet' })}
+        hint={t('dashboards.noStudentProfileHint', { defaultValue: 'Contact your school office so they can link this login to your enrolment.' })}
+      />
     );
   }
 
   const att = data?.attendance || {};
   const pending = data?.pendingAssignments || [];
-  const timetable = [...(data?.todayTimetable || [])].sort((a, b) =>
-    String(a.timetable_periods?.start_time || '').localeCompare(String(b.timetable_periods?.start_time || '')));
+  const results = data?.results || null;
+  const resultSubjects = results?.subjects || [];
+  const subjects = data?.subjects || [];
+  const announcements = data?.announcements || [];
+  const workingDays = data?.workingDays || ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday'];
+  const today = data?.today || todayName();
+  const nowMin = nowMinutesInTz(data?.timezone);
   const currency = data?.school?.currency;
-  const name = student.full_name || `${student.first_name || ''} ${student.last_name || ''}`.trim();
+  const name = student.full_name || `${student.first_name || ''} ${student.last_name || ''}`.trim() || profile?.fullName || 'Student';
+  const classLabel = [
+    student.classes?.name ? prettyLabel(student.classes.name) : null,
+    student.sections?.name ? `Section ${prettyLabel(student.sections.name)}` : null,
+  ].filter(Boolean).join(' • ');
+  const dayRange = workingDays.map((d) => DAY_SHORT[d] || String(d).slice(0, 3)).join(' – ');
+
+  const week = (data?.weekTimetable || [])
+    .map(normalizeLesson)
+    .filter((lesson) => lesson.subject || lesson.periodName)
+    .sort((a, b) => (DAYS.indexOf(a.day) - DAYS.indexOf(b.day)) || (a.startMin - b.startMin));
+  const timetableRows = week.slice(0, 8);
+  const thisWeekLessons = data?.thisWeekLessons ?? week.length;
+
+  const todayIndex = DAYS.indexOf(today);
+  const upcoming = week
+    .map((lesson) => {
+      const lessonIndex = DAYS.indexOf(lesson.day);
+      let delta = lessonIndex >= 0 && todayIndex >= 0 ? lessonIndex - todayIndex : 0;
+      if (delta < 0 || (delta === 0 && lesson.startMin <= nowMin)) delta += 7;
+      return { ...lesson, delta };
+    })
+    .sort((a, b) => (a.delta - b.delta) || (a.startMin - b.startMin))
+    .slice(0, 4);
+
+  const resultPct = results?.percent;
+  const ringPct = Number.isFinite(Number(resultPct)) ? Math.max(0, Math.min(100, Number(resultPct))) : 0;
+  const quote = t('studentDash.quote', { defaultValue: 'Dream Big, Study Hard, Achieve More!' });
 
   return (
-    <>
-      <PageHeader
-        title={t('dashboards.studentHome', { defaultValue: 'My learning' })}
-        subtitle={data?.school?.school_name}
-        actions={<Link to="/m/learning-materials" className="btn btn-sm btn-primary d-flex align-items-center gap-1"><BookOpen size={14} /> {t('modules.learning-materials')}</Link>}
-      />
+    <div className="student-dashboard">
+      <section className="sd-welcome">
+        <WelcomeAvatar name={name} url={student.photo_url} />
+        <div className="sd-welcome-copy">
+          <h1 className="sd-welcome-title">
+            {t('studentDash.welcomeBack', { defaultValue: 'Welcome back, {{name}}!', name })}
+          </h1>
+          <p className="sd-welcome-sub">{t('studentDash.overview', { defaultValue: 'Here is your academic overview.' })}</p>
+          <div className="sd-welcome-meta">
+            {classLabel ? (
+              <span className="sd-class-pill"><GraduationCap size={14} /> {classLabel}</span>
+            ) : null}
+            {data?.feeBalance > 0 ? (
+              <Link to="/school/my-fees" className="sd-soft-pill sd-fee-pill">
+                <Wallet size={13} /> {money(data.feeBalance, currency)}
+              </Link>
+            ) : null}
+            {pending.length > 0 ? (
+              <Link to="/m/assignments" className="sd-soft-pill">
+                <ClipboardList size={13} /> {pending.length} {t('studentDash.pending', { defaultValue: 'pending' })}
+              </Link>
+            ) : null}
+          </div>
+        </div>
+        <div className="sd-welcome-side">
+          <div className="sd-quote">“{quote}”</div>
+          <div className="sd-welcome-art"><GraduationCap size={40} /></div>
+        </div>
+      </section>
 
       {profile?.mustChangePassword && (
-        <div className="alert alert-warning small d-flex align-items-start gap-2">
-          <ShieldAlert size={16} className="mt-1" />
+        <div className="alert alert-warning small d-flex align-items-start gap-2 mb-0">
+          <Sparkles size={16} className="mt-1 flex-shrink-0" />
           <div>
             {t('dashboards.mustChangePassword', { defaultValue: 'You are still signing in with your student ID as the password. Set your own password now — it takes a minute.' })}{' '}
             <Link to="/account" className="fw-semibold">{t('account.security', { defaultValue: 'Password & security' })}</Link>
@@ -58,102 +198,75 @@ export default function StudentDashboard() {
         </div>
       )}
 
-      <div className="school-hero mb-3">
-        <div className="school-hero-logo">
-          <BrandLogo school={data?.school} alt={`${data?.school?.school_name || 'School'} logo`} />
-        </div>
-        <div className="min-width-0 flex-grow-1">
-          <div className="school-hero-name text-truncate">{data?.school?.school_name || 'E-MADAARIS'}</div>
-          <div className="small text-muted text-truncate">
-            {name || '—'} · {student.admission_number || '—'} · {student.classes?.name || '—'}{student.sections?.name ? ` / ${student.sections.name}` : ''}
+      <section className="sd-stat-grid" aria-label={t('studentDash.overview', { defaultValue: 'Academic overview' })}>
+        <article className="sd-stat sd-stat-blue">
+          <div className="sd-stat-icon"><BookOpen size={23} /></div>
+          <div className="min-width-0">
+            <div className="sd-stat-value">{thisWeekLessons}</div>
+            <div className="sd-stat-label">{t('studentDash.thisWeekLessons', { defaultValue: "This Week's Lessons" })}</div>
           </div>
-        </div>
-        <Avatar name={name} url={student.photo_url} />
-      </div>
-
-      <div className="row g-3 my-1">
-        <div className="col-6 col-lg-3"><StatCard label={t('dashboards.attendanceRate', { defaultValue: 'Attendance rate' })} value={att.rate != null ? `${att.rate}%` : '—'} hint={`${att.present ?? 0}/${att.total ?? 0}`} /></div>
-        <div className="col-6 col-lg-3"><StatCard label={t('dashboards.openAssignments', { defaultValue: 'Open assignments' })} value={pending.length} icon={ClipboardList} /></div>
-        <div className="col-12 col-lg-6"><StatCard label={t('dashboards.feeBalance', { defaultValue: 'Fee balance' })} value={money(data?.feeBalance, currency)} icon={Wallet} footer={<Link to="/school/my-fees" className="small">{t('dashboards.viewFees', { defaultValue: 'View my fees' })}</Link>} /></div>
-      </div>
-
-      <div className="row g-3 mt-1">
-        <div className="col-12 col-lg-5">
-          <div className="card-soft p-3 h-100">
-            <div className="fw-semibold mb-2">{t('dashboards.myAttendance', { defaultValue: 'My attendance' })}</div>
-            <DoughnutView
-              labels={[
-                t('dashboards.present', { defaultValue: 'Present' }),
-                t('dashboards.absent', { defaultValue: 'Absent' }),
-                t('dashboards.late', { defaultValue: 'Late' }),
-                t('dashboards.excused', { defaultValue: 'Excused' }),
-              ]}
-              data={[att.present || 0, att.absent || 0, att.late || 0, att.excused || 0]}
-              height={220}
-            />
+        </article>
+        <article className="sd-stat sd-stat-green">
+          <div className="sd-stat-icon"><CheckCircle2 size={23} /></div>
+          <div className="min-width-0">
+            <div className="sd-stat-value">{att.rate != null ? `${att.rate}%` : '—'}</div>
+            <div className="sd-stat-label">{t('studentDash.attendanceRate', { defaultValue: 'Attendance Rate' })}</div>
           </div>
-        </div>
-        <div className="col-12 col-lg-7">
-          <div className="card-soft p-3 h-100">
-            <div className="d-flex justify-content-between align-items-center mb-2">
-              <div className="fw-semibold">{t('dashboards.pendingAssignments', { defaultValue: 'Pending assignments' })}</div>
-              <Link to="/m/assignments" className="small">{t('common.viewAll')}</Link>
-            </div>
-            {pending.length === 0 && <EmptyState title={t('dashboards.allCaughtUp', { defaultValue: 'You are all caught up' })} />}
-            {pending.map((a) => (
-              <div key={a.id} className="d-flex justify-content-between align-items-center border-bottom py-2 small">
-                <div className="text-truncate me-2">
-                  <span className="fw-semibold">{a.title}</span>
-                  {a.classes?.name && <span className="text-muted"> · {a.classes.name}</span>}
-                </div>
-                <DueBadge due={a.due_date} t={t} />
-              </div>
-            ))}
+        </article>
+        <article className="sd-stat sd-stat-violet">
+          <div className="sd-stat-icon"><Trophy size={23} /></div>
+          <div className="min-width-0">
+            <div className="sd-stat-value">{resultPct != null ? `${resultPct}%` : '—'}</div>
+            <div className="sd-stat-label">{t('studentDash.averageResult', { defaultValue: 'Average Result' })}</div>
           </div>
-        </div>
-      </div>
+        </article>
+        <article className="sd-stat sd-stat-orange">
+          <div className="sd-stat-icon"><CalendarDays size={23} /></div>
+          <div className="min-width-0">
+            <div className="sd-stat-value">{data?.schoolDaysLeft ?? workingDays.length}</div>
+            <div className="sd-stat-label">{t('studentDash.schoolDaysLeft', { defaultValue: 'School Days Left' })}</div>
+          </div>
+        </article>
+      </section>
 
-      <div className="row g-3 mt-1">
-        <div className="col-12">
-          <div className="card-soft p-3">
-            <div className="d-flex justify-content-between align-items-center mb-2">
-              <div className="fw-semibold">{t('dashboards.todaySchedule', { defaultValue: "Today's schedule" })}</div>
-              <Link to="/school/my-timetable" className="small">{t('sections.fullTimetable', { defaultValue: 'Full timetable' })}</Link>
-            </div>
-            {timetable.length === 0 ? (
-              <EmptyState title={t('dashboards.noPeriodsToday', { defaultValue: 'No periods scheduled today' })} />
-            ) : (
-              <div className="table-responsive">
-                <table className="table table-sm align-middle mb-0 student-timetable-table">
+      <div className="sd-main-grid">
+        <section className="sd-card">
+          <CardHead icon={CalendarDays} title={t('studentDash.myTimetable', { defaultValue: 'My Timetable' })}
+            to="/school/my-timetable" linkLabel={t('studentDash.viewFullTimetable', { defaultValue: 'View Full Timetable' })} />
+
+          {timetableRows.length === 0 ? (
+            <EmptyState title={t('dashboards.noPeriodsToday', { defaultValue: 'No periods scheduled yet' })} />
+          ) : (
+            <>
+              <div className="sd-timetable-wrap d-none d-md-block">
+                <table className="sd-timetable">
                   <thead>
                     <tr>
-                      <th style={{ width: 56 }}>SN</th>
-                      <th>{t('sections.courseName', { defaultValue: 'Course name' })}</th>
-                      <th>{t('sections.courseTeacher', { defaultValue: 'Course teacher' })}</th>
-                      <th className="text-end">{t('sections.classTime', { defaultValue: 'Class time' })}</th>
+                      <th>{t('studentDash.day', { defaultValue: 'Day' })}</th>
+                      <th>{t('studentDash.period', { defaultValue: 'Period' })}</th>
+                      <th>{t('studentDash.subject', { defaultValue: 'Subject' })}</th>
+                      <th>{t('studentDash.teacher', { defaultValue: 'Teacher' })}</th>
+                      <th>{t('studentDash.classroom', { defaultValue: 'Classroom' })}</th>
+                      <th className="text-end">{t('studentDash.time', { defaultValue: 'Time' })}</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {timetable.map((p, index) => {
-                      const palette = subjectColor(p.subject_id || p.subjects?.name);
-                      const isNow = lessonLiveStatus(todayName(), p.timetable_periods, todayName(), nowMinutes()) === 'now';
+                    {timetableRows.map((lesson) => {
+                      const isNow = lesson.day === today && lesson.startMin <= nowMin && nowMin < lesson.endMin;
                       return (
-                        <tr key={p.id} className={isNow ? 'is-now' : undefined}>
-                          <td><span className="sn-chip">{index + 1}</span></td>
+                        <tr key={lesson.id} className={isNow ? 'is-now' : undefined}>
+                          <td><span className="sd-day-name">{lesson.day}</span></td>
+                          <td><span className="sd-period-chip">{lesson.periodNumber ? `P${lesson.periodNumber}` : lesson.periodName || '—'}</span></td>
                           <td>
-                            <div className="d-flex align-items-center gap-2">
-                              <span className="tt-subject-dot" style={{ background: palette.accent }} />
-                              <span className="fw-semibold">{p.subjects?.name || '—'}</span>
-                              {isNow && <span className="now-pill">{t('sections.now', { defaultValue: 'Now' })}</span>}
-                            </div>
-                            <div className="small text-muted">{p.timetable_periods?.name || ''}</div>
-                          </td>
-                          <td>{p.school_users?.full_name || <span className="text-muted">—</span>}</td>
-                          <td className="text-end">
-                            <span className="time-chip">
-                              <Clock size={13} />
-                              {periodTime(p.timetable_periods)}
+                            <span className="sd-table-subject">
+                              {lesson.subject || '—'}
+                              {isNow ? <span className="sd-now-pill">{t('sections.now', { defaultValue: 'Now' })}</span> : null}
                             </span>
+                          </td>
+                          <td className="sd-muted-cell">{lesson.teacher || '—'}</td>
+                          <td className="sd-muted-cell">{lesson.classroom || '—'}</td>
+                          <td className="text-end">
+                            <span className="sd-time"><Clock size={13} /> {lesson.timeLabel}</span>
                           </td>
                         </tr>
                       );
@@ -161,35 +274,166 @@ export default function StudentDashboard() {
                   </tbody>
                 </table>
               </div>
-            )}
+
+              <div className="sd-timetable-mobile d-md-none">
+                {timetableRows.map((lesson) => {
+                  const isNow = lesson.day === today && lesson.startMin <= nowMin && nowMin < lesson.endMin;
+                  return (
+                    <div key={lesson.id} className={`sd-tt-mobile-row${isNow ? ' is-now' : ''}`}>
+                      <div className="sd-tt-mobile-top">
+                        <span className="sd-day-name">{lesson.day}</span>
+                        <span className="sd-period-chip">{lesson.periodNumber ? `P${lesson.periodNumber}` : lesson.periodName || '—'}</span>
+                      </div>
+                      <div className="sd-tt-mobile-subject">
+                        {lesson.subject || '—'}
+                        {isNow ? <span className="sd-now-pill">{t('sections.now', { defaultValue: 'Now' })}</span> : null}
+                      </div>
+                      <div className="sd-tt-mobile-meta">
+                        <span><UserRound size={12} /> {lesson.teacher || '—'}</span>
+                        <span><MapPin size={12} /> {lesson.classroom || '—'}</span>
+                        <span><Clock size={12} /> {lesson.timeLabel}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          <div className="sd-timetable-foot">
+            <CalendarDays size={14} />
+            <span>
+              {t('studentDash.schoolDaysNote', {
+                defaultValue: 'You have {{count}} school days this week ({{days}}).',
+                count: workingDays.length,
+                days: dayRange,
+              })}
+            </span>
+            {week.length > timetableRows.length ? (
+              <Link to="/school/my-timetable" className="ms-auto">
+                {t('studentDash.moreLessons', { defaultValue: '{{count}} more lessons', count: week.length - timetableRows.length })}
+              </Link>
+            ) : null}
           </div>
-        </div>
+        </section>
+
+        <section className="sd-card">
+          <CardHead icon={Clock} title={t('studentDash.upcomingClasses', { defaultValue: 'Upcoming Classes' })}
+            to="/school/my-timetable" linkLabel={t('studentDash.viewAll', { defaultValue: 'View All' })} />
+          {upcoming.length === 0 ? (
+            <EmptyState title={t('studentDash.noUpcoming', { defaultValue: 'No upcoming classes' })} />
+          ) : (
+            <div className="sd-upcoming-list">
+              {upcoming.map((lesson) => {
+                const Icon = subjectIcon(lesson.subject);
+                const palette = subjectColor(lesson.subjectId || lesson.subject);
+                return (
+                  <div key={lesson.id} className="sd-upcoming-item">
+                    <div className="sd-upcoming-icon" style={{ background: palette.bg, color: palette.accent }}>
+                      <Icon size={20} />
+                    </div>
+                    <div className="sd-upcoming-info">
+                      <div className="sd-upcoming-subject">{lesson.subject || '—'}</div>
+                      <div className="sd-upcoming-meta">
+                        {classLabel || '—'}{lesson.teacher ? ` · ${lesson.teacher}` : ''}
+                      </div>
+                    </div>
+                    <div className="sd-upcoming-time">
+                      <span>{lesson.delta === 0 ? t('studentDash.today', { defaultValue: 'Today' }) : lesson.delta === 1 ? t('studentDash.tomorrow', { defaultValue: 'Tomorrow' }) : DAY_SHORT[lesson.day] || lesson.day}</span>
+                      <strong>{lesson.timeLabel}</strong>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       </div>
 
-      {hasRole('parent') && (
-        <div className="mt-3">
-          <Link to="/school/my-children" className="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1"><Users size={14} /> {t('nav.myFamily')}</Link>
-        </div>
-      )}
-    </>
-  );
-}
+      <div className="sd-bottom-grid">
+        <section className="sd-card">
+          <CardHead icon={Trophy} title={t('studentDash.myResults', { defaultValue: 'My Results' })}
+            to="/m/report-card" linkLabel={t('studentDash.viewAll', { defaultValue: 'View All' })} />
+          <div className="sd-results-body">
+            <div className="sd-ring" style={{ background: `conic-gradient(#10b981 ${ringPct}%, #e8f0ea ${ringPct}% 100%)` }}>
+              <div className="sd-ring-inner">
+                <div className="sd-ring-value">{resultPct != null ? `${resultPct}%` : '—'}</div>
+                <div className="sd-ring-label">{t('studentDash.overallAverage', { defaultValue: 'Overall Average' })}</div>
+              </div>
+            </div>
+            <div className="sd-result-list">
+              {resultSubjects.length === 0 ? (
+                <div className="sd-empty-inline">{t('studentDash.noResults', { defaultValue: 'No results published yet.' })}</div>
+              ) : resultSubjects.slice(0, 4).map((subject) => {
+                const palette = subjectColor(subject.name);
+                return (
+                  <div key={subject.name} className="sd-result-row">
+                    <span className="sd-result-dot" style={{ background: palette.accent }} />
+                    <span className="sd-result-name">{subject.name}</span>
+                    <span className="sd-result-pct">{subject.percent != null ? `${subject.percent}%` : '—'}</span>
+                  </div>
+                );
+              })}
+              {resultSubjects.length > 4 ? (
+                <Link to="/m/report-card" className="sd-result-more">
+                  +{resultSubjects.length - 4} {t('studentDash.more', { defaultValue: 'more' })}
+                </Link>
+              ) : null}
+            </div>
+          </div>
+        </section>
 
-function DueBadge({ due, t }) {
-  if (!due) return <span className="text-muted">—</span>;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const overdue = new Date(due) < today;
-  return (
-    <Badge tone={overdue ? 'danger' : 'info'}>
-      {overdue ? t('dashboards.overdue', { defaultValue: 'Overdue' }) : t('dashboards.due', { defaultValue: 'Due' })} {dateOnly(due)}
-    </Badge>
-  );
-}
+        <section className="sd-card">
+          <CardHead icon={BookMarked} title={t('studentDash.mySubjects', { defaultValue: 'My Subjects' })}
+            to="/m/learning-materials" linkLabel={t('studentDash.viewAll', { defaultValue: 'View All' })} />
+          {subjects.length === 0 ? (
+            <EmptyState title={t('studentDash.noSubjects', { defaultValue: 'No subjects assigned yet' })} />
+          ) : (
+            <div className="sd-subjects-grid">
+              {subjects.slice(0, 5).map((subject) => {
+                const Icon = subjectIcon(subject.name);
+                const palette = subjectColor(subject.id || subject.name);
+                return (
+                  <Link key={subject.id || subject.name} to="/m/learning-materials" className="sd-subject-tile">
+                    <span className="sd-subject-icon" style={{ background: palette.bg, color: palette.accent }}>
+                      <Icon size={18} />
+                    </span>
+                    <span className="sd-subject-name" title={subject.name}>{subject.name}</span>
+                  </Link>
+                );
+              })}
+              {subjects.length > 5 ? (
+                <Link to="/m/learning-materials" className="sd-subject-tile sd-subject-more">
+                  <span className="sd-subject-icon"><MoreHorizontal size={18} /></span>
+                  <span className="sd-subject-name">+{subjects.length - 5} {t('studentDash.more', { defaultValue: 'more' })}</span>
+                </Link>
+              ) : null}
+            </div>
+          )}
+        </section>
 
-function Avatar({ name, url }) {
-  const initials = (name || '?').split(/\s+/).slice(0, 2).map((p) => p[0] || '').join('').toUpperCase();
-  return url
-    ? <img src={url} alt="" className="rounded-circle" style={{ width: 48, height: 48, objectFit: 'cover' }} />
-    : <div className="rounded-circle bg-secondary text-white d-flex align-items-center justify-content-center fw-semibold" style={{ width: 48, height: 48 }}>{initials}</div>;
+        <section className="sd-card">
+          <CardHead icon={Sparkles} title={t('studentDash.announcements', { defaultValue: 'Announcements' })}
+            to="/m/announcements" linkLabel={t('studentDash.viewAll', { defaultValue: 'View All' })} />
+          {announcements.length === 0 ? (
+            <EmptyState title={t('studentDash.noAnnouncements', { defaultValue: 'No announcements yet' })} />
+          ) : (
+            <div className="sd-announce-list">
+              {announcements.map((notice, index) => (
+                <div key={notice.id} className="sd-announce-item">
+                  <span className={`sd-announce-dot tone-${['blue', 'green', 'violet', 'orange'][index % 4]}`} />
+                  <div className="sd-announce-copy">
+                    <div className="sd-announce-title">{notice.title}</div>
+                    {notice.body ? <div className="sd-announce-body">{notice.body}</div> : null}
+                  </div>
+                  <span className="sd-announce-date">{shortDate(notice.published_at || notice.created_at)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+    </div>
+  );
 }

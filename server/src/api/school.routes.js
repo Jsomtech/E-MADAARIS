@@ -1648,33 +1648,126 @@ async function buildDashboard(req, role) {  const supabase = requireDb();
       const { data: student } = await supabase.from('students').select('*, classes(name), sections(name)')
         .eq('school_id', schoolId).eq('user_id', req.auth.userId).maybeSingle();
       if (!student) return { ...base, student: null };
-      const { data: att } = await supabase.from('attendance_records').select('attendance_status').eq('student_id', student.id);
+
+      const emptyId = '00000000-0000-0000-0000-000000000000';
+      const [
+        { data: att }, { data: settings }, { data: assignments }, { data: openWork }, { data: fees },
+      ] = await Promise.all([
+        supabase.from('attendance_records').select('attendance_status').eq('student_id', student.id),
+        supabase.from('school_settings').select('school_working_days, timezone').eq('school_id', schoolId).maybeSingle(),
+        supabase.from('assignment_submissions').select('assignment_id').eq('student_id', student.id),
+        supabase.from('assignments').select('*, classes(name)')
+          .eq('school_id', schoolId).eq('class_id', student.class_id || emptyId).eq('status', 'open'),
+        supabase.from('student_fee_assignments').select('amount, paid_amount, status')
+          .eq('student_id', student.id).neq('status', 'paid'),
+      ]);
       const tally = { present: 0, absent: 0, late: 0, excused: 0 };
       for (const r of att || []) tally[r.attendance_status] = (tally[r.attendance_status] || 0) + 1;
       const total = att?.length || 0;
-      const { data: assignments } = await supabase.from('assignment_submissions').select('*').eq('student_id', student.id);
-      const { data: openWork } = await supabase.from('assignments').select('*, classes(name)')
-        .eq('school_id', schoolId).eq('class_id', student.class_id || '00000000-0000-0000-0000-000000000000').eq('status', 'open');
       const submitted = new Set((assignments || []).map((a) => a.assignment_id));
       const pending = (openWork || []).filter((a) => !submitted.has(a.id)).slice(0, 5);
-      const { data: fees } = await supabase.from('student_fee_assignments').select('amount, paid_amount, status').eq('student_id', student.id).neq('status', 'paid');
       const feeBalance = (fees || []).reduce((s, r) => s + Number(r.amount) - Number(r.paid_amount), 0);
-      const day = todayName();
-      let timetable = [];
+
+      const timezone = settings?.timezone || 'Africa/Mogadishu';
+      const workingDays = normalizeSchoolDays(settings?.school_working_days);
+      const day = todayNameTz(timezone);
+
+      // The whole published week powers the timetable, upcoming classes and weekly lesson count.
+      let weekTimetable = [];
       const hasNewTt = await timetableMgmtSchemaReady();
-      const resolved = hasNewTt ? await resolvePublishedClassSchedule(supabase, schoolId, student, ['Sat', 'Sun', 'Mon', 'Tue', 'Wed']) : null;
+      const resolved = hasNewTt ? await resolvePublishedClassSchedule(supabase, schoolId, student, workingDays) : null;
       if (resolved) {
-        timetable = resolved.draftHidden
-          ? []
-          : compatEntriesFromLessons((resolved.lessons || []).filter((l) => l.day_of_week === day));
+        weekTimetable = resolved.draftHidden ? [] : (resolved.lessons || []);
       } else {
         const { data: legacy } = await supabase.from('timetable_entries')
-          .select('*, subjects(name), timetable_periods(name, start_time, end_time), school_users!timetable_entries_teacher_id_fkey(full_name), classrooms(name)')
-          .eq('school_id', schoolId).eq('class_id', student.class_id || '00000000-0000-0000-0000-000000000000').eq('day_of_week', day);
-        timetable = legacy || [];
+          .select(TIMETABLE_SELECT)
+          .eq('school_id', schoolId).eq('class_id', student.class_id || emptyId);
+        weekTimetable = sortTimetableEntries(legacy || []);
       }
-      return { ...base, student, attendance: { ...tally, total, rate: total ? Math.round(((tally.present + tally.late) / total) * 100) : null },
-        pendingAssignments: pending, todayTimetable: timetable, feeBalance };
+      const activeWorkingDays = resolved?.workingDays?.length ? normalizeSchoolDays(resolved.workingDays) : workingDays;
+      const todayTimetable = weekTimetable.filter((l) => String(l.day_of_week || '').toLowerCase().startsWith(String(day).toLowerCase().slice(0, 3)));
+
+      // Subject cards: published timetable first, then the class-subject register fills any gaps.
+      const subjectMap = new Map();
+      const rememberSubject = (id, name, teacher, periods = 0) => {
+        const key = id || name;
+        if (!key || !name) return;
+        const row = subjectMap.get(key) || { id: id || key, name, teacher: teacher || null, periods: 0 };
+        if (teacher && !row.teacher) row.teacher = teacher;
+        row.periods += periods;
+        subjectMap.set(key, row);
+      };
+      for (const l of weekTimetable) {
+        rememberSubject(l.subject_id || l.subjects?.id, l.subjects?.name, l.school_users?.full_name, 1);
+      }
+      if (student.class_id) {
+        const { data: classSubjects } = await supabase.from('class_subjects')
+          .select('subject_id, status, subjects(id, name), school_users(full_name)')
+          .eq('school_id', schoolId).eq('class_id', student.class_id);
+        for (const cs of classSubjects || []) {
+          if (cs.status && cs.status !== 'active') continue;
+          rememberSubject(cs.subject_id || cs.subjects?.id, cs.subjects?.name, cs.school_users?.full_name);
+        }
+      }
+      const subjects = [...subjectMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+
+      // Latest published examination that has approved marks for this learner.
+      let results = null;
+      const { data: exams } = await supabase.from('examinations')
+        .select('id, name, created_at').eq('school_id', schoolId).eq('status', 'published')
+        .order('created_at', { ascending: false }).limit(8);
+      if (exams?.length) {
+        const { data: markRows } = await supabase.from('marks')
+          .select('examination_id, subject_id, marks_obtained, maximum_marks, approval_status, subjects(name)')
+          .eq('school_id', schoolId).eq('student_id', student.id)
+          .eq('approval_status', 'approved').in('examination_id', exams.map((e) => e.id));
+        const byExam = new Map();
+        for (const m of markRows || []) {
+          const bucket = byExam.get(m.examination_id) || new Map();
+          const key = m.subject_id || m.subjects?.name || 'subject';
+          const row = bucket.get(key) || { name: m.subjects?.name || 'Subject', obtained: 0, maximum: 0 };
+          row.obtained += Number(m.marks_obtained) || 0;
+          row.maximum += Number(m.maximum_marks) || 0;
+          bucket.set(key, row);
+          byExam.set(m.examination_id, bucket);
+        }
+        const exam = exams.find((e) => (byExam.get(e.id)?.size || 0) > 0);
+        if (exam) {
+          const list = [...byExam.get(exam.id).values()]
+            .filter((s) => s.maximum > 0)
+            .map((s) => ({ ...s, percent: Math.round((s.obtained / s.maximum) * 1000) / 10 }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+          const totalObt = list.reduce((x, s) => x + s.obtained, 0);
+          const totalMax = list.reduce((x, s) => x + s.maximum, 0);
+          results = {
+            examination: { id: exam.id, name: exam.name },
+            subjects: list, total_obtained: totalObt, total_maximum: totalMax,
+            percent: totalMax ? Math.round((totalObt / totalMax) * 1000) / 10 : null,
+          };
+        }
+      }
+
+      const { data: noticeRows } = await supabase.from('announcements')
+        .select('id, title, body, audience, class_id, published_at, created_at')
+        .eq('school_id', schoolId).eq('status', 'published')
+        .order('created_at', { ascending: false }).limit(8);
+      const announcements = (noticeRows || [])
+        .filter((a) => !a.audience || a.audience === 'all' || a.audience === 'students'
+          || (a.audience === 'class' && a.class_id === student.class_id))
+        .slice(0, 4);
+
+      // School days still ahead in this school week; before the week opens, show the full week.
+      const todayIndex = TIMETABLE_DAYS.indexOf(day);
+      const remaining = TIMETABLE_DAYS
+        .filter((d, index) => index >= Math.max(0, todayIndex) && activeWorkingDays.includes(d)).length;
+      const schoolDaysLeft = remaining || activeWorkingDays.length;
+
+      return {
+        ...base, student,
+        attendance: { ...tally, total, rate: total ? Math.round(((tally.present + tally.late) / total) * 100) : null },
+        pendingAssignments: pending, todayTimetable, weekTimetable, workingDays: activeWorkingDays, timezone, today: day,
+        thisWeekLessons: weekTimetable.length, schoolDaysLeft, subjects, results, announcements, feeBalance,
+      };
     }
     case 'parent': {
       const { data: guardians } = await supabase.from('guardians').select('id').eq('school_id', schoolId).eq('user_id', req.auth.userId);
