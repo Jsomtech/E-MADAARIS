@@ -417,48 +417,65 @@ schoolRouter.get('/me/students', async (req, res, next) => {
 });
 
 // ── Teacher's own classes and subjects ──────────────────────────
-// Attendance and timetable pickers show only what this teacher actually teaches, so taking
-// attendance always starts from a real class/subject pair.
-schoolRouter.get('/me/teaching', requirePermission('attendance.view', 'timetable.view'), async (req, res, next) => {
-  try {
-    const schoolId = req.auth.schoolId;
-    const supabase = requireDb();
-    const hasNewTt = await timetableMgmtSchemaReady();
-    const [{ data: assigned, error: ae }, { data: lessons, error: le }, pubLessonsRes] = await Promise.all([
-      supabase.from('teacher_assignments')
-        .select('class_id, subject_id, classes(name), subjects(name)')
-        .eq('school_id', schoolId).eq('school_user_id', req.auth.userId).limit(500),
-      supabase.from('timetable_entries')
-        .select('class_id, subject_id, classes(name), subjects(name)')
-        .eq('school_id', schoolId).eq('teacher_id', req.auth.userId).limit(2000),
-      hasNewTt
-        ? supabase.from('timetable_lessons')
-          .select('class_id, subject_id, classes(name), subjects(name), timetables!inner(status)')
-          .eq('school_id', schoolId).eq('teacher_id', req.auth.userId)
-          .eq('timetables.status', 'published').limit(2000)
-        : Promise.resolve({ data: [], error: null }),
-    ]);
-    if (ae) throw new ApiError(500, ae.message);
-    if (le) throw new ApiError(500, le.message);
-    if (pubLessonsRes.error) throw new ApiError(500, pubLessonsRes.error.message);
-    const classMap = new Map();
-    const pairs = new Map();
-    for (const row of [...(assigned || []), ...(lessons || []), ...(pubLessonsRes.data || [])]) {
-      if (!row.class_id) continue;
-      if (!classMap.has(row.class_id)) classMap.set(row.class_id, row.classes?.name || 'Class');
-      if (row.subject_id && !pairs.has(`${row.class_id}:${row.subject_id}`)) {
+async function resolveTeacherTeachingScope(supabase, schoolId, userId) {
+  const hasNewTt = await timetableMgmtSchemaReady();
+  const [{ data: assigned, error: ae }, { data: lessons, error: le }, pubLessonsRes] = await Promise.all([
+    supabase.from('teacher_assignments')
+      .select('class_id, subject_id, classes(name), subjects(name)')
+      .eq('school_id', schoolId).eq('school_user_id', userId).limit(500),
+    supabase.from('timetable_entries')
+      .select('class_id, subject_id, classes(name), subjects(name)')
+      .eq('school_id', schoolId).eq('teacher_id', userId).limit(2000),
+    hasNewTt
+      ? supabase.from('timetable_lessons')
+        .select('class_id, subject_id, classes(name), subjects(name), timetables!inner(status)')
+        .eq('school_id', schoolId).eq('teacher_id', userId)
+        .eq('timetables.status', 'published').limit(2000)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+  if (ae) throw new ApiError(500, ae.message);
+  if (le) throw new ApiError(500, le.message);
+  if (pubLessonsRes.error) throw new ApiError(500, pubLessonsRes.error.message);
+
+  const classMap = new Map();
+  const subjectMap = new Map();
+  const pairs = new Map();
+  for (const row of [...(assigned || []), ...(lessons || []), ...(pubLessonsRes.data || [])]) {
+    if (!row.class_id) continue;
+    if (!classMap.has(row.class_id)) classMap.set(row.class_id, row.classes?.name || 'Class');
+    if (row.subject_id) {
+      if (!subjectMap.has(row.subject_id)) subjectMap.set(row.subject_id, row.subjects?.name || 'Subject');
+      if (!pairs.has(`${row.class_id}:${row.subject_id}`)) {
         pairs.set(`${row.class_id}:${row.subject_id}`, {
           class_id: row.class_id, class_name: row.classes?.name || '',
           subject_id: row.subject_id, subject_name: row.subjects?.name || 'Subject',
         });
       }
     }
-    const classes = [...classMap.entries()]
-      .map(([id, name]) => ({ id, name }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    const assignments = [...pairs.values()].sort((a, b) => a.class_name.localeCompare(b.class_name)
-      || a.subject_name.localeCompare(b.subject_name));
-    res.json({ data: { classes, assignments } });
+  }
+  const classes = [...classMap.entries()]
+    .map(([id, name]) => ({ id, name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const subjects = [...subjectMap.entries()]
+    .map(([id, name]) => ({ id, name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const assignments = [...pairs.values()].sort((a, b) => a.class_name.localeCompare(b.class_name)
+    || a.subject_name.localeCompare(b.subject_name));
+  return {
+    classes,
+    subjects,
+    assignments,
+    classIds: classes.map((c) => c.id),
+    subjectIds: subjects.map((s) => s.id),
+  };
+}
+
+// Attendance and timetable pickers show only what this teacher actually teaches, so taking
+// attendance always starts from a real class/subject pair.
+schoolRouter.get('/me/teaching', requirePermission('attendance.view', 'timetable.view'), async (req, res, next) => {
+  try {
+    const scope = await resolveTeacherTeachingScope(requireDb(), req.auth.schoolId, req.auth.userId);
+    res.json({ data: { classes: scope.classes, assignments: scope.assignments } });
   } catch (e) { next(e); }
 });
 
@@ -1421,6 +1438,22 @@ schoolRouter.post('/timetable/clear-class', requirePermission('timetable.manage'
 // Timetable rows store the full English day name; keep the dashboard in step with the picker.
 const todayName = () => ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date().getDay()];
 
+/** Calendar day name in a school timezone (falls back to server-local). */
+function todayNameTz(tz = 'Africa/Mogadishu') {
+  try {
+    const wd = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'long' }).format(new Date());
+    return wd || todayName();
+  } catch { return todayName(); }
+}
+
+/** ISO yyyy-mm-dd for "today" in a school timezone. */
+function todayISOTz(tz = 'Africa/Mogadishu') {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    return parts; // en-CA yields yyyy-mm-dd
+  } catch { return new Date().toISOString().slice(0, 10); }
+}
+
 async function buildDashboard(req, role) {  const supabase = requireDb();
   const schoolId = req.auth.schoolId;
   const count = async (t, fns = []) => {
@@ -1538,7 +1571,11 @@ async function buildDashboard(req, role) {  const supabase = requireDb();
       const { data: assignments } = await supabase.from('teacher_assignments')
         .select('class_id, subject_id, classes(name), subjects(name)').eq('school_user_id', uid).eq('school_id', schoolId);
       const classIds = [...new Set((assignments || []).map((a) => a.class_id).filter(Boolean))];
-      const day = todayName();
+      const { data: tSettings } = await supabase.from('school_settings')
+        .select('timezone, school_working_days, academic_year_id').eq('school_id', schoolId).maybeSingle();
+      const tz = tSettings?.timezone || 'Africa/Mogadishu';
+      const day = todayNameTz(tz);
+      const teacherToday = todayISOTz(tz);
       let timetable = [];
       const hasNewTt = await timetableMgmtSchemaReady();
       const { data: schoolTts } = hasNewTt
@@ -1561,11 +1598,51 @@ async function buildDashboard(req, role) {  const supabase = requireDb();
         timetable = legacy || [];
       }
       const { data: sessionToday } = await supabase.from('attendance_sessions')
-        .select('id, class_id, status, classes(name)').eq('school_id', schoolId).eq('session_date', today).in('class_id', classIds.length ? classIds : ['00000000-0000-0000-0000-000000000000']);
+        .select('id, class_id, status, classes(name)').eq('school_id', schoolId).eq('session_date', teacherToday).in('class_id', classIds.length ? classIds : ['00000000-0000-0000-0000-000000000000']);
       const { data: openAssignments } = await supabase.from('assignments').select('id, title, due_date, class_id, classes(name)')
         .eq('school_id', schoolId).eq('teacher_id', uid).eq('status', 'open').order('due_date').limit(8);
-      return { ...base, myClasses: assignments || [], todayTimetable: timetable,
-        attendanceSessionsToday: sessionToday || [], myAssignments: openAssignments || [] };
+      // Sort today's lessons chronologically by start time.
+      timetable = sortTimetableEntries(timetable);
+      const { data: meRow } = await supabase.from('school_users')
+        .select('id, full_name, email, avatar_url').eq('id', uid).eq('school_id', schoolId).maybeSingle();
+      let academicYear = null;
+      const yearId = tSettings?.academic_year_id;
+      const { data: curYear } = await supabase.from('academic_years')
+        .select('id, name, is_current, start_date, end_date').eq('school_id', schoolId).eq('is_current', true).limit(1).maybeSingle();
+      if (yearId) {
+        const { data: y } = await supabase.from('academic_years').select('id, name, is_current, start_date, end_date').eq('id', yearId).maybeSingle();
+        academicYear = y || curYear || null;
+      } else { academicYear = curYear || null; }
+      // Fall back to the academic year of this teacher's published timetables.
+      if (!academicYear && hasNewTt) {
+        const pubIds = (schoolTts || []).filter((t) => t.status === 'published').map((t) => t.id);
+        const { data: teacherLessonYear } = pubIds.length
+          ? await supabase.from('timetable_lessons')
+            .select('academic_years(id, name, is_current, start_date, end_date)')
+            .eq('school_id', schoolId).eq('teacher_id', uid).in('timetable_id', pubIds).limit(1).maybeSingle()
+          : { data: null };
+        if (teacherLessonYear?.academic_years) {
+          academicYear = teacherLessonYear.academic_years;
+        } else {
+          const { data: pubTt } = await supabase.from('timetables')
+            .select('academic_year_id, academic_years(id, name, is_current, start_date, end_date)')
+            .eq('school_id', schoolId).eq('status', 'published').limit(1).maybeSingle();
+          academicYear = pubTt?.academic_years || null;
+        }
+      }
+      return {
+        ...base,
+        myClasses: assignments || [],
+        todayTimetable: timetable,
+        attendanceSessionsToday: sessionToday || [],
+        myAssignments: openAssignments || [],
+        teacher: meRow || null,
+        day,
+        today: teacherToday,
+        timezone: tz,
+        workingDays: normalizeSchoolDays(tSettings?.school_working_days),
+        academicYear,
+      };
     }
     case 'student': {
       const { data: student } = await supabase.from('students').select('*, classes(name), sections(name)')
@@ -1616,3 +1693,283 @@ async function buildDashboard(req, role) {  const supabase = requireDb();
     }
   }
 }
+
+function isPureTeacherScope(auth) {
+  const roles = auth?.roles || [];
+  const staffManager = roles.some((r) => ['school_admin', 'principal', 'vice_principal', 'registrar', 'exam_officer'].includes(r));
+  const hasManage = auth?.permissions?.has?.('students.edit') || auth?.permissions?.has?.('school.edit');
+  return !staffManager && !hasManage && roles.includes('teacher');
+}
+
+// ── Teacher Students Dashboard: scoped student list + stats + performance + activity ──
+schoolRouter.get('/teacher/students', requirePermission('students.view'), async (req, res, next) => {
+  try {
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+    const uid = req.auth.userId;
+    const pureTeacher = isPureTeacherScope(req.auth);
+    const scope = await resolveTeacherTeachingScope(supabase, schoolId, uid);
+
+    const search = String(req.query.search || '').trim();
+    const classFilter = req.query.class_id ? String(req.query.class_id) : '';
+    const sectionFilter = req.query.section_id ? String(req.query.section_id) : '';
+    const statusFilter = req.query.status ? String(req.query.status) : '';
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 8));
+
+    // If pure teacher has no assigned classes yet, return empty structure cleanly.
+    if (pureTeacher && scope.classIds.length === 0) {
+      res.json({
+        data: {
+          stats: { totalStudents: 0, activeStudents: 0, inactiveStudents: 0, classesCount: 0 },
+          classes: [],
+          sections: [],
+          students: [],
+          total: 0,
+          page,
+          limit,
+          performance: [],
+          recentActivity: [],
+        },
+      });
+      return;
+    }
+
+    const baseScopeClassIds = scope.classIds;
+    const applyScope = (q) => (baseScopeClassIds.length ? q.in('class_id', baseScopeClassIds) : q);
+
+    const [
+      allStatsRes,
+      sectionsRes,
+      marksRes,
+      attSessionsRes,
+      recentMarksRes,
+      approvalsRes,
+    ] = await Promise.all([
+      applyScope(supabase.from('students').select('id, status, class_id').eq('school_id', schoolId).limit(5000)),
+      baseScopeClassIds.length
+        ? supabase.from('sections').select('id, name, class_id').eq('school_id', schoolId).in('class_id', baseScopeClassIds).order('name')
+        : supabase.from('sections').select('id, name, class_id').eq('school_id', schoolId).order('name'),
+      baseScopeClassIds.length
+        ? supabase.from('marks').select('subject_id, marks_obtained, maximum_marks, subjects(name)')
+          .eq('school_id', schoolId).in('class_id', baseScopeClassIds).limit(3000)
+        : Promise.resolve({ data: [] }),
+      baseScopeClassIds.length
+        ? supabase.from('attendance_sessions').select('id, session_date, class_id, status, classes(name), created_at')
+          .eq('school_id', schoolId).in('class_id', baseScopeClassIds).order('created_at', { ascending: false }).limit(4)
+        : Promise.resolve({ data: [] }),
+      supabase.from('marks').select('id, marks_obtained, maximum_marks, updated_at, subjects(name), classes(name)')
+        .eq('school_id', schoolId).eq('entered_by', uid).order('updated_at', { ascending: false }).limit(4),
+      baseScopeClassIds.length
+        ? supabase.from('result_approvals').select('id, status, updated_at, subjects(name), classes(name)')
+          .eq('school_id', schoolId).in('class_id', baseScopeClassIds).eq('status', 'approved')
+          .order('updated_at', { ascending: false }).limit(3)
+        : Promise.resolve({ data: [] }),
+    ]);
+
+    const allRows = allStatsRes.data || [];
+    const activeStudents = allRows.filter((r) => r.status === 'active').length;
+    const stats = {
+      totalStudents: allRows.length,
+      activeStudents,
+      inactiveStudents: allRows.length - activeStudents,
+      classesCount: scope.classes.length,
+    };
+
+    let listQuery = applyScope(
+      supabase.from('students')
+        .select('id, admission_number, full_name, first_name, middle_name, last_name, gender, date_of_birth, photo_url, status, class_id, section_id, academic_year_id, emergency_contact, address, classes(id, name), sections(id, name), academic_years(id, name)', { count: 'exact' })
+        .eq('school_id', schoolId),
+    ).order('full_name', { ascending: true });
+
+    if (classFilter) listQuery = listQuery.eq('class_id', classFilter);
+    if (sectionFilter) listQuery = listQuery.eq('section_id', sectionFilter);
+    if (statusFilter) listQuery = listQuery.eq('status', statusFilter);
+    if (search) listQuery = listQuery.or(`full_name.ilike.%${search}%,admission_number.ilike.%${search}%`);
+
+    const from = (page - 1) * limit;
+    const { data: students, count, error: sErr } = await listQuery.range(from, from + limit - 1);
+    if (sErr) throw new ApiError(500, sErr.message);
+
+    // Subject performance averages across teacher's classes (and subjects when assigned).
+    const perfMap = new Map();
+    const subjectFilterSet = new Set(scope.subjectIds);
+    for (const m of marksRes.data || []) {
+      if (!m.subject_id || (subjectFilterSet.size && !subjectFilterSet.has(m.subject_id))) continue;
+      const cur = perfMap.get(m.subject_id) || {
+        subjectId: m.subject_id,
+        name: m.subjects?.name || 'Subject',
+        obtained: 0,
+        max: 0,
+        count: 0,
+      };
+      cur.obtained += Number(m.marks_obtained) || 0;
+      cur.max += Number(m.maximum_marks) || 0;
+      cur.count += 1;
+      perfMap.set(m.subject_id, cur);
+    }
+    const performance = [...perfMap.values()]
+      .filter((p) => p.max > 0)
+      .map((p) => ({
+        subjectId: p.subjectId,
+        name: p.name,
+        percent: Math.round((p.obtained / p.max) * 100),
+        entries: p.count,
+      }))
+      .slice(0, 6);
+
+    const recentActivity = [
+      ...(attSessionsRes.data || []).map((a) => ({
+        id: `att-${a.id}`,
+        kind: 'attendance',
+        title: `Attendance recorded - ${a.classes?.name || 'Class'} (${a.session_date})`,
+        subtitle: `Status: ${a.status || 'recorded'}`,
+        at: a.created_at || a.session_date,
+      })),
+      ...(recentMarksRes.data || []).map((m) => ({
+        id: `mark-${m.id}`,
+        kind: 'grade',
+        title: `Grade updated - ${m.subjects?.name || 'Subject'}: ${m.marks_obtained}/${m.maximum_marks}`,
+        subtitle: m.classes?.name || 'Class',
+        at: m.updated_at,
+      })),
+      ...(approvalsRes.data || []).map((r) => ({
+        id: `res-${r.id}`,
+        kind: 'result',
+        title: `Result published - ${r.subjects?.name || r.classes?.name || 'Exam'}`,
+        subtitle: r.classes?.name || '',
+        at: r.updated_at,
+      })),
+    ]
+      .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')))
+      .slice(0, 5);
+
+    res.json({
+      data: {
+        stats,
+        classes: scope.classes,
+        sections: sectionsRes.data || [],
+        students: students || [],
+        total: count || 0,
+        page,
+        limit,
+        performance,
+        recentActivity,
+      },
+    });
+  } catch (e) { next(e); }
+});
+
+// ── Teacher Student Profile detail (Academic Info, Timetable, Results, Attendance, Progress) ──
+schoolRouter.get('/teacher/students/:studentId', requirePermission('students.view'), async (req, res, next) => {
+  try {
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+    const studentId = req.params.studentId;
+    const pureTeacher = isPureTeacherScope(req.auth);
+
+    const { data: student, error: stErr } = await supabase.from('students')
+      .select('*, classes(id, name), sections(id, name), academic_years(id, name)')
+      .eq('school_id', schoolId).eq('id', studentId).maybeSingle();
+    if (stErr) throw new ApiError(500, stErr.message);
+    if (!student) throw new ApiError(404, 'Student not found.');
+
+    if (pureTeacher) {
+      const scope = await resolveTeacherTeachingScope(supabase, schoolId, req.auth.userId);
+      if (student.class_id && !scope.classIds.includes(student.class_id)) {
+        throw new ApiError(403, 'You can only view students in your assigned classes.');
+      }
+    }
+
+    const [
+      { data: guardianLinks },
+      { data: userRow },
+      { data: classSubjs },
+      { data: attRows },
+      { data: marksRows },
+      hasNewTt,
+    ] = await Promise.all([
+      supabase.from('student_guardians')
+        .select('is_primary, relationship, guardians(id, full_name, phone, email, relationship)')
+        .eq('school_id', schoolId).eq('student_id', student.id),
+      student.user_id
+        ? supabase.from('school_users').select('email, full_name').eq('id', student.user_id).maybeSingle()
+        : Promise.resolve({ data: null }),
+      student.class_id
+        ? supabase.from('class_subjects').select('subject_id, subjects(id, name, code)')
+          .eq('school_id', schoolId).eq('class_id', student.class_id)
+        : Promise.resolve({ data: [] }),
+      supabase.from('attendance_records')
+        .select('id, attendance_date, attendance_status, remarks, subjects(name)')
+        .eq('school_id', schoolId).eq('student_id', student.id)
+        .order('attendance_date', { ascending: false }).limit(20),
+      supabase.from('marks')
+        .select('id, marks_obtained, maximum_marks, approval_status, updated_at, subjects(id, name), examinations(id, name)')
+        .eq('school_id', schoolId).eq('student_id', student.id)
+        .order('updated_at', { ascending: false }).limit(40),
+      timetableMgmtSchemaReady(),
+    ]);
+
+    let timetable = [];
+    if (student.class_id) {
+      const resolved = hasNewTt ? await resolvePublishedClassSchedule(supabase, schoolId, student, ['Sat', 'Sun', 'Mon', 'Tue', 'Wed']) : null;
+      if (resolved && !resolved.draftHidden) {
+        timetable = sortLessons(resolved.lessons || []);
+      } else {
+        const { data: legacy } = await supabase.from('timetable_entries')
+          .select('*, subjects(name), timetable_periods(name, start_time, end_time, sort_order), school_users!timetable_entries_teacher_id_fkey(full_name), classrooms(name)')
+          .eq('school_id', schoolId).eq('class_id', student.class_id);
+        timetable = (legacy || []).map((e, idx) => ({
+          ...e,
+          period_number: e.timetable_periods?.sort_order ?? idx + 1,
+          start_time: e.timetable_periods?.start_time || e.start_time,
+          end_time: e.timetable_periods?.end_time || e.end_time,
+        }));
+      }
+    }
+
+    const attTally = { present: 0, absent: 0, late: 0, excused: 0 };
+    for (const r of attRows || []) attTally[r.attendance_status] = (attTally[r.attendance_status] || 0) + 1;
+    const attTotal = (attRows || []).length;
+    const attRate = attTotal ? Math.round(((attTally.present + attTally.late) / attTotal) * 100) : null;
+
+    const primaryGuardian = (guardianLinks || []).find((g) => g.is_primary)?.guardians
+      || (guardianLinks || [])[0]?.guardians
+      || null;
+
+    const subjects = (classSubjs || []).map((cs) => cs.subjects).filter(Boolean);
+
+    // Subject progress aggregation
+    const progMap = new Map();
+    for (const m of marksRows || []) {
+      const sid = m.subjects?.id || m.subjects?.name;
+      if (!sid) continue;
+      const cur = progMap.get(sid) || { name: m.subjects?.name || 'Subject', obtained: 0, max: 0, exams: 0 };
+      cur.obtained += Number(m.marks_obtained) || 0;
+      cur.max += Number(m.maximum_marks) || 0;
+      cur.exams += 1;
+      progMap.set(sid, cur);
+    }
+    const progress = [...progMap.values()].filter((p) => p.max > 0).map((p) => ({
+      name: p.name,
+      percent: Math.round((p.obtained / p.max) * 100),
+      exams: p.exams,
+    }));
+
+    res.json({
+      data: {
+        student: {
+          ...student,
+          email: userRow?.email || primaryGuardian?.email || null,
+          phone: student.emergency_contact || primaryGuardian?.phone || null,
+        },
+        guardian: primaryGuardian,
+        subjects,
+        timetable,
+        attendance: { ...attTally, total: attTotal, rate: attRate, recent: attRows || [] },
+        results: marksRows || [],
+        progress,
+      },
+    });
+  } catch (e) { next(e); }
+});

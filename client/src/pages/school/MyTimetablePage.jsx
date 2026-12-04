@@ -193,7 +193,7 @@ export default function MyTimetablePage() {
   async function handleExportPdf() {
     try {
       if (data?.mode === 'teacher') {
-        await downloadFile(`/school/timetables/export?format=pdf&scope=teacher&teacher_id=${profile?.id || ''}`, 'my-teaching-timetable.pdf');
+        await downloadFile(`/school/timetables/export?format=pdf&scope=teacher&teacher_id=${profile?.userId || ''}`, 'my-teaching-timetable.pdf');
       } else if (data?.timetable?.id) {
         await downloadFile(`/school/timetables/export?format=pdf&scope=weekly&timetable_id=${data.timetable.id}`, 'class-timetable.pdf');
       } else {

@@ -11,6 +11,8 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { useApi } from '../../hooks/useApi.js';
 import { apiGet, apiPatch, apiPost, downloadFile } from '../../api/client.js';
 import { ErrorState, Spinner } from '../../components/ui/Basics.jsx';
+import { isTeacherOnlyAccount } from '../../components/timetable/teacherTimetable.js';
+import TeacherTimetablePage from './TeacherTimetablePage.jsx';
 import {
   BreakModal,
   ExportTimetableModal,
@@ -131,7 +133,16 @@ function buildMatrixColumns(periodSlots = [], lessons = [], breaks = []) {
   return [...periodCols, ...breakCols].sort((a, b) => a.sortKey.localeCompare(b.sortKey));
 }
 
-export default function TimetablePage({ initialPerspective } = {}) {
+export default function TimetablePage(props = {}) {
+  const { profile, can } = useAuth();
+  const isPureTeacher = isTeacherOnlyAccount(profile, can);
+  if (isPureTeacher && !props.forceManagementView) {
+    return <TeacherTimetablePage />;
+  }
+  return <TimetableManagementWorkspace {...props} />;
+}
+
+function TimetableManagementWorkspace({ initialPerspective, initialTeacherId } = {}) {
   const { profile, can } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const dropInputRef = useRef(null);
@@ -235,7 +246,7 @@ export default function TimetablePage({ initialPerspective } = {}) {
     // Pick initial teacher for Teacher Timetable summary card
     setPreviewTeacherId((prev) => {
       if (prev) return prev;
-      if (isPureTeacher) return profile?.id || '';
+      if (isPureTeacher) return initialTeacherId || profile?.userId || '';
       if (queryTeacherId) return queryTeacherId;
       return summary.teachers?.[0]?.id || '';
     });
@@ -243,7 +254,7 @@ export default function TimetablePage({ initialPerspective } = {}) {
     if (queryView === 'teacher' && queryTeacherId) {
       setTeacherModalOpen(true);
     }
-  }, [summary, queryClassId, querySectionId, queryTeacherId, queryView, isPureTeacher, profile?.id]);
+  }, [summary, queryClassId, querySectionId, queryTeacherId, queryView, isPureTeacher, profile?.userId, initialTeacherId]);
 
   // Resolve URL deep link (?class=...&section=...) from Class Management
   useEffect(() => {
@@ -1338,7 +1349,7 @@ export default function TimetablePage({ initialPerspective } = {}) {
               </button>
             </div>
             {(teacherPreview?.lessons || []).length === 0 ? (
-              <div className="text-muted small py-3 text-center">No published timetable lessons assigned to you yet.</div>
+              <div className="text-muted small py-3 text-center">You have no lessons assigned.</div>
             ) : (
               <div className="row g-2">
                 {enabledDays.map((day) => {
@@ -1399,7 +1410,7 @@ export default function TimetablePage({ initialPerspective } = {}) {
                   </div>
                   <div className="min-width-0">
                     <div className="fw-bold text-truncate" style={{ fontSize: '0.93rem' }}>
-                      {previewTeacherObj?.full_name || 'No Teacher Selected'}
+                      {previewTeacherObj?.full_name || 'No teacher assigned'}
                     </div>
                     <div className="text-muted text-truncate" style={{ fontSize: '0.76rem' }}>
                       {wl.subjects?.length ? `${wl.subjects.slice(0, 2).map((s) => s.name || s).join(', ')} Teacher` : 'Teaching Workload'}
@@ -1679,7 +1690,7 @@ export default function TimetablePage({ initialPerspective } = {}) {
       <TeacherScheduleModal
         open={teacherModalOpen}
         onClose={() => setTeacherModalOpen(false)}
-        initialTeacherId={previewTeacherId || profile?.id}
+        initialTeacherId={previewTeacherId || profile?.userId}
         teachers={summary?.teachers || []}
         academicYearId={selectedYearFilter || summary?.settings?.academic_year_id || ''}
         canChooseTeacher={!isPureTeacher}
@@ -1691,7 +1702,7 @@ export default function TimetablePage({ initialPerspective } = {}) {
         onClose={() => setExportModalOpen(false)}
         timetable={activeTt}
         teachers={summary?.teachers || []}
-        defaultTeacherId={previewTeacherId || profile?.id}
+        defaultTeacherId={previewTeacherId || profile?.userId}
         enabledDays={enabledDays}
         academicYearId={selectedYearFilter || summary?.settings?.academic_year_id || ''}
         pureTeacher={isPureTeacher}

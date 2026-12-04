@@ -545,3 +545,61 @@ test('Configurable Periods Per Day (5, 6, 7+ periods), overlap validation, lesso
   assert.equal(isSubjectAssignedToClass(scopedClassSubjects, CLASS_F2, SUBJ_PHYS, SEC_A, YEAR_ID), false);
   assert.equal(isSubjectAssignedToClass(scopedClassSubjects, CLASS_F2, SUBJ_ENG, SEC_A, YEAR_ID), false);
 });
+
+test('Teacher Dashboard workload breakdown (dailyLoad, avgPerDay, per-class subjects) and Teacher RBAC boundaries', async () => {
+  const teacherLessons = [
+    { day_of_week: 'Saturday', start_time: '08:00', end_time: '08:40', class_id: CLASS_F2, section_id: SEC_A, classes: { name: 'Form Two' }, sections: { name: 'A' }, subjects: { name: 'Arabic' } },
+    { day_of_week: 'Saturday', start_time: '08:40', end_time: '09:20', class_id: CLASS_F2, section_id: SEC_A, classes: { name: 'Form Two' }, sections: { name: 'A' }, subjects: { name: 'Somali' } },
+    { day_of_week: 'Monday', start_time: '08:00', end_time: '08:40', class_id: CLASS_F5, section_id: null, classes: { name: 'Form 5' }, subjects: { name: 'Math' } },
+  ];
+  const wl = calculateTeacherWorkload(teacherLessons);
+  assert.equal(wl.totalLessons, 3);
+  assert.equal(wl.totalMinutes, 120);
+  assert.equal(wl.totalHours, 2);
+  assert.equal(wl.classesCount, 2);
+  assert.equal(wl.daysCount, 2);
+  assert.equal(wl.avgPerDay, 1.5);
+  assert.equal(wl.dailyLoad.Saturday, 2);
+  assert.equal(wl.dailyLoad.Monday, 1);
+  assert.equal(wl.dailyLoad.Sunday, 0);
+  const f2 = wl.classes.find((c) => c.id === CLASS_F2);
+  assert.ok(f2);
+  assert.equal(f2.lessons, 2);
+  assert.equal(f2.sectionName, 'A');
+  assert.deepEqual(f2.subjects, ['Arabic', 'Somali']);
+
+  // Mount timetablesRouter behind test auth injector representing a pure Teacher (TEACHER_A)
+  const teacherApp = express();
+  teacherApp.use(express.json());
+  teacherApp.use((req, _res, next) => {
+    req.auth = {
+      type: 'school',
+      userId: TEACHER_A,
+      schoolId: SCHOOL_ID,
+      school: { id: SCHOOL_ID, status: 'active' },
+      roles: ['teacher'],
+      permissions: DEFAULT_ROLE_PERMISSIONS.teacher,
+    };
+    next();
+  });
+  teacherApp.use('/school/timetables', timetablesRouter);
+  teacherApp.use((err, _req, res, _next) => res.status(err.status || 500).json({ error: err.message }));
+
+  // Pure teacher cannot write/publish timetables
+  for (const [method, endpoint, body] of [
+    ['POST', '/school/timetables', { name: 'Unauthorized' }],
+    ['POST', `/school/timetables/${TT_F2A}/publish`, {}],
+  ]) {
+    const r = await httpRequest(teacherApp, method, endpoint, body);
+    assert.equal(r.status, 403, `${method} ${endpoint} must forbid teacher writes`);
+  }
+
+  // Pure teacher cannot read or export another teacher's timetable when viewing is restricted to own schedule
+  const otherSchedule = await httpRequest(teacherApp, 'GET', `/school/timetables/teachers/${TEACHER_B}/schedule`);
+  assert.equal(otherSchedule.status, 403);
+  assert.match(otherSchedule.json.error, /own timetable/i);
+
+  const otherExport = await httpRequest(teacherApp, 'GET', `/school/timetables/export?format=pdf&scope=teacher&teacher_id=${TEACHER_B}`);
+  assert.equal(otherExport.status, 403);
+  assert.match(otherExport.json.error, /own timetable/i);
+});

@@ -141,6 +141,7 @@ export const apiUpload = (p, formData, onUploadProgress) => http.post(p, formDat
     const err = new Error(payload?.error || error.message || 'Upload failed');
     err.status = error.response?.status;
     err.details = payload?.details;
+    err.data = payload?.data;
     throw err;
   });
 

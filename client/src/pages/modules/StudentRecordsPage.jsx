@@ -16,6 +16,8 @@ import { EmptyState, ErrorState, PageHeader, Spinner, StatusBadge, dateOnly } fr
 import { ConfirmDialog, Modal } from '../../components/ui/Modal.jsx';
 import StudentImportModal from '../../components/students/StudentImportModal.jsx';
 import StudentPackPanel from '../../components/transfers/StudentPackPanel.jsx';
+import { isTeacherOnlyAccount } from '../../components/timetable/teacherTimetable.js';
+import TeacherStudentsPage from '../school/TeacherStudentsPage.jsx';
 import StudentFormModal from '../school/StudentFormModal.jsx';
 
 const PAGE_SIZE = 25;
@@ -171,7 +173,15 @@ function PasswordCell({ student, onManagePassword }) {
   );
 }
 
-export default function StudentRecordsPage({ query: initialQuery = {} }) {
+export default function StudentRecordsPage(props = {}) {
+  const { profile, can } = useAuth();
+  if (isTeacherOnlyAccount(profile, can)) {
+    return <TeacherStudentsPage />;
+  }
+  return <AdminStudentRecordsPage {...props} />;
+}
+
+function AdminStudentRecordsPage({ query: initialQuery = {} }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { can, profile } = useAuth();

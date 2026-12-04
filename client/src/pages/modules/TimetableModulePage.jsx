@@ -1,10 +1,15 @@
 /**
  * Smart router for `/m/timetable-entries` so teachers, principals, vice principals
  * and parents get the visual Weekly Timetable rather than a generic CRUD table.
+ *
+ * Pure teachers get the dedicated professional "My Teaching Timetable" page,
+ * fully integrated with the published shared-school timetable for THEIR account.
  */
 import { useAuth } from '../../context/AuthContext.jsx';
+import { isTeacherOnlyAccount } from '../../components/timetable/teacherTimetable.js';
 import MyTimetablePage from '../school/MyTimetablePage.jsx';
 import TimetablePage from '../school/TimetablePage.jsx';
+import TeacherTimetablePage from '../school/TeacherTimetablePage.jsx';
 
 export default function TimetableModulePage() {
   const { profile, can } = useAuth();
@@ -15,11 +20,8 @@ export default function TimetableModulePage() {
     return <MyTimetablePage />;
   }
 
-  const isPureTeacher = profile?.primaryRole === 'teacher'
-    && !can('school.edit') && !can('timetable.manage');
-
-  if (isPureTeacher) {
-    return <TimetablePage initialPerspective="teacher" initialTeacherId={profile?.userId || ''} />;
+  if (isTeacherOnlyAccount(profile, can)) {
+    return <TeacherTimetablePage />;
   }
 
   return <TimetablePage />;

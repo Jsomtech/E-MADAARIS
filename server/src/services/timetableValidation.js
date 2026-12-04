@@ -432,6 +432,7 @@ export function calculateTeacherWorkload(lessons = []) {
   const daysSet = new Set();
   const subjectMap = new Map();
   const classListMap = new Map();
+  const dailyLoad = Object.fromEntries(TIMETABLE_DAYS.map((d) => [d, 0]));
 
   for (const lesson of lessons) {
     const s = minutesFromHHMM(lesson.start_time);
@@ -439,21 +440,42 @@ export function calculateTeacherWorkload(lessons = []) {
     const dur = s !== null && e !== null && e > s ? e - s : 0;
     totalMinutes += dur;
 
-    if (lesson.day_of_week) daysSet.add(lesson.day_of_week);
-    if (lesson.class_id) {
-      const ck = `${lesson.class_id}:${lesson.section_id || ''}`;
+    const normDayName = normalizeDay(lesson.day_of_week);
+    if (normDayName) {
+      daysSet.add(normDayName);
+      dailyLoad[normDayName] = (dailyLoad[normDayName] || 0) + 1;
+    }
+
+    const subjName = lesson.subjects?.name || lesson.subject_name || 'Subject';
+    if (lesson.class_id || lesson.classes?.name) {
+      const ck = `${lesson.class_id || lesson.classes?.name}:${lesson.section_id || lesson.sections?.name || ''}`;
       classKeys.add(ck);
       if (!classListMap.has(ck)) {
         const cname = lesson.classes?.name || 'Class';
-        const sname = lesson.sections?.name ? ` (${lesson.sections.name})` : '';
-        classListMap.set(ck, { id: lesson.class_id, section_id: lesson.section_id || null, label: `${cname}${sname}` });
+        const sname = lesson.sections?.name || null;
+        classListMap.set(ck, {
+          id: lesson.class_id || ck,
+          section_id: lesson.section_id || null,
+          className: cname,
+          sectionName: sname,
+          label: sname ? `${cname} (${sname})` : cname,
+          lessons: 0,
+          subjects: [],
+          _subjSet: new Set(),
+        });
+      }
+      const clsEntry = classListMap.get(ck);
+      clsEntry.lessons += 1;
+      if (subjName && !clsEntry._subjSet.has(subjName)) {
+        clsEntry._subjSet.add(subjName);
+        clsEntry.subjects.push(subjName);
       }
     }
     const subjKey = lesson.subject_id || lesson.subjects?.name;
     if (subjKey) {
       const cur = subjectMap.get(subjKey) || {
         id: lesson.subject_id || subjKey,
-        name: lesson.subjects?.name || 'Subject',
+        name: subjName,
         code: lesson.subjects?.code || '',
         lessons: 0,
         minutes: 0,
@@ -464,15 +486,21 @@ export function calculateTeacherWorkload(lessons = []) {
     }
   }
 
+  const classes = [...classListMap.values()]
+    .map(({ _subjSet, ...rest }) => rest)
+    .sort((a, b) => a.label.localeCompare(b.label));
+
   return {
     totalLessons: lessons.length,
     totalMinutes,
     totalHours: Number((totalMinutes / 60).toFixed(1)),
     classesCount: classKeys.size,
     daysCount: daysSet.size,
+    avgPerDay: daysSet.size ? Number((lessons.length / daysSet.size).toFixed(1)) : 0,
     subjectsCount: subjectMap.size,
     subjects: [...subjectMap.values()].sort((a, b) => b.lessons - a.lessons || a.name.localeCompare(b.name)),
-    classes: [...classListMap.values()].sort((a, b) => a.label.localeCompare(b.label)),
+    classes,
+    dailyLoad,
     days: TIMETABLE_DAYS.filter((d) => daysSet.has(d)),
   };
 }

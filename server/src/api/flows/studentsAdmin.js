@@ -47,6 +47,7 @@ const HEADER_ALIASES = {
   first_name: ['firstname', 'first'],
   middle_name: ['middlename', 'middle'],
   last_name: ['lastname', 'surname', 'last'],
+  full_name: ['fullname', 'studentname', 'name', 'student'],
   gender: ['gender', 'sex'],
   date_of_birth: ['dateofbirth', 'birthdate', 'dob'],
   admission_date: ['admissiondate', 'enrolmentdate', 'enrollmentdate'],
@@ -54,7 +55,7 @@ const HEADER_ALIASES = {
   section_name: ['section', 'sectionname'],
   previous_school: ['previousschool', 'lastschool'],
   address: ['address', 'homeaddress'],
-  emergency_contact: ['emergencycontact', 'guardianphone', 'contact'],
+  emergency_contact: ['emergencycontact', 'guardianphone', 'contact', 'phone'],
   admission_number: ['admissionnumber', 'admissionno', 'studentid', 'id'],
 };
 
@@ -89,8 +90,20 @@ function cellText(value) {
 function toDateString(value) {
   if (value === null || value === undefined || value === '') return null;
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'invalid' : value.toISOString().slice(0, 10);
+  if (typeof value === 'number' && Number.isFinite(value) && value > 1000 && value < 100000) {
+    // Excel serial date (days since 1899-12-30)
+    const d = new Date(Math.round((value - 25569) * 86400 * 1000));
+    return Number.isNaN(d.getTime()) ? 'invalid' : d.toISOString().slice(0, 10);
+  }
   const text = String(value).trim();
   if (!text) return null;
+  if (/^\d{4,6}$/.test(text)) {
+    const serial = Number(text);
+    if (serial > 1000 && serial < 100000) {
+      const d = new Date(Math.round((serial - 25569) * 86400 * 1000));
+      return Number.isNaN(d.getTime()) ? 'invalid' : d.toISOString().slice(0, 10);
+    }
+  }
   let m = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
   if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
   // Schools write day/month/year; the template shows YYYY-MM-DD so this is a tolerance, not the default.
@@ -498,9 +511,9 @@ studentAdminRouter.post('/import', requirePermission('students.create'), importU
     let columnMap = {};
     for (let r = 1; r <= Math.min(10, sheet.rowCount); r += 1) {
       const candidate = pickColumnMap(sheet.getRow(r));
-      if (candidate.first_name) { headerRowNumber = r; columnMap = candidate; break; }
+      if (candidate.first_name || candidate.full_name) { headerRowNumber = r; columnMap = candidate; break; }
     }
-    if (!headerRowNumber) throw new ApiError(400, 'Could not find a "First name" column. Use the provided template.');
+    if (!headerRowNumber) throw new ApiError(400, 'Could not find a "First name" or "Student name" column. Use the provided template.');
 
     const [{ data: classes }, { data: sections }] = await Promise.all([
       supabase.from('classes').select('id, name').eq('school_id', schoolId),
@@ -519,8 +532,20 @@ studentAdminRouter.post('/import', requirePermission('students.create'), importU
     for (let r = headerRowNumber + 1; r <= maxRow; r += 1) {
       const row = sheet.getRow(r);
       const value = (field) => (columnMap[field] ? cellText(row.getCell(columnMap[field]).value).trim() : '');
-      const firstName = value('first_name');
-      if (!firstName && !value('last_name') && !value('admission_number')) continue; // blank row
+      let firstName = value('first_name');
+      let middleName = value('middle_name');
+      let lastName = value('last_name');
+      if (!firstName && columnMap.full_name) {
+        const parts = value('full_name').split(/\s+/).filter(Boolean);
+        firstName = parts[0] || '';
+        if (parts.length === 2) lastName = lastName || parts[1];
+        else if (parts.length >= 3) {
+          middleName = middleName || parts[1];
+          lastName = lastName || parts.slice(2).join(' ');
+        }
+      }
+      if (!firstName && !lastName && !value('admission_number')) continue; // blank row
+      if (/^\[example\]/i.test(firstName)) continue; // template example marker row
 
       const fail = (message) => { if (errors.length < 100) errors.push({ row: r, message }); };
       if (firstName.length < 2) { fail('First name is required (at least 2 letters).'); continue; }
@@ -529,9 +554,9 @@ studentAdminRouter.post('/import', requirePermission('students.create'), importU
       const gender = normalizeGender(value('gender'));
       if (gender === 'invalid') { fail('Gender must be male or female.'); continue; }
 
-      const dateOfBirth = toDateString(value('date_of_birth'));
+      const dateOfBirth = toDateString(columnMap.date_of_birth ? row.getCell(columnMap.date_of_birth).value : '');
       if (dateOfBirth === 'invalid') { fail('Date of birth is not a valid date.'); continue; }
-      const admissionDate = toDateString(value('admission_date'));
+      const admissionDate = toDateString(columnMap.admission_date ? row.getCell(columnMap.admission_date).value : '');
       if (admissionDate === 'invalid') { fail('Admission date is not a valid date.'); continue; }
 
       let classId = null;
@@ -542,17 +567,18 @@ studentAdminRouter.post('/import', requirePermission('students.create'), importU
         classId = found.id;
       }
       let sectionId = null;
-      const sectionName = value('section_name');
+      const sectionNameRaw = value('section_name');
+      const sectionName = sectionNameRaw.replace(/^section\s+/i, '').trim();
       if (sectionName) {
         if (!classId) { fail('A section needs a class on the same row.'); continue; }
-        const found = sectionByName.get(`${classId}:${sectionName.toLowerCase()}`);
-        if (!found) { fail(`Section "${sectionName}" does not exist in class "${className}".`); continue; }
+        const found = sectionByName.get(`${classId}:${sectionName.toLowerCase()}`) || sectionByName.get(`${classId}:${sectionNameRaw.toLowerCase()}`);
+        if (!found) { fail(`Section "${sectionNameRaw}" does not exist in class "${className}".`); continue; }
         sectionId = found.id;
       }
 
-      const providedNumber = value('admission_number').toUpperCase();
-      if (providedNumber && !/^[A-Z0-9]{3,32}$/.test(providedNumber)) {
-        fail('Admission number may only contain letters and digits (3–32 characters).');
+      const providedNumber = value('admission_number').replace(/\s+/g, '').toUpperCase();
+      if (providedNumber && !/^[A-Z0-9_-]{3,32}$/.test(providedNumber)) {
+        fail('Admission number may only contain letters, digits, hyphens, or underscores (3–32 characters).');
         continue;
       }
       if (providedNumber && seenNumbers.has(providedNumber)) {
@@ -566,8 +592,8 @@ studentAdminRouter.post('/import', requirePermission('students.create'), importU
         school_id: schoolId,
         admission_number: providedNumber || null,
         first_name: firstName,
-        middle_name: value('middle_name') || null,
-        last_name: value('last_name') || null,
+        middle_name: middleName || null,
+        last_name: lastName || null,
         gender,
         date_of_birth: dateOfBirth,
         admission_date: admissionDate,
@@ -582,7 +608,13 @@ studentAdminRouter.post('/import', requirePermission('students.create'), importU
     }
 
     if (!valid.length) {
-      return res.status(422).json({ data: { created: 0, failed: errors.length, total: errors.length, errors } });
+      const rowErrors = errors.length
+        ? errors
+        : [{ row: headerRowNumber + 1, message: 'No student rows were found below the header row.' }];
+      return res.status(422).json({
+        error: `Could not import file: Row ${rowErrors[0].row} — ${rowErrors[0].message}`,
+        data: { created: 0, failed: rowErrors.length, total: rowErrors.length, errors: rowErrors },
+      });
     }
 
     const plan = req.auth.subscription?.plan;

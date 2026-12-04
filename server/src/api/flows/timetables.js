@@ -82,6 +82,76 @@ function mayViewAllTimetables(auth) {
   return roles.some((r) => ['school_admin', 'principal', 'vice_principal', 'registrar', 'exam_officer'].includes(r));
 }
 
+/** Sort school-level timetable_periods by start time then sort_order. */
+function sortPeriodsSafe(periods = []) {
+  return [...periods].sort((a, b) => {
+    const at = parseTimeHHMM(a.start_time) || '99:99';
+    const bt = parseTimeHHMM(b.start_time) || '99:99';
+    return at.localeCompare(bt) || (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0);
+  });
+}
+
+/**
+ * Effective period columns for a teacher across one or more class timetables:
+ * school-level timetable_periods + per-timetable period_slots + lesson-derived slots,
+ * normalized to { period_number, name, start_time, end_time }, sorted by number.
+ */
+function buildTeacherPeriodSlots(schoolPeriods = [], timetables = [], lessons = []) {
+  const byNum = new Map();
+  const put = (slot) => {
+    const num = Number(slot.period_number ?? slot.sort_order);
+    if (!Number.isInteger(num) || num < 1) return;
+    const st = parseTimeHHMM(slot.start_time) || '';
+    const et = parseTimeHHMM(slot.end_time) || '';
+    const prev = byNum.get(num);
+    // Prefer entries that carry explicit times; prefer explicit names.
+    if (!prev) {
+      byNum.set(num, {
+        period_number: num,
+        name: String(slot.name || `Period ${num}`).trim() || `Period ${num}`,
+        start_time: st,
+        end_time: et,
+      });
+    } else {
+      if ((!prev.start_time || !prev.end_time) && st && et) { prev.start_time = st; prev.end_time = et; }
+      if (slot.name && (prev.name === `Period ${num}` || !prev.name)) prev.name = String(slot.name).trim();
+    }
+  };
+
+  for (const p of sortPeriodsSafe(schoolPeriods)) put({ ...p, period_number: Number(p.sort_order) || undefined });
+  for (const t of timetables) {
+    if (Array.isArray(t.period_slots)) for (const s of t.period_slots) put(s);
+  }
+  for (const l of lessons) {
+    const num = Number(l.period_number) || 1;
+    if (!byNum.has(num)) {
+      byNum.set(num, {
+        period_number: num,
+        name: `Period ${num}`,
+        start_time: parseTimeHHMM(l.start_time) || '',
+        end_time: parseTimeHHMM(l.end_time) || '',
+      });
+    } else {
+      const prev = byNum.get(num);
+      if ((!prev.start_time || !prev.end_time)) {
+        prev.start_time = prev.start_time || parseTimeHHMM(l.start_time) || '';
+        prev.end_time = prev.end_time || parseTimeHHMM(l.end_time) || '';
+      }
+    }
+  }
+
+  const maxLessonPeriod = lessons.reduce((m, l) => Math.max(m, Number(l.period_number) || 0), 0);
+  const maxConfigured = Math.max(0, ...byNum.keys());
+  const maxPeriodsPerDay = timetables.reduce((m, t) => Math.max(m, Number(t.periods_per_day) || 0), 0);
+  const count = Math.max(maxConfigured, maxLessonPeriod, maxPeriodsPerDay, byNum.size);
+  const out = [];
+  for (let n = 1; n <= count; n += 1) {
+    const preset = byNum.get(n);
+    out.push(preset || { period_number: n, name: `Period ${n}`, start_time: '', end_time: '' });
+  }
+  return out;
+}
+
 async function loadTimetableRow(supabase, schoolId, id) {
   const selectFields = await getTimetableSelect();
   const { data, error } = await supabase.from('timetables').select(selectFields)
@@ -967,7 +1037,6 @@ timetablesRouter.post('/import/:jobId/cancel', requirePermission(...WRITE_PERMS)
 // ── 7. Export Timetable (PDF, XLSX, CSV, DOCX) ──────────────────────────────
 timetablesRouter.get('/export', requirePermission(...EXPORT_PERMS), async (req, res, next) => {
   try {
-    await requireSchemaReady();
     const format = String(req.query.format || 'pdf').toLowerCase();
     const scope = String(req.query.scope || 'weekly').toLowerCase();
     if (!['pdf', 'xlsx', 'csv', 'docx'].includes(format)) {
@@ -977,11 +1046,22 @@ timetablesRouter.get('/export', requirePermission(...EXPORT_PERMS), async (req, 
       throw new ApiError(400, 'Supported export scopes are class, weekly, daily, and teacher.');
     }
 
+    const portalOnly = isPortalOnly(req.auth);
+    const pureTeacher = !portalOnly && !mayViewAllTimetables(req.auth) && req.auth.roles?.includes('teacher');
+    if (scope === 'teacher') {
+      if (portalOnly) {
+        throw new ApiError(403, 'Students and parents cannot export staff teacher schedules.');
+      }
+      const requestedTeacherId = req.query.teacher_id ? String(req.query.teacher_id) : '';
+      if (pureTeacher && requestedTeacherId && requestedTeacherId !== req.auth.userId) {
+        throw new ApiError(403, 'You may only export your own timetable.');
+      }
+    }
+
+    await requireSchemaReady();
     const supabase = requireDb();
     const schoolId = req.auth.schoolId;
     const schoolName = req.auth.school?.school_name || 'E-MADAARIS';
-    const portalOnly = isPortalOnly(req.auth);
-    const pureTeacher = !portalOnly && !mayViewAllTimetables(req.auth) && req.auth.roles?.includes('teacher');
 
     let title = 'Class Timetable';
     let metaPairs = [];
@@ -991,9 +1071,6 @@ timetablesRouter.get('/export', requirePermission(...EXPORT_PERMS), async (req, 
     if (scope === 'teacher') {
       const targetTeacherId = pureTeacher ? req.auth.userId : String(req.query.teacher_id || req.auth.userId || '');
       if (!targetTeacherId) throw new ApiError(400, 'Select a teacher to export.');
-      if (pureTeacher && targetTeacherId !== req.auth.userId) {
-        throw new ApiError(403, 'You may only export your own timetable.');
-      }
 
       const [{ data: teacher }, { data: pubTts }] = await Promise.all([
         supabase.from('school_users').select('id, full_name, email').eq('id', targetTeacherId).eq('school_id', schoolId).maybeSingle(),
@@ -1233,9 +1310,6 @@ timetablesRouter.get('/export', requirePermission(...EXPORT_PERMS), async (req, 
 // ── 8. Teacher Weekly Timetable & Dynamic Workload ──────────────────────────
 timetablesRouter.get('/teachers/:teacherId/schedule', requirePermission('timetable.view'), async (req, res, next) => {
   try {
-    await requireSchemaReady();
-    const supabase = requireDb();
-    const schoolId = req.auth.schoolId;
     const requestedTeacherId = req.params.teacherId;
 
     if (isPortalOnly(req.auth)) {
@@ -1245,37 +1319,121 @@ timetablesRouter.get('/teachers/:teacherId/schedule', requirePermission('timetab
       throw new ApiError(403, 'Teachers may only view their own timetable.');
     }
 
+    await requireSchemaReady();
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+
     const { data: teacher } = await supabase.from('school_users').select('id, full_name, email, avatar_url')
       .eq('id', requestedTeacherId).eq('school_id', schoolId).maybeSingle();
     if (!teacher) throw new ApiError(404, 'Teacher not found in this school.');
 
     const includeDraft = req.query.include_draft === 'true' && mayManageTimetables(req.auth);
     const statuses = includeDraft ? ['published', 'draft'] : ['published'];
-    let ttQuery = supabase.from('timetables').select('id, status, academic_year_id, school_days, academic_years(id, name)')
-      .eq('school_id', schoolId).in('status', statuses);
-    if (req.query.academic_year_id) ttQuery = ttQuery.eq('academic_year_id', String(req.query.academic_year_id));
+    const yearFilter = req.query.academic_year_id ? String(req.query.academic_year_id) : null;
+    const hasPeriodConfig = await timetablePeriodConfigColumns();
+    const ttSelect = `id, status, academic_year_id, school_days, academic_years(id, name, is_current, start_date, end_date)${hasPeriodConfig ? ', periods_per_day, period_slots' : ''}`;
 
-    const [{ data: tts, error: tte }, { data: settings }] = await Promise.all([
-      ttQuery,
-      supabase.from('school_settings').select('school_working_days, academic_year_id').eq('school_id', schoolId).maybeSingle(),
+    // Query all in-status timetables and filter academic year cleanly after discovering teacher scope
+    // so an omitted academic_year_id automatically targets the active year where this teacher has lessons
+    // rather than mixing two different years on one weekly grid.
+    const publishedScopeQuery = supabase.from('timetables').select('id, academic_year_id, status')
+      .eq('school_id', schoolId).eq('status', 'published');
+
+    const [
+      { data: allStatusTts, error: tte },
+      { data: settings },
+      { data: schoolPeriods },
+      { data: publishedScope },
+      { data: allYears },
+    ] = await Promise.all([
+      supabase.from('timetables').select(ttSelect).eq('school_id', schoolId).in('status', statuses),
+      supabase.from('school_settings').select('school_working_days, academic_year_id, timezone').eq('school_id', schoolId).maybeSingle(),
+      supabase.from('timetable_periods').select('id, name, start_time, end_time, sort_order').eq('school_id', schoolId).order('sort_order').limit(200),
+      publishedScopeQuery,
+      supabase.from('academic_years').select('id, name, is_current, start_date, end_date').eq('school_id', schoolId).order('created_at', { ascending: false }).limit(100),
     ]);
     if (tte) throw new ApiError(500, tte.message);
 
-    const ttIds = (tts || []).map((t) => t.id);
+    // Unfiltered published scope for this teacher -> authorized academic years.
+    const pubScopeIds = (publishedScope || []).map((t) => t.id);
+    const { data: teacherYearRows } = pubScopeIds.length
+      ? await supabase.from('timetable_lessons').select('timetable_id, academic_year_id')
+        .eq('school_id', schoolId).eq('teacher_id', requestedTeacherId).in('timetable_id', pubScopeIds)
+      : { data: [] };
+
+    const yearById = new Map((allYears || []).map((y) => [y.id, y]));
+    const pubYearByTtId = new Map((publishedScope || []).map((t) => [t.id, t.academic_year_id]));
+    const teacherYearIds = new Set(
+      (teacherYearRows || []).map((r) => r.academic_year_id || pubYearByTtId.get(r.timetable_id)).filter(Boolean),
+    );
+    const allowAllYears = mayViewAllTimetables(req.auth);
+    const academicYears = (allYears || []).filter((y) => allowAllYears || teacherYearIds.has(y.id));
+    const currentAcademicYear = (allYears || []).find((y) => y.is_current)
+      || (settings?.academic_year_id ? yearById.get(settings.academic_year_id) : null)
+      || null;
+
+    // Resolve effective academic year filter: explicit query param > active year (if teacher has lessons or no history) > latest teacher year.
+    const preferredYearId = yearFilter
+      || (currentAcademicYear && (teacherYearIds.has(currentAcademicYear.id) || teacherYearIds.size === 0)
+        ? currentAcademicYear.id
+        : (academicYears[0]?.id || currentAcademicYear?.id || null));
+
+    const tts = (allStatusTts || []).filter((t) => !preferredYearId || t.academic_year_id === preferredYearId);
+    const ttIds = tts.map((t) => t.id);
     const { data: lessonRows, error: le } = ttIds.length
       ? await supabase.from('timetable_lessons').select(LESSON_SELECT)
         .eq('school_id', schoolId).eq('teacher_id', requestedTeacherId).in('timetable_id', ttIds)
       : { data: [], error: null };
     if (le) throw new ApiError(500, le.message);
 
-    const lessons = sortLessons(lessonRows);
+    const ttStatusById = new Map(tts.map((t) => [t.id, t.status]));
+    const lessons = sortLessons(lessonRows).map((l) => {
+      const ttStatus = ttStatusById.get(l.timetable_id) || 'published';
+      return { ...l, timetable_status: ttStatus, status: ttStatus };
+    });
     const workload = calculateTeacherWorkload(lessons);
+
+    // Breaks + configured school-day rows across the in-scope published timetables.
+    const [{ data: breakRows }, { data: dayRows }] = await Promise.all([
+      ttIds.length
+        ? supabase.from('timetable_breaks').select('*').in('timetable_id', ttIds).order('start_time')
+        : Promise.resolve({ data: [] }),
+      ttIds.length
+        ? supabase.from('timetable_days').select('*').in('timetable_id', ttIds).order('sort_order')
+        : Promise.resolve({ data: [] }),
+    ]);
+
+    // Effective configured days: school working days + explicitly enabled days + days with lessons.
+    const schoolDays = normalizeSchoolDays(settings?.school_working_days);
+    const explicitlyEnabled = TIMETABLE_DAYS.filter((d) => (dayRows || []).some((r) => r.day_of_week === d && r.is_school_day));
+    const explicitlyDisabled = new Set((dayRows || []).filter((r) => r.is_school_day === false).map((r) => r.day_of_week));
+    const lessonDays = TIMETABLE_DAYS.filter((d) => lessons.some((l) => l.day_of_week === d));
+    const daySet = new Set([...schoolDays, ...explicitlyEnabled, ...lessonDays]);
+    for (const d of explicitlyDisabled) daySet.delete(d);
+    const workingDays = TIMETABLE_DAYS.filter((d) => daySet.has(d));
+
+    const academicYear = (tts?.[0]?.academic_years)
+      || (preferredYearId ? yearById.get(preferredYearId) : null)
+      || currentAcademicYear
+      || academicYears[0]
+      || null;
+
+    // Effective period columns: school-level periods + per-timetable slots + lesson-derived slots.
+    const periodSlots = buildTeacherPeriodSlots(schoolPeriods || [], tts || [], lessons);
 
     res.json({
       data: {
         teacher,
-        academic_year: tts?.[0]?.academic_years || null,
-        workingDays: normalizeSchoolDays(settings?.school_working_days),
+        academic_year: academicYear,
+        currentAcademicYear,
+        academicYears,
+        workingDays,
+        schoolDays,
+        periods: sortPeriodsSafe(schoolPeriods || []),
+        periodSlots,
+        periodsPerDay: periodSlots.length,
+        breaks: breakRows || [],
+        timezone: settings?.timezone || 'Africa/Mogadishu',
         workload,
         lessons,
       },

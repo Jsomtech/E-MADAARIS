@@ -91,6 +91,7 @@ export default function StudentImportModal({ open, onClose, onImported }) {
         toast.warn(t('sections.importNone', { defaultValue: 'No rows could be imported — check the row list.' }));
       }
     } catch (error) {
+      if (error.data) setResult(error.data);
       toast.error(error.details ? JSON.stringify(error.details) : error.message);
     } finally { setBusy(false); }
   }, [file, yearId, onImported, t]);
@@ -224,7 +225,7 @@ export default function StudentImportModal({ open, onClose, onImported }) {
               </div>
             )}
             {result.errors?.length > 0 && (
-              <details className="mt-1">
+              <details className="mt-1" open={!result.created}>
                 <summary className="text-danger">
                   {t('sections.importErrors', { defaultValue: '{{count}} rows need attention', count: result.errors.length })}
                 </summary>

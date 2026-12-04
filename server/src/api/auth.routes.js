@@ -281,9 +281,13 @@ function publicProfile(auth) {
     : roleRoute(derivePrimaryRole(auth));
   return {
     type: auth.type,
+    // `id` mirrors `userId` (school_users.id / platform_users.id) so clients can read either.
+    id: auth.userId,
     userId: auth.userId,
     fullName: auth.fullName,
     email: auth.email,
+    // Profile photo for staff accounts; null falls back to rendered initials.
+    avatarUrl: auth.avatarUrl || null,
     mustChangePassword: Boolean(auth.mustChangePassword),
     roles: auth.roles,
     primaryRole: auth.type === 'school' ? derivePrimaryRole(auth) : (auth.isSuperAdmin ? 'super_admin' : 'platform_support'),

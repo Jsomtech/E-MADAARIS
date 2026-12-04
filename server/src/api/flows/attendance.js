@@ -63,8 +63,13 @@ const todayIso = () => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 
-/** A teacher without administrative rights takes one subject at a time. */
-const isTeacherScoped = (auth) => auth.roles.includes('teacher') && !auth.roles.includes('school_admin');
+/** A teacher without administrative rights cannot edit a submitted attendance sheet until the next day. */
+const canEditSubmittedAttendance = (auth) => (
+  auth?.roles?.includes('school_admin')
+  || auth?.permissions?.has?.('attendance.approve')
+  || auth?.permissions?.has?.('school.edit')
+);
+const isTeacherScoped = (auth) => auth?.roles?.includes('teacher') && !canEditSubmittedAttendance(auth);
 
 /** One attendance sheet per class/subject/date; the next submission opens the next day. */
 async function findSession(supabase, auth, classId, subjectId, date) {
@@ -76,12 +81,14 @@ async function findSession(supabase, auth, classId, subjectId, date) {
   return data || null;
 }
 
-// Bulk save for a class session. Enforces: teacher may only mark assigned classes/subjects,
-// a teacher must pick one of their subjects, and each class/subject/day can be taken once.
+// Bulk save for a class session.
+// - Teachers must choose an assigned class, may submit once per day, and cannot edit until next day.
+// - School Admins (and attendance.approve) can edit an already-submitted session.
 attendanceRouter.post('/sessions', requirePermission('attendance.create'), async (req, res, next) => {
   try {
     const body = z.object({
       class_id: z.string().uuid(),
+      section_id: z.string().uuid().nullable().optional(),
       subject_id: z.string().uuid().nullable().optional(),
       session_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       session_type: z.enum(['daily', 'subject']).default('daily'),
@@ -107,10 +114,8 @@ attendanceRouter.post('/sessions', requirePermission('attendance.create'), async
       }
     }
 
-    if (isTeacherScoped(req.auth)) {
-      if (!body.subject_id) {
-        throw new ApiError(400, 'Select the subject you are taking attendance for.');
-      }
+    // If a teacher picks a specific subject, verify they teach that subject in the class.
+    if (isTeacherScoped(req.auth) && body.subject_id) {
       const [{ data: assigned }, { data: lessons }, { data: pubLessons }] = await Promise.all([
         supabase.from('teacher_assignments').select('id')
           .eq('school_id', req.auth.schoolId).eq('school_user_id', req.auth.userId)
@@ -128,32 +133,52 @@ attendanceRouter.post('/sessions', requirePermission('attendance.create'), async
       }
     }
 
-    const existing = await findSession(supabase, req.auth, body.class_id, body.subject_id || null, body.session_date);
-    if (existing) {
-      const when = existing.created_at
-        ? ` (recorded ${new Date(existing.created_at).toLocaleString()})`
-        : '';
-      throw new ApiError(409,
-        `Attendance for this ${body.subject_id ? 'subject' : 'class'} was already submitted on ${body.session_date}${when}. It can be taken again tomorrow.`);
-    }
-    // Every marked student must actually belong to the class on the session.
-    const { data: roster } = await supabase.from('students').select('id')
+    // Every marked student must actually belong to the class (and section if specified).
+    let rosterQuery = supabase.from('students').select('id')
       .eq('school_id', req.auth.schoolId).eq('class_id', body.class_id)
       .in('id', body.records.map((r) => r.student_id));
+    if (body.section_id) rosterQuery = rosterQuery.eq('section_id', body.section_id);
+    const { data: roster } = await rosterQuery;
     const rosterIds = new Set((roster || []).map((s) => s.id));
     if (body.records.some((r) => !rosterIds.has(r.student_id))) {
       throw new ApiError(400, 'The attendance sheet contains a student who is not in this class');
     }
-    const { data: session, error: se } = await supabase.from('attendance_sessions').upsert({
-      school_id: req.auth.schoolId, class_id: body.class_id, subject_id: body.subject_id || null,
-      session_date: body.session_date, session_type: body.session_type,
-      status: 'submitted', created_by: req.auth.userId,
-    }, { onConflict: 'school_id,class_id,subject_id,session_date' }).select().single();
-    if (se) throw new ApiError(500, se.message);
 
-    // Replace only this session's records; sibling classes/subjects on the same date stay intact.
+    const existing = await findSession(supabase, req.auth, body.class_id, body.subject_id || null, body.session_date);
+    const adminCanEdit = canEditSubmittedAttendance(req.auth);
+    if (existing && !adminCanEdit) {
+      // Allow separate sections of the same class to be recorded once each if no overlap yet,
+      // while blocking any re-submission or editing of already-submitted students until next day.
+      const { data: alreadyMarked } = await supabase.from('attendance_records')
+        .select('student_id')
+        .eq('school_id', req.auth.schoolId)
+        .eq('session_id', existing.id)
+        .in('student_id', body.records.map((r) => r.student_id))
+        .limit(1);
+      if (!body.section_id || (alreadyMarked || []).length > 0) {
+        const when = existing.created_at
+          ? ` (recorded ${new Date(existing.created_at).toLocaleString()})`
+          : '';
+        throw new ApiError(409,
+          `Attendance for this ${body.subject_id ? 'subject' : 'class'} was already submitted on ${body.session_date}${when}. Teachers cannot edit it until the next day.`);
+      }
+    }
+
+    let session = existing;
+    if (!session) {
+      const { data: created, error: se } = await supabase.from('attendance_sessions').upsert({
+        school_id: req.auth.schoolId, class_id: body.class_id, subject_id: body.subject_id || null,
+        session_date: body.session_date, session_type: body.subject_id ? 'subject' : body.session_type,
+        status: 'submitted', created_by: req.auth.userId,
+      }, { onConflict: 'school_id,class_id,subject_id,session_date' }).select().single();
+      if (se) throw new ApiError(500, se.message);
+      session = created;
+    }
+
+    const studentIds = body.records.map((r) => r.student_id);
+    // Replace only the submitted students' records in this session (preserving other sections if any).
     await supabase.from('attendance_records').delete()
-      .eq('school_id', req.auth.schoolId).eq('session_id', session.id);
+      .eq('school_id', req.auth.schoolId).eq('session_id', session.id).in('student_id', studentIds);
     const rows = body.records.map((r) => ({
       school_id: req.auth.schoolId, session_id: session.id, student_id: r.student_id,
       class_id: body.class_id, subject_id: body.subject_id || null,
@@ -167,31 +192,177 @@ attendanceRouter.post('/sessions', requirePermission('attendance.create'), async
       date: body.session_date,
       flagged: body.records.filter((r) => ALERTED_STATUSES[r.attendance_status]),
     });
-    await audit(req, { module: 'attendance', action: 'submitted', recordId: session.id, summary: `${rows.length} students for ${body.session_date}` });
-    res.json({ data: { session, saved: rows.length } });
+    await audit(req, {
+      module: 'attendance',
+      action: existing ? 'updated' : 'submitted',
+      recordId: session.id,
+      summary: `${rows.length} students for ${body.session_date}`,
+    });
+    res.json({ data: { session, saved: rows.length, updated: Boolean(existing) } });
   } catch (e) { next(e); }
 });
 
-// Lets the sheet show "already taken today" before the teacher marks anyone.
+// Lets the sheet show "already taken today" + existing marks and whether this user can edit.
 attendanceRouter.get('/session-state', requirePermission('attendance.view'), async (req, res, next) => {
   try {
-    const { class_id: classId, subject_id: subjectId, date } = z.object({
+    const { class_id: classId, section_id: sectionId, subject_id: subjectId, date } = z.object({
       class_id: z.string().uuid(),
+      section_id: z.string().uuid().optional(),
       subject_id: z.string().uuid().optional(),
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     }).parse(req.query);
-    const session = await findSession(requireDb(), req.auth, classId, subjectId || null, date);
-    if (!session) return res.json({ data: { taken: false } });
-    const { count } = await requireDb().from('attendance_records')
-      .select('*', { count: 'exact', head: true }).eq('session_id', session.id);
+    const supabase = requireDb();
+    const session = await findSession(supabase, req.auth, classId, subjectId || null, date);
+    const adminCanEdit = canEditSubmittedAttendance(req.auth);
+    if (!session) return res.json({ data: { taken: false, canEdit: true, records: [] } });
+
+    let recQ = supabase.from('attendance_records')
+      .select('student_id, attendance_status, remarks, students!inner(section_id)')
+      .eq('school_id', req.auth.schoolId)
+      .eq('session_id', session.id);
+    if (sectionId) recQ = recQ.eq('students.section_id', sectionId);
+    const { data: recRows } = await recQ;
+    const records = (recRows || []).map((r) => ({
+      student_id: r.student_id,
+      attendance_status: r.attendance_status,
+      remarks: r.remarks || '',
+    }));
+    const taken = sectionId ? records.length > 0 : true;
     res.json({
       data: {
-        taken: true,
+        taken,
+        canEdit: !taken || adminCanEdit,
         session: {
           id: session.id, status: session.status, session_type: session.session_type,
-          created_at: session.created_at, records: count || 0,
+          created_at: session.created_at, records: records.length,
           taken_by: session.school_users?.full_name || null,
         },
+        records,
+      },
+    });
+  } catch (e) { next(e); }
+});
+
+// Teacher Attendance Dashboard overview: KPI stats, trend, recent sessions, sections.
+attendanceRouter.get('/overview', requirePermission('attendance.view'), async (req, res, next) => {
+  try {
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+    const date = req.query.date ? String(req.query.date) : todayIso();
+    const scopeClasses = await teacherClassIds(req.auth);
+
+    let clsQ = supabase.from('classes').select('id, name').eq('school_id', schoolId).order('name');
+    if (scopeClasses !== null) {
+      if (!scopeClasses.length) {
+        return res.json({
+          data: {
+            date,
+            stats: { totalStudents: 0, presentToday: 0, absentToday: 0, lateToday: 0, presentRate: 0, absentRate: 0, classesCount: 0 },
+            classes: [],
+            sections: [],
+            trend: [],
+            recentSessions: [],
+          },
+        });
+      }
+      clsQ = clsQ.in('id', scopeClasses);
+    }
+
+    const [{ data: classes }, { data: sections }] = await Promise.all([
+      clsQ,
+      scopeClasses?.length
+        ? supabase.from('sections').select('id, name, class_id').eq('school_id', schoolId).in('class_id', scopeClasses).order('name')
+        : supabase.from('sections').select('id, name, class_id').eq('school_id', schoolId).order('name'),
+    ]);
+    const classIds = (classes || []).map((c) => c.id);
+    if (!classIds.length) {
+      return res.json({
+        data: {
+          date,
+          stats: { totalStudents: 0, presentToday: 0, absentToday: 0, lateToday: 0, presentRate: 0, absentRate: 0, classesCount: 0 },
+          classes: [],
+          sections: [],
+          trend: [],
+          recentSessions: [],
+        },
+      });
+    }
+
+    const sevenDaysAgo = (() => {
+      const d = new Date(`${date}T00:00:00`);
+      d.setDate(d.getDate() - 6);
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    })();
+
+    const [{ count: totalStudents }, { data: recentRecs }, { data: sessions }] = await Promise.all([
+      supabase.from('students').select('*', { count: 'exact', head: true })
+        .eq('school_id', schoolId).eq('status', 'active').in('class_id', classIds),
+      supabase.from('attendance_records')
+        .select('attendance_date, attendance_status, session_id')
+        .eq('school_id', schoolId).in('class_id', classIds)
+        .gte('attendance_date', sevenDaysAgo).lte('attendance_date', date).limit(10000),
+      supabase.from('attendance_sessions')
+        .select('id, session_date, class_id, status, classes(name)')
+        .eq('school_id', schoolId).in('class_id', classIds)
+        .order('session_date', { ascending: false }).order('created_at', { ascending: false }).limit(8),
+    ]);
+
+    const todayRecs = (recentRecs || []).filter((r) => r.attendance_date === date);
+    const presentToday = todayRecs.filter((r) => r.attendance_status === 'present').length;
+    const absentToday = todayRecs.filter((r) => r.attendance_status === 'absent').length;
+    const lateToday = todayRecs.filter((r) => r.attendance_status === 'late').length;
+    const todayTotal = todayRecs.length || totalStudents || 0;
+    const presentRate = todayTotal ? Number(((presentToday / todayTotal) * 100).toFixed(1)) : 0;
+    const absentRate = todayTotal ? Number(((absentToday / todayTotal) * 100).toFixed(1)) : 0;
+
+    // Daily trend over dates that have records
+    const byDate = new Map();
+    for (const r of recentRecs || []) {
+      const cur = byDate.get(r.attendance_date) || { date: r.attendance_date, present: 0, total: 0 };
+      cur.total += 1;
+      if (r.attendance_status === 'present' || r.attendance_status === 'late') cur.present += 1;
+      byDate.set(r.attendance_date, cur);
+    }
+    const trend = [...byDate.values()]
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(-5)
+      .map((d) => ({
+        date: d.date,
+        label: new Date(`${d.date}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short' }),
+        rate: d.total ? Math.round((d.present / d.total) * 100) : 0,
+      }));
+
+    // Tally each recent session's present / absent / late counts
+    const bySession = new Map();
+    for (const r of recentRecs || []) {
+      if (!r.session_id) continue;
+      const cur = bySession.get(r.session_id) || { present: 0, absent: 0, late: 0 };
+      if (cur[r.attendance_status] !== undefined) cur[r.attendance_status] += 1;
+      bySession.set(r.session_id, cur);
+    }
+    const recentSessions = (sessions || []).slice(0, 5).map((s) => ({
+      id: s.id,
+      date: s.session_date,
+      className: s.classes?.name || 'Class',
+      ...(bySession.get(s.id) || { present: 0, absent: 0, late: 0 }),
+    }));
+
+    res.json({
+      data: {
+        date,
+        stats: {
+          totalStudents: totalStudents || 0,
+          presentToday,
+          absentToday,
+          lateToday,
+          presentRate,
+          absentRate,
+          classesCount: classIds.length,
+        },
+        classes: classes || [],
+        sections: sections || [],
+        trend,
+        recentSessions,
       },
     });
   } catch (e) { next(e); }
