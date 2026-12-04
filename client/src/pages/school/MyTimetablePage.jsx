@@ -44,10 +44,24 @@ function toMins(hhmm) {
   return (h * 60) + (m || 0);
 }
 
-function buildColumns(lessons = [], breaks = [], entries = [], periods = []) {
-  // Prefer modern lessons + breaks when present; fall back seamlessly to legacy entries + periods
-  if (lessons.length > 0 || breaks.length > 0) {
+function buildColumns(lessons = [], breaks = [], entries = [], periods = [], periodSlots = []) {
+  // Prefer modern lessons + configured periodSlots + breaks when present; fall back seamlessly to legacy entries + periods
+  if (lessons.length > 0 || breaks.length > 0 || periodSlots.length > 0) {
     const pMap = new Map();
+    for (const s of periodSlots || []) {
+      const pNum = Number(s.period_number) || 1;
+      const st = fmtTimeHHMM(s.start_time);
+      const et = fmtTimeHHMM(s.end_time);
+      pMap.set(pNum, {
+        kind: 'period',
+        key: `p-${pNum}`,
+        periodNumber: pNum,
+        label: s.name || `Period ${pNum}`,
+        defaultSpan: st && et ? `${st}–${et}` : '',
+        times: new Set(st && et ? [`${st}–${et}`] : []),
+        earliest: st || '08:00',
+      });
+    }
     for (const l of lessons) {
       const pNum = Number(l.period_number) || 1;
       if (!pMap.has(pNum)) {
@@ -71,8 +85,8 @@ function buildColumns(lessons = [], breaks = [], entries = [], periods = []) {
       const ts = [...p.times];
       return {
         ...p,
-        sublabel: ts.length === 1 ? ts[0] : (ts.length > 1 ? 'Custom times' : ''),
-        sortKey: `${p.earliest}-0-${String(p.periodNumber).padStart(2, '0')}`,
+        sublabel: p.defaultSpan || (ts.length === 1 ? ts[0] : (ts.length > 1 ? 'Custom times' : '')),
+        sortKey: `${p.earliest}-0-${String(p.periodNumber).padStart(3, '0')}`,
       };
     });
 
@@ -163,7 +177,8 @@ export default function MyTimetablePage() {
     return { current, next };
   }, [effectiveLessons, clock]);
 
-  const columns = useMemo(() => buildColumns(lessons, breaks, entries, periods), [lessons, breaks, entries, periods]);
+  const periodSlots = useMemo(() => data?.periodSlots || [], [data?.periodSlots]);
+  const columns = useMemo(() => buildColumns(lessons, breaks, entries, periods, periodSlots), [lessons, breaks, entries, periods, periodSlots]);
 
   const dailyTimeline = useMemo(() => {
     const dayLessons = effectiveLessons

@@ -8,10 +8,13 @@ import JSZip from 'jszip';
 import {
   DEFAULT_SCHOOL_DAYS,
   TIMETABLE_DAYS,
+  buildDefaultPeriodSlots,
   calculateTeacherWorkload,
   detectTimetableConflicts,
+  effectivePeriodSlotsForTimetable,
   eligibleTeachersForSlot,
   isSubjectAssignedToClass,
+  normalizeAndValidatePeriodSlots,
   normalizeDay,
   normalizeSchoolDays,
   parseTimeHHMM,
@@ -454,8 +457,10 @@ test('Scenario 18, 20, 21 & 30: RBAC role permission defaults & HTTP enforcement
   studentApp.use(express.json());
   studentApp.use((req, _res, next) => {
     req.auth = {
+      type: 'school',
       userId: 'stu-user-1',
       schoolId: SCHOOL_ID,
+      school: { id: SCHOOL_ID, status: 'active' },
       roles: ['student'],
       permissions: DEFAULT_ROLE_PERMISSIONS.student,
     };
@@ -464,9 +469,10 @@ test('Scenario 18, 20, 21 & 30: RBAC role permission defaults & HTTP enforcement
   studentApp.use('/school/timetables', timetablesRouter);
   studentApp.use((err, _req, res, _next) => res.status(err.status || 500).json({ error: err.message }));
 
-  // Students attempting to create timetable, schedule lesson, import, or publish get 403 Forbidden
+  // Students attempting to create timetable, configure periods, schedule lesson, import, or publish get 403 Forbidden
   for (const [method, endpoint, body] of [
     ['POST', '/school/timetables', { name: 'Hack' }],
+    ['POST', `/school/timetables/${TT_F2A}/periods`, { period_slots: [] }],
     ['POST', `/school/timetables/${TT_F2A}/lessons`, { period_number: 1 }],
     ['POST', `/school/timetables/${TT_F2A}/breaks`, { break_name: 'Break' }],
     ['POST', `/school/timetables/${TT_F2A}/publish`, {}],
@@ -476,10 +482,66 @@ test('Scenario 18, 20, 21 & 30: RBAC role permission defaults & HTTP enforcement
   ]) {
     const r = await httpRequest(studentApp, method, endpoint, body);
     assert.equal(r.status, 403, `${method} ${endpoint} must forbid student edits`);
+    assert.match(r.json.error, /missing permission/i);
   }
 
   // Time formatting sanity
   assert.equal(parseTimeHHMM('08:05:00'), '08:05');
   assert.equal(timesOverlap('08:00', '08:40', '08:40', '09:20'), false);
   assert.equal(timesOverlap('08:00', '08:40', '08:30', '09:10'), true);
+});
+
+test('Configurable Periods Per Day (5, 6, 7+ periods), overlap validation, lesson preservation on trim, and section/year subject scope', () => {
+  // Build 5, 6, 7, and 9 periods per day dynamically (no cap at 5, 6, or 7)
+  assert.equal(buildDefaultPeriodSlots(5).length, 5);
+  assert.equal(buildDefaultPeriodSlots(6).length, 6);
+  assert.equal(buildDefaultPeriodSlots(7).length, 7);
+  const nineSlots = buildDefaultPeriodSlots(9);
+  assert.equal(nineSlots.length, 9);
+  assert.equal(nineSlots[8].period_number, 9);
+
+  // Reject overlapping configured period windows
+  const overlappingConfig = normalizeAndValidatePeriodSlots({
+    slots: [
+      { period_number: 1, name: 'Period 1', start_time: '08:00', end_time: '08:40' },
+      { period_number: 2, name: 'Period 2', start_time: '08:30', end_time: '09:10' },
+    ],
+  });
+  assert.equal(overlappingConfig.valid, false);
+  assert.match(overlappingConfig.errors[0].message, /overlaps/i);
+
+  // Reducing from 6 to 5 periods warns about existing Period 6 lesson while preserving it
+  const preservedLessons = [
+    { id: 'l-sat-2', day_of_week: 'Saturday', period_number: 2, start_time: '08:40', end_time: '09:20' },
+    { id: 'l-sat-6', day_of_week: 'Saturday', period_number: 6, start_time: '11:20', end_time: '12:00' },
+  ];
+  const trimCheck = normalizeAndValidatePeriodSlots({
+    slots: buildDefaultPeriodSlots(5),
+    periodsPerDay: 5,
+    lessons: preservedLessons,
+  });
+  assert.equal(trimCheck.valid, true);
+  assert.equal(trimCheck.periodsPerDay, 5);
+  assert.equal(trimCheck.warnings.length, 1);
+  assert.match(trimCheck.warnings[0], /preserved intact/i);
+
+  // Adding 1 lesson to Period 2 keeps ALL 6 configured period slots active for Saturday..Wednesday
+  const resolvedSlots = effectivePeriodSlotsForTimetable(
+    { periods_per_day: 6, period_slots: buildDefaultPeriodSlots(6) },
+    [{ id: 'only-one', day_of_week: 'Saturday', period_number: 2, start_time: '08:40', end_time: '09:20' }],
+    [],
+    [],
+  );
+  assert.equal(resolvedSlots.length, 6);
+  assert.deepEqual(resolvedSlots.map((s) => s.period_number), [1, 2, 3, 4, 5, 6]);
+
+  // Section + academic year scoped class_subjects filter
+  const scopedClassSubjects = [
+    { class_id: CLASS_F2, section_id: SEC_A, academic_year_id: YEAR_ID, subject_id: SUBJ_MATH, status: 'active' },
+    { class_id: CLASS_F2, section_id: 'other-sec', academic_year_id: YEAR_ID, subject_id: SUBJ_PHYS, status: 'active' },
+    { class_id: CLASS_F2, section_id: null, academic_year_id: YEAR_ID, subject_id: SUBJ_ENG, status: 'inactive' },
+  ];
+  assert.equal(isSubjectAssignedToClass(scopedClassSubjects, CLASS_F2, SUBJ_MATH, SEC_A, YEAR_ID), true);
+  assert.equal(isSubjectAssignedToClass(scopedClassSubjects, CLASS_F2, SUBJ_PHYS, SEC_A, YEAR_ID), false);
+  assert.equal(isSubjectAssignedToClass(scopedClassSubjects, CLASS_F2, SUBJ_ENG, SEC_A, YEAR_ID), false);
 });

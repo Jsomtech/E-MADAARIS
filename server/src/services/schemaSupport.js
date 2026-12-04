@@ -214,3 +214,19 @@ export async function subjectsMgmtSchemaReady() {
   }
   return true;
 }
+
+/**
+ * Migration 0031 adds periods_per_day and period_slots jsonb on timetables.
+ * Never caches false permanently so applying SQL works without restart.
+ */
+let timetablePeriodConfig = null;
+
+export async function timetablePeriodConfigColumns() {
+  if (timetablePeriodConfig === true) return true;
+  const { error } = await requireDb().from('timetables').select('id, periods_per_day, period_slots').limit(1);
+  if (!error) { timetablePeriodConfig = true; return true; }
+  if (/could not find|does not exist|schema cache|unknown column|relation/i.test(error.message || '')) {
+    return false;
+  }
+  return true;
+}

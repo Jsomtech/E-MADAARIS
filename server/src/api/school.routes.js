@@ -20,9 +20,11 @@ import { reclaimIdentity, temporaryPassword } from '../services/authIdentity.js'
 import { listTeacherStaff } from '../services/staffRoles.js';
 import { sendAccountConfirmation } from '../services/accountEmails.js';
 import { alertUsers } from '../services/notify.js';
-import { notificationOpsReady, timetableMgmtSchemaReady } from '../services/schemaSupport.js';
 import {
-  calculateTeacherWorkload, normalizeSchoolDays, parseTimeHHMM, sortLessons,
+  notificationOpsReady, timetableMgmtSchemaReady, timetablePeriodConfigColumns,
+} from '../services/schemaSupport.js';
+import {
+  calculateTeacherWorkload, effectivePeriodSlotsForTimetable, normalizeSchoolDays, parseTimeHHMM, sortLessons,
 } from '../services/timetableValidation.js';
 import { env } from '../config/env.js';
 
@@ -999,8 +1001,12 @@ function periodsFromCompatEntries(compatEntries) {
 
 async function resolvePublishedClassSchedule(supabase, schoolId, student, defaultWorkingDays) {
   if (!student?.class_id) return null;
+  const hasPeriodCols = await timetablePeriodConfigColumns();
+  const selectCols = hasPeriodCols
+    ? 'id, name, status, section_id, academic_year_id, effective_start_date, effective_end_date, school_days, periods_per_day, period_slots, version, published_at, academic_years(id, name)'
+    : 'id, name, status, section_id, academic_year_id, effective_start_date, effective_end_date, school_days, version, published_at, academic_years(id, name)';
   const { data: classTts } = await supabase.from('timetables')
-    .select('id, name, status, section_id, academic_year_id, effective_start_date, effective_end_date, school_days, version, published_at, academic_years(id, name)')
+    .select(selectCols)
     .eq('school_id', schoolId).eq('class_id', student.class_id).order('published_at', { ascending: false });
 
   if (!classTts?.length) return null; // Caller may fall back to legacy timetable_entries
@@ -1015,24 +1021,28 @@ async function resolvePublishedClassSchedule(supabase, schoolId, student, defaul
 
   if (!picked) {
     // Draft or archived timetables exist for this class — strictly hide unpublished schedules
-    return { timetable: null, lessons: [], breaks: [], entries: [], periods: [], workingDays: normalizeSchoolDays(defaultWorkingDays), draftHidden: true };
+    return { timetable: null, lessons: [], breaks: [], entries: [], periods: [], periodSlots: [], workingDays: normalizeSchoolDays(defaultWorkingDays), draftHidden: true };
   }
 
-  const [{ data: lessons }, { data: breaks }, { data: days }] = await Promise.all([
+  const [{ data: lessons }, { data: breaks }, { data: days }, { data: periodAudits }] = await Promise.all([
     supabase.from('timetable_lessons').select(PERSONAL_LESSON_SELECT).eq('timetable_id', picked.id),
     supabase.from('timetable_breaks').select('*').eq('timetable_id', picked.id).order('start_time'),
     supabase.from('timetable_days').select('*').eq('timetable_id', picked.id).order('sort_order'),
+    supabase.from('timetable_audit_logs').select('action, details, created_at').eq('timetable_id', picked.id).eq('action', 'periods_configured').order('created_at', { ascending: false }).limit(1),
   ]);
   const enabledDays = days?.length
     ? TIMETABLE_DAYS.filter((d) => days.find((r) => r.day_of_week === d)?.is_school_day)
     : normalizeSchoolDays(picked.school_days || defaultWorkingDays);
-  const compat = compatEntriesFromLessons(lessons);
+  const sortedLessons = sortLessons(lessons);
+  const compat = compatEntriesFromLessons(sortedLessons);
+  const periodSlots = effectivePeriodSlotsForTimetable(picked, sortedLessons, [], periodAudits || []);
   return {
     timetable: picked,
-    lessons: sortLessons(lessons),
+    lessons: sortedLessons,
     breaks: breaks || [],
     entries: compat,
     periods: periodsFromCompatEntries(compat),
+    periodSlots,
     workingDays: enabledDays,
     draftHidden: false,
   };
@@ -1071,6 +1081,7 @@ schoolRouter.get('/me/timetable', async (req, res, next) => {
             breaks: resolved.breaks,
             entries: resolved.entries,
             periods: resolved.periods,
+            periodSlots: resolved.periodSlots || [],
             workingDays: resolved.workingDays,
             timezone,
           },
@@ -1120,6 +1131,7 @@ schoolRouter.get('/me/timetable', async (req, res, next) => {
             breaks: resolved.breaks,
             entries: resolved.entries,
             periods: resolved.periods,
+            periodSlots: resolved.periodSlots || [],
             workingDays: resolved.workingDays,
             timezone,
           },

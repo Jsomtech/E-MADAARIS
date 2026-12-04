@@ -122,10 +122,24 @@ export function sortLessons(lessons) {
 }
 
 /**
- * Returns true if the school allows `subjectId` on `classId` based on `class_subjects`.
+ * Returns true if the school allows `subjectId` on `(classId, sectionId, academicYearId)`
+ * based on `class_subjects`. Class-wide entries (null section_id / null academic_year_id) apply
+ * broadly while section- or year-specific assignments match their configured scope.
  */
-export function isSubjectAssignedToClass(classSubjects, classId, subjectId) {
-  return (classSubjects || []).some((cs) => cs.class_id === classId && cs.subject_id === subjectId);
+export function isSubjectAssignedToClass(
+  classSubjects,
+  classId,
+  subjectId,
+  sectionId = null,
+  academicYearId = null,
+) {
+  return (classSubjects || []).some((cs) => (
+    cs.class_id === classId
+    && cs.subject_id === subjectId
+    && cs.status !== 'inactive'
+    && (!cs.section_id || !sectionId || cs.section_id === sectionId)
+    && (!cs.academic_year_id || !academicYearId || cs.academic_year_id === academicYearId)
+  ));
 }
 
 /**
@@ -227,10 +241,16 @@ export function validateCandidateLesson({
 
   if (!candidate.subject_id) {
     errors.push({ field: 'subject_id', message: 'Subject is required.' });
-  } else if (!isSubjectAssignedToClass(classSubjects, timetable.class_id, candidate.subject_id)) {
+  } else if (!isSubjectAssignedToClass(
+    classSubjects,
+    timetable.class_id,
+    candidate.subject_id,
+    timetable.section_id || null,
+    timetable.academic_year_id || null,
+  )) {
     errors.push({
       field: 'subject_id',
-      message: 'Selected subject is not assigned to this class. Configure it under Class Subjects first.',
+      message: 'Selected subject is not assigned to this class, section, and academic year. Configure it under Class Subjects first.',
     });
   }
 
@@ -540,4 +560,198 @@ export async function syncPublishedEntriesForClass(supabase, schoolId, classId) 
   if (entriesToInsert.length) {
     await supabase.from('timetable_entries').insert(entriesToInsert);
   }
+}
+
+function formatMinutesHHMM(totalMinutes) {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMinutes)));
+  const hh = String(Math.floor(clamped / 60)).padStart(2, '0');
+  const mm = String(clamped % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+/**
+ * Generates sequential default period definitions (1..periodsPerDay) with no hardcoded ceiling at 5, 6, or 7.
+ * Existing configured slots or school-wide timetable_periods are reused when available.
+ */
+export function buildDefaultPeriodSlots(periodsPerDay = 6, existingSlots = [], startMinutes = 8 * 60, durationMinutes = 40) {
+  const count = Math.max(1, Math.min(30, Number(periodsPerDay) || 6));
+  const byNum = new Map();
+  for (const s of existingSlots || []) {
+    const num = Number(s.period_number || s.sort_order);
+    if (!Number.isInteger(num) || num < 1) continue;
+    const st = parseTimeHHMM(s.start_time);
+    const et = parseTimeHHMM(s.end_time);
+    if (!byNum.has(num)) {
+      byNum.set(num, {
+        period_number: num,
+        name: String(s.name || `Period ${num}`).trim() || `Period ${num}`,
+        start_time: st || '',
+        end_time: et || '',
+      });
+    }
+  }
+
+  const out = [];
+  let cursor = startMinutes;
+  for (let p = 1; p <= count; p += 1) {
+    const preset = byNum.get(p);
+    if (preset && preset.start_time && preset.end_time) {
+      out.push(preset);
+      const em = minutesFromHHMM(preset.end_time);
+      if (em !== null) cursor = em;
+    } else {
+      const st = formatMinutesHHMM(cursor);
+      const et = formatMinutesHHMM(cursor + durationMinutes);
+      out.push({
+        period_number: p,
+        name: preset?.name || `Period ${p}`,
+        start_time: st,
+        end_time: et,
+      });
+      cursor += durationMinutes;
+    }
+  }
+  return out;
+}
+
+/**
+ * Normalizes and validates configurable Periods Per Day and per-period times.
+ * Never deletes existing lessons; collects non-blocking warnings when existing lessons sit
+ * on periods outside the new template or when configured times overlap existing breaks.
+ */
+export function normalizeAndValidatePeriodSlots({
+  slots = [],
+  periodsPerDay,
+  lessons = [],
+  breaks = [],
+}) {
+  const errors = [];
+  const warnings = [];
+  const rawList = Array.isArray(slots) && slots.length
+    ? slots
+    : buildDefaultPeriodSlots(periodsPerDay || 6);
+
+  const normalized = [];
+  const seenNumbers = new Set();
+
+  for (let i = 0; i < rawList.length; i += 1) {
+    const item = rawList[i] || {};
+    const num = Number(item.period_number ?? (i + 1));
+    const name = String(item.name || `Period ${num}`).trim() || `Period ${num}`;
+    const start = parseTimeHHMM(item.start_time);
+    const end = parseTimeHHMM(item.end_time);
+
+    if (!Number.isInteger(num) || num < 1 || num > 30) {
+      errors.push({ field: `slots[${i}].period_number`, message: `Period number "${item.period_number}" must be between 1 and 30.` });
+      continue;
+    }
+    if (seenNumbers.has(num)) {
+      errors.push({ field: `slots[${i}].period_number`, message: `Duplicate period number ${num}. Each period must have a unique number.` });
+      continue;
+    }
+    seenNumbers.add(num);
+
+    if (!start || !end) {
+      errors.push({ field: `slots[${i}].start_time`, message: `${name}: valid start and end times (HH:MM) are required.` });
+      continue;
+    }
+    if (minutesFromHHMM(end) <= minutesFromHHMM(start)) {
+      errors.push({ field: `slots[${i}].end_time`, message: `${name}: end time (${end}) must be later than start time (${start}).` });
+      continue;
+    }
+    normalized.push({ period_number: num, name, start_time: start, end_time: end });
+  }
+
+  normalized.sort((a, b) => a.period_number - b.period_number);
+
+  // Validate configured period windows do not overlap each other
+  for (let i = 0; i < normalized.length; i += 1) {
+    for (let j = i + 1; j < normalized.length; j += 1) {
+      if (timesOverlap(normalized[i].start_time, normalized[i].end_time, normalized[j].start_time, normalized[j].end_time)) {
+        errors.push({
+          field: `slots[${j}].start_time`,
+          message: `${normalized[i].name} (${normalized[i].start_time}–${normalized[i].end_time}) overlaps ${normalized[j].name} (${normalized[j].start_time}–${normalized[j].end_time}).`,
+        });
+      }
+    }
+    for (const br of breaks || []) {
+      if (timesOverlap(normalized[i].start_time, normalized[i].end_time, br.start_time, br.end_time)) {
+        warnings.push(
+          `${normalized[i].name} (${normalized[i].start_time}–${normalized[i].end_time}) overlaps break "${br.break_name}" (${parseTimeHHMM(br.start_time)}–${parseTimeHHMM(br.end_time)}).`,
+        );
+      }
+    }
+  }
+
+  const slotNums = new Set(normalized.map((s) => s.period_number));
+  const outOfTemplateLessons = (lessons || []).filter((l) => !slotNums.has(Number(l.period_number)));
+  if (outOfTemplateLessons.length > 0) {
+    const affectedPeriods = [...new Set(outOfTemplateLessons.map((l) => Number(l.period_number)))].sort((a, b) => a - b);
+    warnings.push(
+      `${outOfTemplateLessons.length} existing lesson(s) in Period ${affectedPeriods.join(', ')} fall outside the updated period list and have been preserved intact.`,
+    );
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    warnings,
+    periodsPerDay: normalized.length || Math.max(1, Number(periodsPerDay) || 6),
+    slots: normalized,
+  };
+}
+
+/**
+ * Resolves the active ordered period slots for a timetable from:
+ * 1) timetable.period_slots (per-timetable configured list), else
+ * 2) clean school timetable_periods rows, else
+ * 3) generated sequential defaults for timetable.periods_per_day (default 6),
+ * ensuring any existing lessons at higher/other periods never vanish from the schedule.
+ */
+export function effectivePeriodSlotsForTimetable(timetable, lessons = [], schoolPeriods = [], auditLogs = []) {
+  let baseSlots = Array.isArray(timetable?.period_slots) && timetable.period_slots.length
+    ? timetable.period_slots
+    : null;
+
+  if (!baseSlots && Array.isArray(auditLogs)) {
+    const cfgLog = auditLogs.find((a) => a.action === 'periods_configured' && Array.isArray(a.details?.period_slots));
+    if (cfgLog) baseSlots = cfgLog.details.period_slots;
+  }
+
+  const count = Number(timetable?.periods_per_day)
+    || (baseSlots ? baseSlots.length : 0)
+    || 6;
+
+  if (baseSlots && baseSlots.length) {
+    return buildDefaultPeriodSlots(baseSlots.length, baseSlots);
+  }
+
+  // Filter out auto-generated legacy sync labels like "P1 (08:00-08:40)" unless intentionally configured
+  const cleanSchoolPeriods = (schoolPeriods || [])
+    .filter((p) => !/^P\d+\s*\(/i.test(String(p.name || '')))
+    .map((p, idx) => ({
+      period_number: Number(p.sort_order) || (idx + 1),
+      name: p.name || `Period ${idx + 1}`,
+      start_time: parseTimeHHMM(p.start_time) || '',
+      end_time: parseTimeHHMM(p.end_time) || '',
+    }));
+
+  const maxLessonPeriod = (lessons || []).reduce((m, l) => Math.max(m, Number(l.period_number) || 0), 0);
+  const seedFromLessons = [];
+  for (const l of lessons || []) {
+    const pn = Number(l.period_number) || 1;
+    if (!cleanSchoolPeriods.some((sp) => sp.period_number === pn)) {
+      seedFromLessons.push({
+        period_number: pn,
+        name: `Period ${pn}`,
+        start_time: parseTimeHHMM(l.start_time) || '',
+        end_time: parseTimeHHMM(l.end_time) || '',
+      });
+    }
+  }
+
+  return buildDefaultPeriodSlots(
+    Math.max(count, cleanSchoolPeriods.length, maxLessonPeriod),
+    [...cleanSchoolPeriods, ...seedFromLessons],
+  );
 }

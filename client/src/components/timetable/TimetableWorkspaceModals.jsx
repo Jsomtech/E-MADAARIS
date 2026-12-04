@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle, BookOpen, Calendar, CheckCircle2, Clock, Coffee,
-  Download, Edit3, FileSpreadsheet, FileText, GitBranch, History,
+  AlertTriangle, ArrowDown, ArrowUp, BookOpen, Calendar, CheckCircle2, Clock, Coffee,
+  Download, Edit3, FileSpreadsheet, FileText, GitBranch, History, Layers,
   Plus, Save, Settings, ShieldAlert, Trash2, Upload, Users, XCircle,
 } from 'lucide-react';
 import { toast } from 'react-toastify';
@@ -44,6 +44,7 @@ export function LessonModal({
   onClose,
   timetable,
   enabledDays = ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday'],
+  periodSlots = [],
   lesson,
   presetDay,
   presetPeriod,
@@ -72,15 +73,21 @@ export function LessonModal({
   const [assignSubjectId, setAssignSubjectId] = useState('');
   const [assigningSubj, setAssigningSubj] = useState(false);
 
+  // Filter strictly to subjects assigned to this timetable's Class, Section, and Academic Year
   const classSubjects = useMemo(() => {
     if (!timetable?.class_id) return [];
     const linkedIds = new Set(
       (catalog?.classSubjects || [])
-        .filter((cs) => cs.class_id === timetable.class_id)
+        .filter((cs) => (
+          cs.class_id === timetable.class_id
+          && cs.status !== 'inactive'
+          && (!cs.section_id || !timetable.section_id || cs.section_id === timetable.section_id)
+          && (!cs.academic_year_id || !timetable.academic_year_id || cs.academic_year_id === timetable.academic_year_id)
+        ))
         .map((cs) => cs.subject_id),
     );
-    return (catalog?.subjects || []).filter((s) => linkedIds.has(s.id));
-  }, [catalog, timetable?.class_id]);
+    return (catalog?.subjects || []).filter((s) => linkedIds.has(s.id) && s.status !== 'inactive');
+  }, [catalog, timetable?.class_id, timetable?.section_id, timetable?.academic_year_id]);
 
   const unassignedSubjects = useMemo(() => {
     const assignedIds = new Set(classSubjects.map((s) => s.id));
@@ -124,7 +131,8 @@ export function LessonModal({
         notes: lesson.notes || '',
       });
     } else {
-      const defPeriod = Number(presetPeriod) || 1;
+      const defPeriod = Number(presetPeriod) || periodSlots[0]?.period_number || 1;
+      const configuredSlot = periodSlots.find((s) => Number(s.period_number) === defPeriod);
       const startHour = 7 + Math.min(defPeriod, 12);
       const fallbackStart = `${String(startHour).padStart(2, '0')}:00`;
       const fallbackEnd = `${String(startHour).padStart(2, '0')}:40`;
@@ -134,12 +142,12 @@ export function LessonModal({
         subject_id: classSubjects[0]?.id || '',
         teacher_id: '',
         classroom_id: catalog?.classrooms?.[0]?.id || '',
-        start_time: fmtTimeHHMM(presetStartTime) || fallbackStart,
-        end_time: fmtTimeHHMM(presetEndTime) || fallbackEnd,
+        start_time: fmtTimeHHMM(presetStartTime) || fmtTimeHHMM(configuredSlot?.start_time) || fallbackStart,
+        end_time: fmtTimeHHMM(presetEndTime) || fmtTimeHHMM(configuredSlot?.end_time) || fallbackEnd,
         notes: '',
       });
     }
-  }, [open, lesson, presetDay, presetPeriod, presetStartTime, presetEndTime, enabledDays, classSubjects, catalog?.classrooms]);
+  }, [open, lesson, presetDay, presetPeriod, presetStartTime, presetEndTime, enabledDays, periodSlots, classSubjects, catalog?.classrooms]);
 
   // Keep teacher selection valid when subject changes
   useEffect(() => {
@@ -178,7 +186,12 @@ export function LessonModal({
     if (!assignSubjectId || !timetable?.class_id) return;
     setAssigningSubj(true);
     try {
-      await apiPost('/school/subjects/class-subjects', { class_id: timetable.class_id, subject_id: assignSubjectId });
+      await apiPost('/school/subjects/class-subjects', {
+        class_id: timetable.class_id,
+        section_id: timetable.section_id || null,
+        academic_year_id: timetable.academic_year_id || null,
+        subject_id: assignSubjectId,
+      });
       toast.success('Subject assigned to class.');
       setShowAssignSubj(false);
       setAssignSubjectId('');
@@ -218,14 +231,17 @@ export function LessonModal({
         end_time: form.end_time,
         notes: form.notes?.trim() || null,
       };
+      let savedLesson = null;
       if (lesson?.id) {
-        await apiPatch(`/school/timetables/${timetable.id}/lessons/${lesson.id}`, payload);
+        const res = await apiPatch(`/school/timetables/${timetable.id}/lessons/${lesson.id}`, payload);
+        savedLesson = res.data;
         toast.success('Lesson updated.');
       } else {
-        await apiPost(`/school/timetables/${timetable.id}/lessons`, payload);
+        const res = await apiPost(`/school/timetables/${timetable.id}/lessons`, payload);
+        savedLesson = res.data;
         toast.success('Lesson scheduled.');
       }
-      onSaved?.();
+      onSaved?.({ lesson: savedLesson });
       onClose();
     } catch (err) {
       setError(err.message || 'Could not save lesson.');
@@ -241,7 +257,7 @@ export function LessonModal({
     try {
       await apiDelete(`/school/timetables/${timetable.id}/lessons/${lesson.id}`);
       toast.success('Lesson removed.');
-      onSaved?.();
+      onSaved?.({ deletedLessonId: lesson.id });
       onClose();
     } catch (err) {
       setError(err.message || 'Could not delete lesson.');
@@ -277,6 +293,15 @@ export function LessonModal({
       )}
     >
       <form id="ttm-lesson-form" onSubmit={handleSubmit}>
+        {timetable && (
+          <div className="d-flex flex-wrap gap-2 p-2 px-3 rounded border bg-light mb-3 small">
+            <span><strong>Year:</strong> {timetable.academic_years?.name || '—'}</span>
+            <span>· <strong>Class:</strong> {timetable.classes?.name || '—'}</span>
+            {timetable.sections?.name && <span>· <strong>Section:</strong> {timetable.sections.name}</span>}
+            <span>· <strong>Day:</strong> {form.day_of_week}</span>
+            <span>· <strong>Period:</strong> {form.period_number}</span>
+          </div>
+        )}
         {(error || localWarning) && (
           <div className={`alert ${error ? 'alert-danger' : 'alert-warning'} d-flex align-items-start gap-2 py-2 px-3 mb-3`} style={{ fontSize: '0.84rem' }}>
             <AlertTriangle size={17} className="mt-1 flex-shrink-0" />
@@ -285,7 +310,7 @@ export function LessonModal({
         )}
 
         <div className="row g-3">
-          <div className="col-md-4">
+          <div className="col-md-3">
             <label className="ttm-field-lbl">School Day <span className="req">*</span></label>
             <select
               className="form-select form-select-sm"
@@ -296,17 +321,43 @@ export function LessonModal({
             </select>
           </div>
 
-          <div className="col-md-2">
-            <label className="ttm-field-lbl">Period # <span className="req">*</span></label>
-            <input
-              type="number"
-              min={1}
-              max={30}
-              className="form-control form-control-sm"
-              value={form.period_number}
-              onChange={(e) => setForm({ ...form, period_number: Number(e.target.value) || 1 })}
-              required
-            />
+          <div className="col-md-3">
+            <label className="ttm-field-lbl">Period <span className="req">*</span></label>
+            {periodSlots.length > 0 ? (
+              <select
+                className="form-select form-select-sm"
+                value={form.period_number}
+                onChange={(e) => {
+                  const pNum = Number(e.target.value) || 1;
+                  const slot = periodSlots.find((s) => Number(s.period_number) === pNum);
+                  setForm((prev) => ({
+                    ...prev,
+                    period_number: pNum,
+                    start_time: (!lesson && slot?.start_time) ? fmtTimeHHMM(slot.start_time) : prev.start_time,
+                    end_time: (!lesson && slot?.end_time) ? fmtTimeHHMM(slot.end_time) : prev.end_time,
+                  }));
+                }}
+              >
+                {periodSlots.map((s) => (
+                  <option key={s.period_number} value={s.period_number}>
+                    {s.name} ({fmtTimeHHMM(s.start_time)}–{fmtTimeHHMM(s.end_time)})
+                  </option>
+                ))}
+                {!periodSlots.some((s) => Number(s.period_number) === Number(form.period_number)) && (
+                  <option value={form.period_number}>Period {form.period_number}</option>
+                )}
+              </select>
+            ) : (
+              <input
+                type="number"
+                min={1}
+                max={30}
+                className="form-control form-control-sm"
+                value={form.period_number}
+                onChange={(e) => setForm({ ...form, period_number: Number(e.target.value) || 1 })}
+                required
+              />
+            )}
           </div>
 
           <div className="col-md-3">
@@ -639,23 +690,147 @@ export function BreakModal({ open, onClose, timetable, breaks = [], enabledDays 
 }
 
 // -----------------------------------------------------------------------------
-// 3. Timetable Settings (School Days + Versions + Audit Logs)
+// 3. Timetable Settings (Period Configuration + School Days + Breaks + Versions + Audit)
 // -----------------------------------------------------------------------------
-export function TimetableSettingsModal({ open, onClose, timetable, enabledDays = [], versions = [], auditLogs = [], onSaved, onSelectTimetableId }) {
-  const [tab, setTab] = useState('days');
+function minsFromTime(hhmm) {
+  const s = fmtTimeHHMM(hhmm);
+  if (!s || !s.includes(':')) return 8 * 60;
+  const [h, m] = s.split(':').map(Number);
+  return ((h || 0) * 60) + (m || 0);
+}
+
+function hhmmFromMins(total) {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, total));
+  return `${String(Math.floor(clamped / 60)).padStart(2, '0')}:${String(clamped % 60).padStart(2, '0')}`;
+}
+
+export function TimetableSettingsModal({
+  open,
+  onClose,
+  timetable,
+  enabledDays = [],
+  periodSlots = [],
+  periodsPerDay = 6,
+  lessons = [],
+  breaks = [],
+  versions = [],
+  auditLogs = [],
+  initialTab = 'periods',
+  onOpenBreaks,
+  onSaved,
+  onSelectTimetableId,
+}) {
+  const [tab, setTab] = useState(initialTab);
   const [days, setDays] = useState(enabledDays);
   const [applySchoolWide, setApplySchoolWide] = useState(false);
+  const [slots, setSlots] = useState([]);
+  const [targetPeriodCount, setTargetPeriodCount] = useState(periodsPerDay || 6);
+  const [saveSchoolPeriodsDefault, setSaveSchoolPeriodsDefault] = useState(false);
   const [changeNote, setChangeNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!open) return;
-    setTab('days');
+    setTab(initialTab || 'periods');
     setDays(enabledDays.length ? enabledDays : ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday']);
+    const seeded = (periodSlots?.length ? periodSlots : Array.from({ length: periodsPerDay || 6 }, (_, i) => ({
+      period_number: i + 1,
+      name: `Period ${i + 1}`,
+      start_time: hhmmFromMins((8 * 60) + (i * 40)),
+      end_time: hhmmFromMins((8 * 60) + ((i + 1) * 40)),
+    }))).map((s) => ({
+      period_number: Number(s.period_number) || 1,
+      name: s.name || `Period ${s.period_number}`,
+      start_time: fmtTimeHHMM(s.start_time) || '08:00',
+      end_time: fmtTimeHHMM(s.end_time) || '08:40',
+    }));
+    setSlots(seeded);
+    setTargetPeriodCount(seeded.length);
+    setSaveSchoolPeriodsDefault(false);
     setError('');
     setChangeNote('');
-  }, [open, enabledDays]);
+  }, [open, initialTab, enabledDays, periodSlots, periodsPerDay]);
+
+  const affectedLessonsWarning = useMemo(() => {
+    const activeNums = new Set(slots.map((s) => Number(s.period_number)));
+    const affected = (lessons || []).filter((l) => !activeNums.has(Number(l.period_number)));
+    if (!affected.length) return '';
+    const periodsList = [...new Set(affected.map((l) => l.period_number))].sort((a, b) => a - b);
+    return `Warning: ${affected.length} existing lesson(s) are scheduled in Period ${periodsList.join(', ')}. Saving will keep those lesson records preserved intact without deleting them.`;
+  }, [slots, lessons]);
+
+  function applyPeriodsCount(nextCountRaw) {
+    const nextCount = Math.max(1, Math.min(30, Number(nextCountRaw) || 1));
+    setTargetPeriodCount(nextCount);
+    setSlots((prev) => {
+      const copy = [...prev];
+      if (nextCount < copy.length) {
+        return copy.slice(0, nextCount);
+      }
+      while (copy.length < nextCount) {
+        const prevSlot = copy[copy.length - 1];
+        const nextNum = prevSlot ? Number(prevSlot.period_number) + 1 : copy.length + 1;
+        const startMins = prevSlot ? minsFromTime(prevSlot.end_time) : (8 * 60);
+        copy.push({
+          period_number: nextNum,
+          name: `Period ${nextNum}`,
+          start_time: hhmmFromMins(startMins),
+          end_time: hhmmFromMins(startMins + 40),
+        });
+      }
+      return copy;
+    });
+  }
+
+  function addPeriodRow() {
+    applyPeriodsCount(slots.length + 1);
+  }
+
+  function removePeriodRow(idx) {
+    if (slots.length <= 1) return;
+    setSlots((prev) => {
+      const next = prev.filter((_, i) => i !== idx);
+      setTargetPeriodCount(next.length);
+      return next;
+    });
+  }
+
+  function movePeriodRow(idx, dir) {
+    const swapIdx = idx + dir;
+    if (swapIdx < 0 || swapIdx >= slots.length) return;
+    setSlots((prev) => {
+      const next = [...prev];
+      const a = next[idx];
+      const b = next[swapIdx];
+      // Swap position and reassign period numbers cleanly matching row order
+      next[idx] = { ...b, period_number: idx + 1, name: /^Period \d+$/i.test(b.name) ? `Period ${idx + 1}` : b.name };
+      next[swapIdx] = { ...a, period_number: swapIdx + 1, name: /^Period \d+$/i.test(a.name) ? `Period ${swapIdx + 1}` : a.name };
+      return next;
+    });
+  }
+
+  async function savePeriodConfig() {
+    if (!timetable?.id) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await apiPost(`/school/timetables/${timetable.id}/periods`, {
+        periods_per_day: slots.length,
+        period_slots: slots,
+        save_as_school_default: saveSchoolPeriodsDefault,
+      });
+      toast.success(`Saved ${slots.length} period(s) per day cleanly.`);
+      if (res.data?.warnings?.length) {
+        toast.warning(res.data.warnings[0]);
+      }
+      onSaved?.();
+    } catch (err) {
+      setError(err.message || 'Could not save period configuration.');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   function toggleDay(day) {
     setDays((prev) => {
@@ -701,18 +876,26 @@ export function TimetableSettingsModal({ open, onClose, timetable, enabledDays =
     }
   }
 
+  const readOnly = timetable?.status !== 'draft';
+
   return (
     <Modal
       open={open}
       onClose={onClose}
-      size="lg"
+      size="xl"
       icon={Settings}
-      title="Timetable Settings & History"
+      title="Timetable Settings & Period Configuration"
       subtitle={timetable ? `${timetable.name} · v${timetable.version || 1} (${timetable.status})` : ''}
     >
-      <div className="d-flex gap-2 border-bottom pb-2 mb-3">
+      <div className="d-flex flex-wrap gap-2 border-bottom pb-2 mb-3">
+        <button type="button" className={`btn btn-sm ${tab === 'periods' ? 'btn-primary' : 'btn-outline-secondary'}`} onClick={() => setTab('periods')}>
+          <Layers size={14} className="me-1" /> Periods Per Day ({slots.length})
+        </button>
         <button type="button" className={`btn btn-sm ${tab === 'days' ? 'btn-primary' : 'btn-outline-secondary'}`} onClick={() => setTab('days')}>
           <Calendar size={14} className="me-1" /> School Days
+        </button>
+        <button type="button" className={`btn btn-sm ${tab === 'breaks' ? 'btn-primary' : 'btn-outline-secondary'}`} onClick={() => setTab('breaks')}>
+          <Coffee size={14} className="me-1" /> Breaks ({breaks.length})
         </button>
         <button type="button" className={`btn btn-sm ${tab === 'versions' ? 'btn-primary' : 'btn-outline-secondary'}`} onClick={() => setTab('versions')}>
           <GitBranch size={14} className="me-1" /> Versions ({versions.length})
@@ -723,6 +906,174 @@ export function TimetableSettingsModal({ open, onClose, timetable, enabledDays =
       </div>
 
       {error && <div className="alert alert-danger py-2 px-3 mb-3 small">{error}</div>}
+
+      {tab === 'periods' && (
+        <div>
+          <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 p-2 px-3 rounded border bg-light mb-3">
+            <div className="d-flex align-items-center gap-2 flex-wrap">
+              <label className="small fw-bold mb-0">Periods Per Day:</label>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                className="form-control form-control-sm"
+                style={{ width: 78 }}
+                value={targetPeriodCount}
+                disabled={readOnly}
+                onChange={(e) => applyPeriodsCount(e.target.value)}
+              />
+              <div className="d-flex gap-1 flex-wrap">
+                {[5, 6, 7, 8, 9].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    className={`btn btn-sm ${slots.length === n ? 'btn-primary' : 'btn-outline-secondary'}`}
+                    style={{ fontSize: '0.73rem', padding: '0.15rem 0.5rem' }}
+                    disabled={readOnly}
+                    onClick={() => applyPeriodsCount(n)}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {!readOnly && (
+              <button type="button" className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1" onClick={addPeriodRow}>
+                <Plus size={14} /> Add Period
+              </button>
+            )}
+          </div>
+
+          {affectedLessonsWarning && (
+            <div className="alert alert-warning py-2 px-3 mb-3 small d-flex align-items-center gap-2">
+              <AlertTriangle size={16} className="flex-shrink-0" />
+              <span>{affectedLessonsWarning}</span>
+            </div>
+          )}
+
+          <div className="table-responsive border rounded mb-3" style={{ maxHeight: 330 }}>
+            <table className="table table-sm align-middle mb-0" style={{ fontSize: '0.8rem' }}>
+              <thead className="table-light sticky-top">
+                <tr>
+                  <th style={{ width: 90 }}>Period #</th>
+                  <th>Period Name</th>
+                  <th style={{ width: 145 }}>Start Time</th>
+                  <th style={{ width: 145 }}>End Time</th>
+                  {!readOnly && <th className="text-end" style={{ width: 120 }}>Order / Remove</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {slots.map((slot, idx) => (
+                  <tr key={`${slot.period_number}-${idx}`}>
+                    <td>
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        className="form-control form-control-sm"
+                        value={slot.period_number}
+                        disabled={readOnly}
+                        onChange={(e) => {
+                          const v = Number(e.target.value) || 1;
+                          setSlots((prev) => prev.map((s, i) => (i === idx ? { ...s, period_number: v } : s)));
+                        }}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        type="text"
+                        className="form-control form-control-sm"
+                        value={slot.name}
+                        disabled={readOnly}
+                        onChange={(e) => setSlots((prev) => prev.map((s, i) => (i === idx ? { ...s, name: e.target.value } : s)))}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        type="time"
+                        className="form-control form-control-sm"
+                        value={slot.start_time}
+                        disabled={readOnly}
+                        onChange={(e) => setSlots((prev) => prev.map((s, i) => (i === idx ? { ...s, start_time: e.target.value } : s)))}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        type="time"
+                        className="form-control form-control-sm"
+                        value={slot.end_time}
+                        disabled={readOnly}
+                        onChange={(e) => setSlots((prev) => prev.map((s, i) => (i === idx ? { ...s, end_time: e.target.value } : s)))}
+                      />
+                    </td>
+                    {!readOnly && (
+                      <td className="text-end white-space-nowrap">
+                        <div className="d-inline-flex gap-1">
+                          <button type="button" className="btn btn-sm btn-outline-secondary py-0 px-1" disabled={idx === 0} onClick={() => movePeriodRow(idx, -1)} title="Move earlier">
+                            <ArrowUp size={13} />
+                          </button>
+                          <button type="button" className="btn btn-sm btn-outline-secondary py-0 px-1" disabled={idx === slots.length - 1} onClick={() => movePeriodRow(idx, 1)} title="Move later">
+                            <ArrowDown size={13} />
+                          </button>
+                          <button type="button" className="btn btn-sm btn-outline-danger py-0 px-1" disabled={slots.length <= 1} onClick={() => removePeriodRow(idx)} title="Remove period">
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <label className="d-flex align-items-center gap-2 small mb-0">
+              <input
+                type="checkbox"
+                checked={saveSchoolPeriodsDefault}
+                disabled={readOnly}
+                onChange={(e) => setSaveSchoolPeriodsDefault(e.target.checked)}
+              />
+              Save as default school period template for new timetables
+            </label>
+            {!readOnly ? (
+              <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={savePeriodConfig}>
+                <Save size={14} className="me-1" /> {busy ? 'Saving…' : 'Save Period Configuration'}
+              </button>
+            ) : (
+              <span className="small text-muted">Create a New Draft Version to modify published periods.</span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'breaks' && (
+        <div>
+          <div className="d-flex justify-content-between align-items-center mb-2">
+            <span className="small text-muted">Breaks appear between lessons in the Weekly &amp; Daily grids and prevent overlapping lessons.</span>
+            {onOpenBreaks && (
+              <button type="button" className="btn btn-sm btn-primary" onClick={() => { onClose(); onOpenBreaks(); }}>
+                <Coffee size={14} className="me-1" /> Open Break Editor
+              </button>
+            )}
+          </div>
+          {breaks.length === 0 ? (
+            <div className="p-3 border rounded bg-light text-center small text-muted">No break times configured yet.</div>
+          ) : (
+            <div className="d-flex flex-column gap-2">
+              {breaks.map((b) => (
+                <div key={b.id} className="p-2 border rounded bg-light d-flex justify-content-between align-items-center small">
+                  <div>
+                    <strong>{b.break_name}</strong> ({b.break_type}) · {(b.applicable_days || []).join(', ')}
+                  </div>
+                  <span className="fw-semibold">{fmtTimeHHMM(b.start_time)}–{fmtTimeHHMM(b.end_time)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {tab === 'days' && (
         <div>

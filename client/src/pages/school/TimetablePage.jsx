@@ -3,8 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle, Archive, BookOpen, Calendar, CheckCircle2, ChevronDown,
   ChevronRight, Clock, Coffee, Download, Eye, FileSpreadsheet, FileText,
-  GitBranch, GraduationCap, Home, Plus, RotateCcw, Save, Settings,
-  Sparkles, Upload, Users,
+  GitBranch, GraduationCap, Home, Layers, Pencil, Plus, RotateCcw, Save,
+  Settings, Sparkles, Upload, Users,
 } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { useAuth } from '../../context/AuthContext.jsx';
@@ -43,53 +43,66 @@ function initialsOf(name) {
   return String(name || 'T').split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase() || 'T';
 }
 
-function buildMatrixColumns(lessons = [], breaks = [], enabledDays = []) {
-  // Group periods by period_number across the week and position breaks chronologically by start_time
+function buildMatrixColumns(periodSlots = [], lessons = [], breaks = []) {
+  // Always anchor grid columns on the administrator's configured Periods Per Day
+  // so adding 1 lesson never collapses or hides the remaining periods on any day.
   const periodMap = new Map();
+  const baseSlots = periodSlots.length
+    ? periodSlots
+    : Array.from({ length: 6 }, (_, i) => {
+      const st = `${String(8 + Math.floor((i * 40) / 60)).padStart(2, '0')}:${String((i * 40) % 60).padStart(2, '0')}`;
+      const etM = ((8 * 60) + ((i + 1) * 40));
+      const et = `${String(Math.floor(etM / 60)).padStart(2, '0')}:${String(etM % 60).padStart(2, '0')}`;
+      return { period_number: i + 1, name: `Period ${i + 1}`, start_time: st, end_time: et };
+    });
+
+  for (const s of baseSlots) {
+    const pNum = Number(s.period_number) || 1;
+    const st = fmtTimeHHMM(s.start_time);
+    const et = fmtTimeHHMM(s.end_time);
+    periodMap.set(pNum, {
+      kind: 'period',
+      key: `period-${pNum}`,
+      periodNumber: pNum,
+      label: s.name || `Period ${pNum}`,
+      defaultStart: st,
+      defaultEnd: et,
+      times: new Set(st && et ? [`${st}–${et}`] : []),
+      earliest: st || '08:00',
+      preserved: false,
+    });
+  }
+
+  // Merge any occupied lessons (including preserved lessons outside trimmed periods)
   for (const l of lessons) {
     const pNum = Number(l.period_number) || 1;
+    const st = fmtTimeHHMM(l.start_time);
+    const et = fmtTimeHHMM(l.end_time);
     if (!periodMap.has(pNum)) {
       periodMap.set(pNum, {
         kind: 'period',
         key: `period-${pNum}`,
         periodNumber: pNum,
-        label: `Period ${pNum}`,
-        times: new Set(),
-        earliest: fmtTimeHHMM(l.start_time) || '08:00',
+        label: `Period ${pNum} (Saved)`,
+        defaultStart: st || '08:00',
+        defaultEnd: et || '08:40',
+        times: new Set(st && et ? [`${st}–${et}`] : []),
+        earliest: st || '08:00',
+        preserved: true,
       });
-    }
-    const entry = periodMap.get(pNum);
-    const st = fmtTimeHHMM(l.start_time);
-    const et = fmtTimeHHMM(l.end_time);
-    if (st && et) {
-      entry.times.add(`${st}–${et}`);
-      if (st < entry.earliest) entry.earliest = st;
-    }
-  }
-
-  // Ensure at least default visual columns if draft timetable has no lessons yet
-  if (periodMap.size === 0) {
-    for (let p = 1; p <= 5; p += 1) {
-      const hour = 7 + p;
-      const st = `${String(hour).padStart(2, '0')}:00`;
-      const et = `${String(hour).padStart(2, '0')}:40`;
-      periodMap.set(p, {
-        kind: 'period',
-        key: `period-${p}`,
-        periodNumber: p,
-        label: `Period ${p}`,
-        times: new Set([`${st}–${et}`]),
-        earliest: st,
-      });
+    } else {
+      const entry = periodMap.get(pNum);
+      if (st && et) entry.times.add(`${st}–${et}`);
     }
   }
 
   const periodCols = [...periodMap.values()].map((p) => {
+    const defaultSpan = p.defaultStart && p.defaultEnd ? `${p.defaultStart}–${p.defaultEnd}` : '';
     const timeArr = [...p.times];
     return {
       ...p,
-      sublabel: timeArr.length === 1 ? timeArr[0] : (timeArr.length > 1 ? 'Custom times' : ''),
-      sortKey: `${p.earliest}-0-${String(p.periodNumber).padStart(2, '0')}`,
+      sublabel: defaultSpan || (timeArr.length === 1 ? timeArr[0] : (timeArr.length > 1 ? 'Custom times' : '')),
+      sortKey: `${p.earliest}-0-${String(p.periodNumber).padStart(3, '0')}`,
     };
   });
 
@@ -186,6 +199,7 @@ export default function TimetablePage({ initialPerspective } = {}) {
   const [lessonModal, setLessonModal] = useState({ open: false, lesson: null, presetDay: '', presetPeriod: 1, presetStartTime: '', presetEndTime: '' });
   const [breakModalOpen, setBreakModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState('periods');
   const [importModal, setImportModal] = useState({ open: false, file: null });
   const [teacherModalOpen, setTeacherModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -264,12 +278,12 @@ export default function TimetablePage({ initialPerspective } = {}) {
     }
   }, [summary, queryClassId, querySectionId, selectedYearFilter, selectedTimetableId]);
 
-  const loadDetail = useCallback(async (id) => {
+  const loadDetail = useCallback(async (id, { silent = false } = {}) => {
     if (!id) {
       setDetail(null);
       return;
     }
-    setDetailLoading(true);
+    if (!silent) setDetailLoading(true);
     try {
       const res = await apiGet(`/school/timetables/${id}`);
       setDetail(res.data);
@@ -278,9 +292,9 @@ export default function TimetablePage({ initialPerspective } = {}) {
       }
     } catch (err) {
       toast.error(err.message || 'Could not load timetable details.');
-      setDetail(null);
+      if (!silent) setDetail(null);
     } finally {
-      setDetailLoading(false);
+      if (!silent) setDetailLoading(false);
     }
   }, []);
 
@@ -313,11 +327,30 @@ export default function TimetablePage({ initialPerspective } = {}) {
     }
   }, [previewTeacherId, summary?.schemaReady, loadTeacherPreview]);
 
-  const refreshAll = useCallback(() => {
+  const refreshAll = useCallback(({ silent = false } = {}) => {
     summaryReq.refetch();
-    if (selectedTimetableId) loadDetail(selectedTimetableId);
+    if (selectedTimetableId) loadDetail(selectedTimetableId, { silent });
     if (previewTeacherId) loadTeacherPreview(previewTeacherId);
   }, [summaryReq, selectedTimetableId, loadDetail, previewTeacherId, loadTeacherPreview]);
+
+  const handleLessonSaved = useCallback((result) => {
+    // Update the single changed cell in-place immediately without resetting other cells
+    if (result?.lesson) {
+      setDetail((prev) => {
+        if (!prev) return prev;
+        const exists = (prev.lessons || []).some((l) => l.id === result.lesson.id);
+        const nextLessons = exists
+          ? prev.lessons.map((l) => (l.id === result.lesson.id ? result.lesson : l))
+          : [...(prev.lessons || []), result.lesson];
+        return { ...prev, lessons: nextLessons };
+      });
+    } else if (result?.deletedLessonId) {
+      setDetail((prev) => (prev
+        ? { ...prev, lessons: (prev.lessons || []).filter((l) => l.id !== result.deletedLessonId) }
+        : prev));
+    }
+    refreshAll({ silent: true });
+  }, [refreshAll]);
 
   // Sections filtered by currently picked Class in Create form
   const formSections = useMemo(
@@ -477,17 +510,52 @@ export default function TimetablePage({ initialPerspective } = {}) {
 
   const activeTt = detail?.timetable || null;
   const enabledDays = detail?.enabledDays || summary?.settings?.school_working_days || ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday'];
+  const periodSlots = detail?.periodSlots || [];
   const lessons = detail?.lessons || [];
   const breaks = detail?.breaks || [];
   const conflicts = detail?.conflicts || [];
-  const columns = buildMatrixColumns(lessons, breaks, enabledDays);
+  const columns = buildMatrixColumns(periodSlots, lessons, breaks);
   const canEditActiveDraft = canManage && activeTt?.status === 'draft';
 
-  // Daily ordered timeline merging lessons & breaks for selectedDailyDay
+  // Daily ordered timeline: all configured period slots (occupied or empty) + preserved extra lessons + breaks
+  const periodColsOnly = columns.filter((c) => c.kind === 'period');
   const dailyTimeline = [
-    ...lessons.filter((l) => l.day_of_week === selectedDailyDay).map((l) => ({ kind: 'lesson', start: fmtTimeHHMM(l.start_time), end: fmtTimeHHMM(l.end_time), item: l })),
-    ...breaks.filter((b) => (b.applicable_days?.length ? b.applicable_days : enabledDays).includes(selectedDailyDay)).map((b) => ({ kind: 'break', start: fmtTimeHHMM(b.start_time), end: fmtTimeHHMM(b.end_time), item: b })),
-  ].sort((a, b) => a.start.localeCompare(b.start));
+    ...periodColsOnly.map((col) => {
+      const match = lessons.find((l) => l.day_of_week === selectedDailyDay && Number(l.period_number) === col.periodNumber);
+      return {
+        kind: match ? 'lesson' : 'empty-period',
+        start: match ? fmtTimeHHMM(match.start_time) : (col.defaultStart || '08:00'),
+        end: match ? fmtTimeHHMM(match.end_time) : (col.defaultEnd || '08:40'),
+        col,
+        item: match || null,
+      };
+    }),
+    ...breaks.filter((b) => (b.applicable_days?.length ? b.applicable_days : enabledDays).includes(selectedDailyDay)).map((b) => ({
+      kind: 'break',
+      start: fmtTimeHHMM(b.start_time),
+      end: fmtTimeHHMM(b.end_time),
+      item: b,
+    })),
+  ].sort((a, b) => (a.start || '').localeCompare(b.start || '') || ((a.col?.periodNumber || 99) - (b.col?.periodNumber || 99)));
+
+  function pickNextEmptySlot(preferDay) {
+    const daysToScan = preferDay ? [preferDay, ...enabledDays.filter((d) => d !== preferDay)] : enabledDays;
+    for (const d of daysToScan) {
+      for (const col of periodColsOnly) {
+        const occupied = lessons.some((l) => l.day_of_week === d && Number(l.period_number) === col.periodNumber);
+        if (!occupied) {
+          return {
+            day: d,
+            period: col.periodNumber,
+            start: col.defaultStart || '',
+            end: col.defaultEnd || '',
+          };
+        }
+      }
+    }
+    const nextNum = (periodColsOnly[periodColsOnly.length - 1]?.periodNumber || 0) + 1;
+    return { day: preferDay || enabledDays[0] || 'Saturday', period: nextNum, start: '', end: '' };
+  }
 
   const wl = teacherPreview?.workload || { totalLessons: 0, totalHours: 0, classesCount: 0, daysCount: 0, subjects: [] };
   const previewTeacherObj = teacherPreview?.teacher || (summary?.teachers || []).find((t) => t.id === previewTeacherId);
@@ -931,14 +999,17 @@ export default function TimetablePage({ initialPerspective } = {}) {
                         type="button"
                         className="btn btn-sm btn-primary d-inline-flex align-items-center gap-1"
                         style={{ fontSize: '0.76rem' }}
-                        onClick={() => setLessonModal({
-                          open: true,
-                          lesson: null,
-                          presetDay: enabledDays[0] || 'Saturday',
-                          presetPeriod: (lessons.reduce((m, l) => Math.max(m, Number(l.period_number) || 0), 0)) + 1,
-                          presetStartTime: '',
-                          presetEndTime: '',
-                        })}
+                        onClick={() => {
+                          const nextSlot = pickNextEmptySlot(viewMode === 'daily' ? selectedDailyDay : enabledDays[0]);
+                          setLessonModal({
+                            open: true,
+                            lesson: null,
+                            presetDay: nextSlot.day,
+                            presetPeriod: nextSlot.period,
+                            presetStartTime: nextSlot.start,
+                            presetEndTime: nextSlot.end,
+                          });
+                        }}
                       >
                         <Plus size={13} /> Add Lesson
                       </button>
@@ -954,14 +1025,24 @@ export default function TimetablePage({ initialPerspective } = {}) {
                   )}
 
                   {canManage && (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
-                      style={{ fontSize: '0.76rem' }}
-                      onClick={() => setSettingsModalOpen(true)}
-                    >
-                      <Settings size={13} /> Days & History
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1"
+                        style={{ fontSize: '0.76rem' }}
+                        onClick={() => { setSettingsInitialTab('periods'); setSettingsModalOpen(true); }}
+                      >
+                        <Layers size={13} /> Periods ({periodSlots.length})
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
+                        style={{ fontSize: '0.76rem' }}
+                        onClick={() => { setSettingsInitialTab('days'); setSettingsModalOpen(true); }}
+                      >
+                        <Settings size={13} /> Days &amp; History
+                      </button>
+                    </>
                   )}
 
                   {canEditActiveDraft && canPublish && (
@@ -1081,10 +1162,19 @@ export default function TimetablePage({ initialPerspective } = {}) {
                                   onClick={() => canEditActiveDraft && setLessonModal({ open: true, lesson: matchLesson })}
                                   title={`${matchLesson.subjects?.name || ''} · ${matchLesson.school_users?.full_name || ''} · ${fmtTimeHHMM(matchLesson.start_time)}–${fmtTimeHHMM(matchLesson.end_time)}${matchLesson.classrooms?.name ? ` · Room ${matchLesson.classrooms.name}` : ''}`}
                                 >
+                                  {canEditActiveDraft && (
+                                    <span
+                                      className="position-absolute top-0 end-0 m-1 opacity-75"
+                                      title="Edit lesson"
+                                      style={{ fontSize: '0.65rem' }}
+                                    >
+                                      <Pencil size={11} />
+                                    </span>
+                                  )}
                                   <div className="ttm-lp-subj">{matchLesson.subjects?.name || 'Subject'}</div>
                                   <div className="ttm-lp-teacher">({shortTeacherName(matchLesson.school_users?.full_name || 'Teacher')})</div>
                                   <div className="ttm-lp-meta">
-                                    {matchLesson.classrooms?.name ? `${matchLesson.classrooms.name} · ` : ''}
+                                    {matchLesson.classrooms?.name ? `Room ${matchLesson.classrooms.name} · ` : ''}
                                     {fmtTimeHHMM(matchLesson.start_time)}–{fmtTimeHHMM(matchLesson.end_time)}
                                   </div>
                                 </div>
@@ -1097,8 +1187,8 @@ export default function TimetablePage({ initialPerspective } = {}) {
                                     lesson: null,
                                     presetDay: day,
                                     presetPeriod: col.periodNumber,
-                                    presetStartTime: colTimeSplit[0] || '',
-                                    presetEndTime: colTimeSplit[1] || '',
+                                    presetStartTime: col.defaultStart || colTimeSplit[0] || '',
+                                    presetEndTime: col.defaultEnd || colTimeSplit[1] || '',
                                   })}
                                 >
                                   <Plus size={13} /> Add
@@ -1142,11 +1232,11 @@ export default function TimetablePage({ initialPerspective } = {}) {
                   </div>
                 ) : (
                   <div className="row g-2">
-                    {dailyTimeline.map((entry) => {
+                    {dailyTimeline.map((entry, idx) => {
                       if (entry.kind === 'break') {
                         const b = entry.item;
                         return (
-                          <div key={`brk-${b.id}`} className="col-12">
+                          <div key={`brk-${b.id || idx}`} className="col-12">
                             <div className="d-flex align-items-center justify-content-between p-2 rounded border bg-light" style={{ borderStyle: 'dashed' }}>
                               <div className="d-flex align-items-center gap-2">
                                 <Coffee size={16} className="text-secondary" />
@@ -1159,11 +1249,43 @@ export default function TimetablePage({ initialPerspective } = {}) {
                           </div>
                         );
                       }
+                      if (entry.kind === 'empty-period') {
+                        const col = entry.col;
+                        return (
+                          <div key={`empty-${col.periodNumber}`} className="col-md-6 col-xl-4">
+                            <div className="p-3 rounded border bg-light h-100 d-flex flex-column justify-content-between" style={{ borderStyle: 'dashed' }}>
+                              <div>
+                                <div className="d-flex justify-content-between align-items-center mb-1">
+                                  <span className="badge bg-white text-dark border">{col.label}</span>
+                                  <span className="small text-muted fw-semibold">{entry.start} – {entry.end}</span>
+                                </div>
+                                <div className="text-muted small my-2">No subject scheduled for this period.</div>
+                              </div>
+                              {canEditActiveDraft && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-outline-primary align-self-start d-inline-flex align-items-center gap-1"
+                                  onClick={() => setLessonModal({
+                                    open: true,
+                                    lesson: null,
+                                    presetDay: selectedDailyDay,
+                                    presetPeriod: col.periodNumber,
+                                    presetStartTime: col.defaultStart || '',
+                                    presetEndTime: col.defaultEnd || '',
+                                  })}
+                                >
+                                  <Plus size={13} /> Add Lesson
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      }
                       const l = entry.item;
                       return (
                         <div key={l.id} className="col-md-6 col-xl-4">
                           <div
-                            className={`p-3 rounded border ${subjectColorClass(l.subject_id, summary?.subjects)}`}
+                            className={`p-3 rounded border h-100 ${subjectColorClass(l.subject_id, summary?.subjects)}`}
                             style={{ cursor: canEditActiveDraft ? 'pointer' : 'default' }}
                             onClick={() => canEditActiveDraft && setLessonModal({ open: true, lesson: l })}
                           >
@@ -1177,6 +1299,13 @@ export default function TimetablePage({ initialPerspective } = {}) {
                               {l.classrooms?.name ? `Room: ${l.classrooms.name}` : 'No room'}
                               {l.notes ? ` · ${l.notes}` : ''}
                             </div>
+                            {canEditActiveDraft && (
+                              <div className="mt-2">
+                                <span className="badge bg-white text-primary border" style={{ fontSize: '0.68rem' }}>
+                                  <Pencil size={10} className="me-1" /> Edit
+                                </span>
+                              </div>
+                            )}
                           </div>
                         </div>
                       );
@@ -1478,11 +1607,11 @@ export default function TimetablePage({ initialPerspective } = {}) {
                 type="button"
                 className="ttm-quick-row"
                 disabled={!canManage || !activeTt}
-                onClick={() => setSettingsModalOpen(true)}
+                onClick={() => { setSettingsInitialTab('periods'); setSettingsModalOpen(true); }}
               >
                 <span className="d-flex align-items-center gap-2">
                   <span className="ttm-quick-ico" style={{ background: '#dcfce7', color: '#16a34a' }}><Settings size={15} /></span>
-                  Timetable Settings
+                  Timetable Settings &amp; Periods
                 </span>
                 <ChevronRight size={15} className="text-muted" />
               </button>
@@ -1497,6 +1626,7 @@ export default function TimetablePage({ initialPerspective } = {}) {
         onClose={() => setLessonModal((s) => ({ ...s, open: false }))}
         timetable={activeTt}
         enabledDays={enabledDays}
+        periodSlots={periodSlots}
         lesson={lessonModal.lesson}
         presetDay={lessonModal.presetDay}
         presetPeriod={lessonModal.presetPeriod}
@@ -1506,7 +1636,7 @@ export default function TimetablePage({ initialPerspective } = {}) {
         lessons={lessons}
         breaks={breaks}
         canManageClassSubjects={canManageClassSubjects}
-        onSaved={refreshAll}
+        onSaved={handleLessonSaved}
         onRefreshCatalog={() => summaryReq.refetch()}
       />
 
@@ -1516,7 +1646,7 @@ export default function TimetablePage({ initialPerspective } = {}) {
         timetable={activeTt}
         breaks={breaks}
         enabledDays={enabledDays}
-        onSaved={refreshAll}
+        onSaved={() => refreshAll({ silent: true })}
       />
 
       <TimetableSettingsModal
@@ -1524,9 +1654,15 @@ export default function TimetablePage({ initialPerspective } = {}) {
         onClose={() => setSettingsModalOpen(false)}
         timetable={activeTt}
         enabledDays={enabledDays}
+        periodSlots={periodSlots}
+        periodsPerDay={detail?.periodsPerDay || periodSlots.length || 6}
+        lessons={lessons}
+        breaks={breaks}
         versions={detail?.versions || []}
         auditLogs={detail?.auditLogs || []}
-        onSaved={refreshAll}
+        initialTab={settingsInitialTab}
+        onOpenBreaks={() => setBreakModalOpen(true)}
+        onSaved={() => refreshAll({ silent: true })}
         onSelectTimetableId={(id) => setSelectedTimetableId(id)}
       />
 
