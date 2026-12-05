@@ -9,6 +9,10 @@ import {
 } from '../services/notify.js';
 import { provisionStudentAccount } from '../services/studentAccounts.js';
 import { studentsProfileColumns } from '../services/schemaSupport.js';
+import {
+  ensureSheetForScope, hasResultsViewPermission, hasReviewPermission, isTeacherAccount,
+  resolveTeacherForScope, teacherScopeKeys,
+} from '../services/marksWorkflow.js';
 
 const s = (max = 255) => z.string().trim().min(1).max(max);
 
@@ -39,6 +43,36 @@ export function mountResources(api) {
   const ownStudentLinks = async (req) => {
     const ids = await visibleStudentIds(req.auth);
     return ids === null ? null : { student_id: ids };
+  };
+
+  /**
+   * The generic /marks resource is read-only but still a raw database window. It
+   * must not become a way around the workflow's visibility rules:
+   * - portals see only their own students' marks in published examinations;
+   * - a teacher-only account sees marks from sheets it owns or is assigned to;
+   * - reviewers and school-wide results readers keep the complete school view.
+   */
+  const ownMarks = async (req) => {
+    if (isPortalOnly(req.auth)) {
+      const studentIds = await visibleStudentIds(req.auth);
+      if (studentIds === null) return null;
+      const { data: published } = await db().from('examinations').select('id')
+        .eq('school_id', req.auth.schoolId).eq('status', 'published').limit(1000);
+      return { student_id: studentIds, examination_id: (published || []).map((exam) => exam.id) };
+    }
+    if (!isTeacherAccount(req.auth) || hasReviewPermission(req.auth)
+      || hasResultsViewPermission(req.auth) || req.auth.roles?.includes('school_admin')) {
+      return null;
+    }
+    const { data: sheets } = await db().from('marks_sheets')
+      .select('id,class_id,section_id,subject_id,teacher_id')
+      .eq('school_id', req.auth.schoolId).limit(5000);
+    const scopes = await teacherScopeKeys(db(), req.auth.schoolId, req.auth.userId);
+    const allowed = (sheets || []).filter((sheet) => sheet.teacher_id === req.auth.userId
+      || scopes.some((scope) => scope.class_id === sheet.class_id
+        && scope.subject_id === sheet.subject_id
+        && (scope.section_id == null || scope.section_id === sheet.section_id)));
+    return { marks_sheet_id: allowed.map((sheet) => sheet.id) };
   };
 
   // ── Academics ────────────────────────────────────────────────
@@ -294,16 +328,50 @@ export function mountResources(api) {
   });
   R('exam-class-subjects', {
     table: 'exam_class_subjects', perm: 'examinations', feature: 'examinations',
-    filter: ['examination_id', 'class_id', 'subject_id'],
-    fields: ['examination_id', 'class_id', 'subject_id', 'total_marks'],
-    schema: z.object({ examination_id: uuid, class_id: uuid, subject_id: uuid, total_marks: money.default(100) }),
-    refs: { examination_id: 'examinations', class_id: 'classes', subject_id: 'subjects' },
+    filter: ['examination_id', 'class_id', 'section_id', 'subject_id', 'teacher_id'],
+    fields: ['examination_id', 'class_id', 'section_id', 'subject_id', 'teacher_id', 'total_marks', 'exam_date', 'instructions', 'status'],
+    schema: z.object({
+      examination_id: uuid, class_id: uuid, section_id: optionalId, subject_id: uuid,
+      teacher_id: optionalId, total_marks: money.default(100), exam_date: trimStr(20).optional(),
+      instructions: trimStr(1000).optional(), status: z.enum(['active', 'inactive']).optional(),
+    }),
+    refs: { examination_id: 'examinations', class_id: 'classes', section_id: 'sections', subject_id: 'subjects', teacher_id: 'school_users' },
+    // Direct scope creation through the generic resource still gets a controlled sheet.
+    afterCreate: async (row, req) => {
+      try {
+        const supabase = db();
+        const { data: exam } = await supabase.from('examinations').select('*')
+          .eq('id', row.examination_id).eq('school_id', req.auth.schoolId).maybeSingle();
+        await ensureSheetForScope(supabase, req.auth.schoolId, row, exam);
+      } catch (error) {
+        console.error('[exam-scope] sheet creation failed', error?.message || error);
+      }
+    },
+    // Moving a scope to another teacher must move an editable sheet with it. A
+    // submitted/approved sheet keeps its historical owner and notification trail.
+    afterUpdate: async (row, req) => {
+      try {
+        const supabase = db();
+        const teacherId = row.teacher_id || await resolveTeacherForScope(supabase, req.auth.schoolId, {
+          classId: row.class_id, sectionId: row.section_id, subjectId: row.subject_id,
+        });
+        await supabase.from('marks_sheets').update({ teacher_id: teacherId || null })
+          .eq('school_id', req.auth.schoolId).eq('exam_class_subject_id', row.id)
+          .in('status', ['not_started', 'draft', 'archived_draft', 'correction_requested', 'reopened']);
+      } catch (error) {
+        console.error('[exam-scope] sheet teacher sync failed', error?.message || error);
+      }
+    },
   });
   R('examination-components', {
     table: 'examination_components', perm: 'examinations', feature: 'examinations',
     filter: ['exam_class_subject_id'], search: ['name'],
-    fields: ['exam_class_subject_id', 'name', 'weight_percent', 'maximum_marks'],
-    schema: z.object({ exam_class_subject_id: uuid, name: s(64), weight_percent: money.default(100), maximum_marks: money.default(100) }),
+    fields: ['exam_class_subject_id', 'name', 'weight_percent', 'maximum_marks', 'sort_order', 'is_required', 'status'],
+    schema: z.object({
+      exam_class_subject_id: uuid, name: s(64), weight_percent: money.default(100),
+      maximum_marks: money.default(100), sort_order: z.coerce.number().int().min(0).optional(),
+      is_required: z.boolean().optional(), status: z.enum(['active', 'inactive']).optional(),
+    }),
     refs: { exam_class_subject_id: 'exam_class_subjects' },
   });
   R('examination-schedules', {
@@ -330,7 +398,7 @@ export function mountResources(api) {
     refs: { grade_scale_id: 'grade_scales' },
   });
   R('result-approvals', {
-    table: 'result_approvals', perm: 'results', filter: ['examination_id', 'status', 'class_id'], readonly: false,
+    table: 'result_approvals', perm: 'results', filter: ['examination_id', 'status', 'class_id', 'marks_sheet_id'], readonly: true,
     select: '*, examinations(name, status), classes(name), subjects(name)',
     fields: ['examination_id', 'class_id', 'subject_id', 'status'],
     schema: z.object({ examination_id: uuid, class_id: optionalId, subject_id: optionalId, status: z.enum(['pending', 'approved', 'rejected']).optional() }),
@@ -558,26 +626,21 @@ export function mountResources(api) {
     modifyQuery: (q, req) => (isPortalOnly(req.auth) ? q.in('status', ['scheduled', 'in_progress', 'completed', 'published']) : q),
   });
   R('marks', {
-    table: 'marks', perm: 'marks', feature: 'examinations',
+    table: 'marks', perm: 'marks', feature: 'examinations', readonly: true,
     select: '*, students(id, full_name, admission_number), subjects(name), classes(name), examinations(name, status)',
     search: [],
-    filter: ['examination_id', 'exam_class_subject_id', 'component_id', 'student_id', 'subject_id', 'class_id', 'approval_status'],
-    fields: ['examination_id', 'exam_class_subject_id', 'component_id', 'student_id', 'subject_id', 'class_id', 'marks_obtained', 'maximum_marks'],
+    filter: ['examination_id', 'exam_class_subject_id', 'marks_sheet_id', 'component_id', 'student_id', 'subject_id', 'class_id', 'section_id', 'approval_status'],
+    fields: ['examination_id', 'exam_class_subject_id', 'marks_sheet_id', 'component_id', 'student_id', 'subject_id', 'class_id', 'section_id', 'marks_obtained', 'maximum_marks', 'remarks'],
     schema: z.object({
-      examination_id: uuid, exam_class_subject_id: uuid, component_id: optionalId, student_id: uuid,
-      subject_id: optionalId, class_id: optionalId, marks_obtained: money, maximum_marks: z.coerce.number().min(0.01),
+      examination_id: uuid, exam_class_subject_id: uuid, marks_sheet_id: optionalId, component_id: optionalId, student_id: uuid,
+      subject_id: optionalId, class_id: optionalId, section_id: optionalId, marks_obtained: money, maximum_marks: z.coerce.number().min(0.01),
+      remarks: trimStr(500).optional(),
     }),
-    beforeCreate: async (p, req) => { p.entered_by = req.auth.userId; p.approval_status = 'draft'; return p; },
     refs: {
-      examination_id: 'examinations', exam_class_subject_id: 'exam_class_subjects', component_id: 'examination_components',
-      student_id: 'students', subject_id: 'subjects', class_id: 'classes',
+      examination_id: 'examinations', exam_class_subject_id: 'exam_class_subjects', marks_sheet_id: 'marks_sheets',
+      component_id: 'examination_components', student_id: 'students', subject_id: 'subjects', class_id: 'classes', section_id: 'sections',
     },
-    beforeUpdate: async (p, req) => {
-      // Editing an approved line sends it back to draft for re-review.
-      if (p.marks_obtained !== undefined || p.maximum_marks !== undefined) { p.entered_by = req.auth.userId; p.approval_status = 'draft'; }
-      return p;
-    },
-    ownFilter: ownStudentLinks,
+    ownFilter: ownMarks,
   });
   R('attendance-sessions', {
     table: 'attendance_sessions', perm: 'attendance', readonly: true,

@@ -246,7 +246,7 @@ export const RESOURCES = {
     ],
   },
   marks: {
-    api: '/marks', perm: 'marks',
+    api: '/marks', perm: 'marks', readonly: true,
     filter: { approval_status: ['draft', 'submitted', 'approved', 'rejected'], examination_id: '/examinations', class_id: 'classes', subject_id: 'subjects' },
     columns: [
       emb('Student', 'students', 'full_name'), emb('Admission no.', 'students', 'admission_number'),

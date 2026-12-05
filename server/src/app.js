@@ -15,6 +15,7 @@ import { trashRouter } from './api/trash.routes.js';
 import { mountResources } from './api/resources.js';
 import { attendanceRouter } from './api/flows/attendance.js';
 import { examRouter } from './api/flows/examinations.js';
+import { marksWorkflowRouter } from './api/flows/marksWorkflow.js';
 import { financeRouter } from './api/flows/finance.js';
 import {
   notificationsRouter, supportRouter, platformSupportRouter, certificateRouter,
@@ -89,6 +90,7 @@ export function createApp() {
   gated.use('/school/elections', electionsRouter);
 
   gated.use('/attendance', attendanceRouter);
+  gated.use('/examinations/workflow', marksWorkflowRouter);
   gated.use('/examinations', examRouter);
   gated.use('/finance', financeRouter);
   mountResources(gated);

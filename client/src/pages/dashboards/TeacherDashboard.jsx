@@ -12,6 +12,7 @@ import {
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useApi } from '../../hooks/useApi.js';
 import { Spinner, ErrorState, EmptyState, Badge, StatusBadge, dateOnly } from '../../components/ui/Basics.jsx';
+import { CompletionBar, SheetStatus } from '../../components/marks/MarksStatus.jsx';
 import { nowMinutes, lessonLiveStatus } from '../../components/timetable/timetableUtils.js';
 import {
   dayShort, fmtTimeHHMM, formatDateLongTz, normDay, schoolWeekWindow,
@@ -63,6 +64,10 @@ export default function TeacherDashboard() {
     Boolean(teacherId),
   );
   const schedule = scheduleReq.data;
+  const marksReq = useApi('/examinations/workflow/teacher/overview', undefined, Boolean(teacherId));
+  const marksOverview = marksReq.data;
+  const marksSummary = marksOverview?.summary || {};
+  const marksSheets = marksOverview?.sheets || [];
 
   const timezone = schedule?.timezone || data?.timezone || 'Africa/Mogadishu';
   const today = todayNameTz(timezone);
@@ -670,6 +675,116 @@ export default function TeacherDashboard() {
             </Link>
           </div>
         </div>
+      </div>
+
+      {/* ============ 4b. Examination marks workflow ============ */}
+      <div className="card-soft p-3 mt-1">
+        <div className="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+          <div>
+            <div className="fw-semibold d-flex align-items-center gap-1">
+              <PenSquare size={16} /> Examination marks
+            </div>
+            <div className="small text-muted">Enter marks for your assigned classes and submit them for administrator review.</div>
+          </div>
+          <div className="d-flex align-items-center gap-2">
+            {marksReq.loading && <Spinner label="Loading…" />}
+            <Link to="/m/marks" className="btn btn-sm btn-primary d-inline-flex align-items-center gap-1">
+              Open Marks Entry <ArrowRight size={13} />
+            </Link>
+          </div>
+        </div>
+
+        {marksReq.error && <ErrorState error={marksReq.error} onRetry={() => marksReq.refetch()} />}
+
+        {!marksReq.error && (
+          <>
+            <div className="row g-2 mb-2">
+              <div className="col-6 col-lg-3">
+                <div className="marks-info-tile">
+                  <span>Assigned sheets</span>
+                  <strong>{marksSummary.total_expected ?? 0}</strong>
+                </div>
+              </div>
+              <div className="col-6 col-lg-3">
+                <div className="marks-info-tile">
+                  <span>Drafts</span>
+                  <strong>{marksSummary.draft ?? 0}</strong>
+                </div>
+              </div>
+              <div className="col-6 col-lg-3">
+                <div className="marks-info-tile">
+                  <span>Awaiting review</span>
+                  <strong>{marksSummary.submitted ?? 0}</strong>
+                </div>
+              </div>
+              <div className="col-6 col-lg-3">
+                <div className="marks-info-tile">
+                  <span>Corrections</span>
+                  <strong className={marksSummary.correction_requested ? 'text-danger' : ''}>{marksSummary.correction_requested ?? 0}</strong>
+                </div>
+              </div>
+            </div>
+
+            {!marksReq.loading && marksSheets.length === 0 ? (
+              <EmptyState
+                icon={ClipboardList}
+                title="No marks sheets assigned yet"
+                hint="Your examination officer will assign you to a class, section and subject."
+              />
+            ) : (
+              <div className="table-responsive">
+                <table className="table table-sm align-middle mb-0">
+                  <thead>
+                    <tr>
+                      <th>Examination</th>
+                      <th>Class / Section</th>
+                      <th>Subject</th>
+                      <th>Completion</th>
+                      <th>Status</th>
+                      <th className="text-end">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {marksSheets.slice(0, 5).map((sheet) => {
+                      const examOpen = !['published', 'archived'].includes(sheet.examination_status);
+                      const label = examOpen && sheet.status === 'archived_draft'
+                        ? 'Restore'
+                        : examOpen && sheet.status === 'correction_requested'
+                          ? 'Open and Correct'
+                          : examOpen && sheet.status === 'reopened'
+                            ? 'Edit and Resubmit'
+                            : examOpen && ['draft', 'not_started'].includes(sheet.status)
+                              ? 'Continue Entry'
+                              : 'View Only';
+                      return (
+                        <tr key={sheet.id}>
+                          <td className="small fw-semibold">{sheet.examination_name}</td>
+                          <td className="small">{sheet.class_name || 'Class'}{sheet.section_name ? ` · ${sheet.section_name}` : ''}</td>
+                          <td className="small">{sheet.subject_name || 'Subject'}</td>
+                          <td>
+                            <div className="d-flex align-items-center gap-2">
+                              <CompletionBar value={sheet.completion_percent} />
+                              <span className="small text-muted tabular-nums">{sheet.completion_percent || 0}%</span>
+                            </div>
+                          </td>
+                          <td><SheetStatus status={sheet.status} /></td>
+                          <td className="text-end">
+                            <Link className="btn btn-sm btn-outline-primary" to={`/m/marks?sheet=${sheet.id}`}>{label}</Link>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {marksSheets.length > 5 && (
+              <div className="text-end mt-2">
+                <Link to="/m/marks" className="small">View all {marksSheets.length} sheets</Link>
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {/* ============ 5. Preserved Teacher Features (Attendance, Assignments & Quick Links) ============ */}

@@ -39,6 +39,20 @@ export function requireAnyPermission(keys) {
   return requirePermission(...keys);
 }
 
+/** Staff-only guard. Portal accounts (students/parents) must use their own read-only portals. */
+export function requireStaff(...roles) {
+  return (req, res, next) => {
+    const a = req.auth;
+    if (!a || a.type !== 'school') return res.status(403).json({ error: 'School staff access required' });
+    const staffRoles = (a.roles || []).filter((role) => role !== 'student' && role !== 'parent');
+    if (!staffRoles.length) return res.status(403).json({ error: 'School staff access required' });
+    if (roles.length && !staffRoles.some((role) => roles.includes(role))) {
+      return res.status(403).json({ error: 'Insufficient school role' });
+    }
+    next();
+  };
+}
+
 /** Tenant status must permit normal operations (past_due = grace, allowed; suspended blocked in requirePermission). */
 export function requireActiveTenant(req, res, next) {
   const s = req.auth?.school?.status;

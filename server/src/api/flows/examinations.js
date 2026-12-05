@@ -9,59 +9,169 @@ import { assertSchoolRefs } from '../../services/tenantRefs.js';
 import {
   alertUsers, notify, notifyLater, householdUserIdsForClasses, userIdsWithPermission, teacherUserIdsForClasses,
 } from '../../services/notify.js';
+import {
+  approveSheet, ensureSheetForScope, requestCorrection, resolveTeacherForScope,
+  saveDraft, submitSheet, recordEvent,
+} from '../../services/marksWorkflow.js';
 
 export const examRouter = Router();
 const uuidz = z.string().uuid();
 
-// Create an examination together with its class/subject scope.
+const componentSchema = z.object({
+  name: z.string().trim().min(1).max(64),
+  weight_percent: z.coerce.number().min(0).max(100).default(100),
+  maximum_marks: z.coerce.number().positive(),
+  sort_order: z.coerce.number().int().min(0).optional(),
+  is_required: z.boolean().default(true),
+});
+
+const scopeSchema = z.object({
+  class_id: uuidz,
+  section_id: uuidz.nullable().optional(),
+  subject_id: uuidz,
+  teacher_id: uuidz.nullable().optional(),
+  total_marks: z.coerce.number().min(1).default(100),
+  exam_date: z.string().trim().max(20).nullable().optional(),
+  instructions: z.string().trim().max(1000).nullable().optional(),
+  components: z.array(componentSchema).optional(),
+});
+
+function validateComponents(scope) {
+  const components = scope.components || [];
+  if (!components.length) return;
+  const names = new Set();
+  for (const component of components) {
+    const key = component.name.trim().toLowerCase();
+    if (names.has(key)) throw new ApiError(422, `Assessment component "${component.name}" is duplicated in this scope`);
+    names.add(key);
+  }
+  const sum = components.reduce((total, component) => total + Number(component.maximum_marks || 0), 0);
+  if (Math.abs(sum - Number(scope.total_marks)) > 0.01) {
+    throw new ApiError(422, `Component maximums (${sum}) must add up to the total maximum marks (${scope.total_marks})`);
+  }
+}
+
+// Create an examination together with its class/section/subject scopes, flexible assessment
+// components, grading scale, deadline and instructions. The workflow sheet is created in the
+// same operation so marks entry never depends on a later background job.
 examRouter.post('/', requirePermission('examinations.create'), async (req, res, next) => {
+  let exam = null;
   try {
     const body = z.object({
       name: z.string().trim().min(2).max(120),
-      examination_type_id: uuidz.optional(),
-      academic_year_id: uuidz.optional(),
-      term_id: uuidz.optional(),
-      scopes: z.array(z.object({
-        class_id: uuidz, subject_id: uuidz, total_marks: z.coerce.number().min(1).default(100),
-        components: z.array(z.object({ name: z.string().trim().min(1), weight_percent: z.coerce.number().default(100), maximum_marks: z.coerce.number().default(100) })).optional(),
-      })).min(1),
-      status: z.enum(['draft', 'scheduled']).default('draft'),
+      examination_type_id: uuidz.nullable().optional(),
+      academic_year_id: uuidz.nullable().optional(),
+      term_id: uuidz.nullable().optional(),
+      grading_scale_id: uuidz.nullable().optional(),
+      submission_deadline: z.string().trim().max(40).nullable().optional(),
+      instructions: z.string().trim().max(2000).nullable().optional(),
+      scopes: z.array(scopeSchema).min(1),
+      status: z.enum(['draft', 'scheduled', 'in_progress', 'completed']).default('draft'),
     }).parse(req.body);
+
+    for (const scope of body.scopes) validateComponents(scope);
+
     const supabase = requireDb();
+    const sectionIds = body.scopes.map((scope) => scope.section_id).filter(Boolean);
+    const teacherIds = body.scopes.map((scope) => scope.teacher_id).filter(Boolean);
     await assertSchoolRefs(req.auth.schoolId, {
       examination_type_id: body.examination_type_id,
       academic_year_id: body.academic_year_id,
       term_id: body.term_id,
-      class_ids: body.scopes.map((s) => s.class_id),
-      subject_ids: body.scopes.map((s) => s.subject_id),
+      grading_scale_id: body.grading_scale_id,
+      class_ids: body.scopes.map((scope) => scope.class_id),
+      subject_ids: body.scopes.map((scope) => scope.subject_id),
+      section_ids: sectionIds,
+      teacher_ids: teacherIds,
     }, {
       examination_type_id: 'examination_types', academic_year_id: 'academic_years', term_id: 'terms',
-      class_ids: 'classes', subject_ids: 'subjects',
+      grading_scale_id: 'grade_scales', class_ids: 'classes', subject_ids: 'subjects',
+      section_ids: 'sections', teacher_ids: 'school_users',
     });
-    const { data: exam, error } = await supabase.from('examinations').insert({
-      school_id: req.auth.schoolId, examination_type_id: body.examination_type_id || null,
-      academic_year_id: body.academic_year_id || null, term_id: body.term_id || null,
-      name: body.name, status: body.status,
-    }).select().single();
-    if (error) throw new ApiError(500, error.message);
-    for (const sc of body.scopes) {
-      const { data: ecs } = await supabase.from('exam_class_subjects').insert({
-        school_id: req.auth.schoolId, examination_id: exam.id,
-        class_id: sc.class_id, subject_id: sc.subject_id, total_marks: sc.total_marks,
-      }).select().single();
-      for (const c of sc.components || []) {
-        await supabase.from('examination_components').insert({
-          school_id: req.auth.schoolId, exam_class_subject_id: ecs.id,
-          name: c.name, weight_percent: c.weight_percent, maximum_marks: c.maximum_marks,
-        });
+
+    if (sectionIds.length) {
+      const { data: sections, error } = await supabase.from('sections')
+        .select('id, class_id').eq('school_id', req.auth.schoolId).in('id', sectionIds);
+      if (error) throw new ApiError(500, error.message);
+      const sectionClass = new Map((sections || []).map((section) => [section.id, section.class_id]));
+      for (const scope of body.scopes) {
+        if (scope.section_id && sectionClass.get(scope.section_id) !== scope.class_id) {
+          throw new ApiError(422, 'The selected section does not belong to the selected class');
+        }
       }
     }
-    await audit(req, { module: 'examinations', action: 'created', recordId: exam.id, summary: exam.name });
+
+    const { data: inserted, error } = await supabase.from('examinations').insert({
+      school_id: req.auth.schoolId,
+      examination_type_id: body.examination_type_id || null,
+      academic_year_id: body.academic_year_id || null,
+      term_id: body.term_id || null,
+      grading_scale_id: body.grading_scale_id || null,
+      submission_deadline: body.submission_deadline || null,
+      instructions: body.instructions || null,
+      name: body.name,
+      status: body.status,
+    }).select().single();
+    if (error) throw new ApiError(500, error.message);
+    exam = inserted;
+
+    for (const scope of body.scopes) {
+      const teacherId = scope.teacher_id || await resolveTeacherForScope(supabase, req.auth.schoolId, {
+        classId: scope.class_id,
+        sectionId: scope.section_id || null,
+        subjectId: scope.subject_id,
+        academicYearId: body.academic_year_id || null,
+      });
+      const { data: ecs, error: scopeError } = await supabase.from('exam_class_subjects').insert({
+        school_id: req.auth.schoolId,
+        examination_id: exam.id,
+        class_id: scope.class_id,
+        section_id: scope.section_id || null,
+        subject_id: scope.subject_id,
+        teacher_id: teacherId || null,
+        total_marks: scope.total_marks,
+        exam_date: scope.exam_date || null,
+        instructions: scope.instructions || null,
+      }).select().single();
+      if (scopeError) throw new ApiError(scopeError.code === '23505' ? 409 : 500, scopeError.message);
+
+      const components = scope.components || [];
+      if (components.length) {
+        const rows = components.map((component, index) => ({
+          school_id: req.auth.schoolId,
+          exam_class_subject_id: ecs.id,
+          name: component.name,
+          weight_percent: component.weight_percent,
+          maximum_marks: component.maximum_marks,
+          sort_order: component.sort_order ?? index,
+          is_required: component.is_required !== false,
+        }));
+        const { error: componentError } = await supabase.from('examination_components').insert(rows);
+        if (componentError) throw new ApiError(500, componentError.message);
+      }
+
+      await ensureSheetForScope(supabase, req.auth.schoolId, ecs, exam);
+    }
+
+    await audit(req, {
+      module: 'examinations', action: 'created', recordId: exam.id, summary: exam.name,
+      metadata: { scopes: body.scopes.length, status: body.status, deadline: body.submission_deadline || null },
+    });
     res.status(201).json({ data: exam });
-  } catch (e) { next(e); }
+  } catch (error) {
+    // Supabase does not expose a cross-statement transaction through the JS client. Compensate
+    // if a later scope fails so a half-configured examination is never left behind.
+    if (exam) {
+      try {
+        const supabase = requireDb();
+        await supabase.from('examinations').delete().eq('id', exam.id).eq('school_id', req.auth.schoolId);
+      } catch { /* best effort */ }
+    }
+    next(error);
+  }
 });
 
-// Bulk marks entry (draft). Teachers limited to assigned classes.
+// Compatibility endpoint for older clients. All writes now go through the controlled sheet.
 examRouter.post('/marks/bulk', requirePermission('marks.create', 'marks.edit'), async (req, res, next) => {
   try {
     const body = z.object({
@@ -69,123 +179,124 @@ examRouter.post('/marks/bulk', requirePermission('marks.create', 'marks.edit'), 
       component_id: uuidz.nullable().optional(),
       entries: z.array(z.object({
         student_id: uuidz,
-        marks_obtained: z.coerce.number().min(0),
-        maximum_marks: z.coerce.number().min(1).default(100),
+        marks_obtained: z.union([z.number(), z.string(), z.null()]),
+        maximum_marks: z.coerce.number().min(1).optional(),
       })).min(1),
     }).parse(req.body);
     const supabase = requireDb();
-    await assertSchoolRefs(req.auth.schoolId, {
-      exam_class_subject_id: body.exam_class_subject_id,
-      component_id: body.component_id,
-      student_ids: body.entries.map((e) => e.student_id),
-    }, {
-      exam_class_subject_id: 'exam_class_subjects', component_id: 'examination_components', student_ids: 'students',
-    });
-    const { data: ecs } = await supabase.from('exam_class_subjects').select('*, examinations(name, status)')
+    const { data: ecs } = await supabase.from('exam_class_subjects')
+      .select('*, examinations(id, name, status, submission_deadline, academic_year_id, grading_scale_id)')
       .eq('id', body.exam_class_subject_id).eq('school_id', req.auth.schoolId).maybeSingle();
     if (!ecs) throw new ApiError(404, 'Examination subject not found');
-    if (['published', 'archived'].includes(ecs.examinations?.status)) throw new ApiError(403, 'Marks locked: results published');
-    const cls = await teacherClassIds(req.auth);
-    if (cls && !cls.includes(ecs.class_id)) throw new ApiError(403, 'You may only enter marks for assigned classes');
-
-    let saved = 0, rejected = 0;
-    for (const e of body.entries) {
-      if (e.marks_obtained > e.maximum_marks) { rejected++; continue; }
-      const { error } = await supabase.from('marks').upsert({
-        school_id: req.auth.schoolId, examination_id: ecs.examination_id,
-        exam_class_subject_id: ecs.id, component_id: body.component_id || null,
-        student_id: e.student_id, subject_id: ecs.subject_id, class_id: ecs.class_id,
-        marks_obtained: e.marks_obtained, maximum_marks: e.maximum_marks,
-        entered_by: req.auth.userId, approval_status: 'draft',
-      }, { onConflict: 'component_id,student_id' });
-      if (error) throw new ApiError(500, error.message);
-      saved++;
-    }
-    await audit(req, { module: 'marks', action: 'created', recordId: ecs.id, summary: `${saved} entries draft` });
-    res.json({ data: { saved, rejected } });
+    if (ecs.examinations?.status === 'archived') throw new ApiError(403, 'Marks are locked: examination archived');
+    const sheet = await ensureSheetForScope(supabase, req.auth.schoolId, ecs, ecs.examinations);
+    const data = await saveDraft(supabase, req.auth, sheet.id, {
+      entries: body.entries.map((entry) => ({
+        student_id: entry.student_id,
+        component_id: body.component_id || null,
+        marks_obtained: entry.marks_obtained,
+      })),
+    });
+    await audit(req, {
+      module: 'marks', action: 'created', recordId: sheet.id,
+      summary: `${data.saved} entries saved to draft`,
+      metadata: { saved: data.saved, removed: data.removed },
+    });
+    res.json({ data: { saved: data.saved, rejected: 0, sheet_id: sheet.id } });
   } catch (e) { next(e); }
 });
 
-// Submit draft marks for review → creates a pending result approval
+// Compatibility submit. Delegates to the one-time versioned submission service.
 examRouter.post('/marks/submit', requirePermission('marks.submit'), async (req, res, next) => {
   try {
     const { exam_class_subject_id } = z.object({ exam_class_subject_id: uuidz }).parse(req.body);
     const supabase = requireDb();
-    const { data: ecs } = await supabase.from('exam_class_subjects').select('*')
+    const { data: ecs } = await supabase.from('exam_class_subjects')
+      .select('*, examinations(id, name, status, submission_deadline, academic_year_id, grading_scale_id)')
       .eq('id', exam_class_subject_id).eq('school_id', req.auth.schoolId).maybeSingle();
     if (!ecs) throw new ApiError(404, 'Not found');
-    const { count } = await supabase.from('marks').select('*', { count: 'exact', head: true })
-      .eq('exam_class_subject_id', ecs.id).eq('school_id', req.auth.schoolId);
-    if (!count) throw new ApiError(400, 'No marks to submit');
-    const { error: ue } = await supabase.from('marks').update({ approval_status: 'submitted' })
-      .eq('exam_class_subject_id', ecs.id).eq('school_id', req.auth.schoolId).eq('approval_status', 'draft');
-    if (ue) throw new ApiError(500, ue.message);
-    await supabase.from('result_approvals').upsert({
-      school_id: req.auth.schoolId, examination_id: ecs.examination_id,
-      class_id: ecs.class_id, subject_id: ecs.subject_id, status: 'pending', submitted_by: req.auth.userId,
-    }, { onConflict: 'examination_id,class_id,subject_id' });
-    await audit(req, { module: 'results', action: 'submitted', recordId: ecs.id, summary: `${count} marks submitted for review` });
-    // The reviewer is the only person who can move this forward, so the queue is announced, not polled.
-    notifyLater('marks submitted alert', async () => {
-      const [{ data: exam }, { data: cls }, { data: sub }] = await Promise.all([
-        supabase.from('examinations').select('name').eq('id', ecs.examination_id).maybeSingle(),
-        supabase.from('classes').select('name').eq('id', ecs.class_id).maybeSingle(),
-        supabase.from('subjects').select('name').eq('id', ecs.subject_id).maybeSingle(),
-      ]);
-      const reviewers = await userIdsWithPermission(supabase, req.auth.schoolId, 'results.approve');
-      return notify(supabase, reviewers, {
-        schoolId: req.auth.schoolId, category: 'results',
-        title: `Results waiting for review: ${exam?.name || 'an examination'}`,
-        body: [cls?.name, sub?.name, `${count} marks`].filter(Boolean).join(' · '),
-      });
-    }, req.log);
-    res.json({ data: { submitted: count } });
+    const sheet = await ensureSheetForScope(supabase, req.auth.schoolId, ecs, ecs.examinations);
+    const data = await submitSheet(supabase, req.auth, sheet.id, { confirm: true });
+    await audit(req, {
+      module: 'results', action: 'submitted', recordId: sheet.id,
+      summary: `Submitted ${data.summary?.completed_students || 0} students for review`,
+      metadata: { version: data.version, status: data.status },
+    });
+    res.json({ data: { submitted: data.summary?.completed_students || 0, sheet_id: sheet.id, version: data.version } });
   } catch (e) { next(e); }
 });
 
-// Approval / rejection of submitted results (separation of duties enforced below)
-examRouter.post('/results/:approvalId/review', requirePermission('results.approve', 'results.reject'), async (req, res, next) => {
+// Compatibility review endpoint. New UI uses /examinations/workflow/sheets/:id/approve.
+examRouter.post('/results/:approvalId/review', requirePermission('results.approve', 'results.reject', 'results.manage'), async (req, res, next) => {
   try {
     const { action, reason } = z.object({ action: z.enum(['approve', 'reject']), reason: z.string().max(500).optional() }).parse(req.body);
     const supabase = requireDb();
     const { data: ap } = await supabase.from('result_approvals').select('*')
       .eq('id', req.params.approvalId).eq('school_id', req.auth.schoolId).maybeSingle();
     if (!ap) throw new ApiError(404, 'Approval not found');
-    // Separation of duties: a submitter cannot approve their own submission unless school admin.
-    if (action === 'approve' && ap.submitted_by === req.auth.userId && !req.auth.roles.includes('school_admin')) {
-      throw new ApiError(403, 'You cannot approve results you submitted');
+    if (!ap.marks_sheet_id) {
+      throw new ApiError(409, 'This legacy approval has no marks sheet. Use the current Results Management screen.');
     }
-    await supabase.from('result_approvals').update({
-      status: action === 'approve' ? 'approved' : 'rejected',
-      reviewed_by: req.auth.userId, reason: reason || null,
-    }).eq('id', ap.id);
-    await supabase.from('marks').update({ approval_status: action === 'approve' ? 'approved' : 'rejected' })
-      .eq('school_id', req.auth.schoolId).eq('examination_id', ap.examination_id)
-      .eq('class_id', ap.class_id || ap.class_id).eq('subject_id', ap.subject_id || ap.subject_id);
-    await audit(req, { module: 'results', action: `${action}d`, recordId: ap.id, summary: `Result approval ${action}` });
-    alertUsers(req, [ap.submitted_by].filter((id) => id && id !== req.auth.userId), {
-      category: 'results',
-      title: `Your submitted results were ${action === 'approve' ? 'approved' : 'sent back'}`,
-      body: reason || (action === 'approve' ? 'They are now part of the report card.' : 'A reason was expected with the rejection.'),
+    const data = action === 'approve'
+      ? await approveSheet(supabase, req.auth, ap.marks_sheet_id, { reason })
+      : await requestCorrection(supabase, req.auth, ap.marks_sheet_id, { reason: reason || 'Correction requested by reviewer' });
+    await audit(req, {
+      module: 'results', action: action === 'approve' ? 'approve' : 'request_correction',
+      recordId: ap.marks_sheet_id, summary: `Result approval ${action}`,
+      metadata: { reason: reason || null },
     });
-    res.json({ data: { ok: true } });
+    res.json({ data: { ok: true, sheet: data.sheet } });
   } catch (e) { next(e); }
 });
 
-// Publish approved results for an examination → students/parents can view
+// Publish an examination only after every marks sheet has been approved. Teacher submission
+// and administrator approval never publish results; publication is this separate action.
 examRouter.post('/:id/publish', requirePermission('results.publish'), async (req, res, next) => {
   try {
     const supabase = requireDb();
     const { data: exam } = await supabase.from('examinations').select('*')
       .eq('id', req.params.id).eq('school_id', req.auth.schoolId).maybeSingle();
     if (!exam) throw new ApiError(404, 'Examination not found');
+    if (exam.status === 'archived') throw new ApiError(409, 'An archived examination cannot be published');
+    if (exam.status === 'published') throw new ApiError(409, 'This examination has already been published');
+
+    const { data: sheets } = await supabase.from('marks_sheets').select('*')
+      .eq('examination_id', exam.id).eq('school_id', req.auth.schoolId);
+    if (!sheets?.length) throw new ApiError(409, 'This examination has no marks sheets to publish');
+    const notApproved = sheets.filter((sheet) => !['approved', 'published'].includes(sheet.status));
+    if (notApproved.length) {
+      throw new ApiError(409, `All results must be approved before publication. ${notApproved.length} sheet(s) are still pending.`);
+    }
+
+    // Legacy queue rows without a sheet must also be approved.
     const { data: pending } = await supabase.from('result_approvals').select('id')
-      .eq('examination_id', exam.id).eq('school_id', req.auth.schoolId).eq('status', 'pending');
+      .eq('examination_id', exam.id).eq('school_id', req.auth.schoolId)
+      .eq('status', 'pending').is('marks_sheet_id', null);
     if (pending?.length) throw new ApiError(409, 'All results must be reviewed before publication');
-    const { data, error } = await supabase.from('examinations').update({ status: 'published' })
-      .eq('id', exam.id).select().single();
+
+    const now = new Date().toISOString();
+    const { data, error } = await supabase.from('examinations').update({
+      status: 'published', published_at: now, published_by: req.auth.userId,
+    }).eq('id', exam.id).eq('school_id', req.auth.schoolId).select().single();
     if (error) throw new ApiError(500, error.message);
-    await audit(req, { module: 'results', action: 'published', recordId: exam.id, summary: `Published ${exam.name}` });
+
+    for (const sheet of sheets || []) {
+      if (sheet.status === 'approved') {
+        await supabase.from('marks_sheets').update({
+          status: 'published', published_by: req.auth.userId, published_at: now,
+        }).eq('id', sheet.id).eq('school_id', req.auth.schoolId);
+        await recordEvent(supabase, req.auth, sheet, 'published', { version: sheet.version });
+      }
+    }
+    await supabase.from('result_approvals').update({ published_at: now })
+      .eq('examination_id', exam.id).eq('school_id', req.auth.schoolId);
+    await supabase.from('marks').update({ approval_status: 'approved' })
+      .eq('examination_id', exam.id).eq('school_id', req.auth.schoolId);
+
+    await audit(req, {
+      module: 'results', action: 'published', recordId: exam.id,
+      summary: `Published ${exam.name}`, metadata: { sheets: (sheets || []).length },
+    });
     alertUsers(req, async (supabase, schoolId) => {
       const { data: scoped } = await supabase.from('exam_class_subjects').select('class_id')
         .eq('examination_id', exam.id).eq('school_id', schoolId).limit(500);
