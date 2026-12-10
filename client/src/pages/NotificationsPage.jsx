@@ -1,62 +1,224 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'react-toastify';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Bell, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CheckCheck, Search, Send, Smartphone, SlidersHorizontal } from 'lucide-react';
-import { apiPost, apiPut } from '../api/client.js';
+import {
+  AlertCircle,
+  Bell,
+  BookOpen,
+  Calendar,
+  Check,
+  CheckCheck,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  ExternalLink,
+  FileText,
+  GraduationCap,
+  Home,
+  Info,
+  Mail,
+  Megaphone,
+  Search,
+  Send,
+  Settings,
+  SlidersHorizontal,
+  Smartphone,
+  Tag,
+  User,
+} from 'lucide-react';
+import { apiGet, apiPost, apiPut } from '../api/client.js';
 import { useApi } from '../hooks/useApi.js';
 import { useNotificationStream } from '../hooks/useNotificationStream.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { humanize } from '../config/resources.jsx';
-import { PageHeader, EmptyState, Spinner, ErrorState, Badge, dateTime } from '../components/ui/Basics.jsx';
+import { EmptyState, ErrorState, Spinner } from '../components/ui/Basics.jsx';
+import { Modal } from '../components/ui/Modal.jsx';
 
-const PAGE_SIZES = [25, 50, 100];
-const PRIORITY_TONE = { urgent: 'danger', high: 'warn', low: 'neutral' };
+const DEFAULT_PAGE_SIZE = 6;
+const PAGE_SIZE_OPTIONS = [6, 12, 25];
+
+function timeAgo(iso) {
+  if (!iso) return '—';
+  const diffSec = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  if (!Number.isFinite(diffSec) || diffSec < 0) return 'just now';
+  if (diffSec < 60) return 'just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  if (diffSec < 604800) return `${Math.floor(diffSec / 86400)}d ago`;
+  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function formatDetailDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).formatToParts(d);
+    const g = (type) => parts.find((p) => p.type === type)?.value || '';
+    const dayPeriod = g('dayPeriod') ? ` ${g('dayPeriod')}` : '';
+    return `${g('month')} ${g('day')}, ${g('year')} • ${g('hour')}:${g('minute')}${dayPeriod}`;
+  } catch {
+    return d.toLocaleString();
+  }
+}
+
+function visualForNotification(item, t) {
+  const cat = String(item?.category || 'general').toLowerCase();
+  const prio = String(item?.priority || 'normal').toLowerCase();
+  const title = String(item?.title || '').toLowerCase();
+
+  if (prio === 'urgent' || prio === 'high') {
+    return {
+      icon: Megaphone,
+      iconTone: 'is-violet',
+      pillLabel: prio === 'urgent'
+        ? t('notifications.priorities.urgent', { defaultValue: 'Urgent' })
+        : t('notifications.badgeImportant', { defaultValue: 'Important' }),
+      pillTone: prio === 'urgent' ? 'is-red' : 'is-violet',
+    };
+  }
+  if (cat === 'account' || cat === 'support' || item?.recipient_scope === 'platform') {
+    return {
+      icon: CheckCircle2,
+      iconTone: 'is-emerald',
+      pillLabel: cat === 'support'
+        ? t('notifications.categories.support', { defaultValue: 'Support' })
+        : t('notifications.badgeSystem', { defaultValue: 'System' }),
+      pillTone: 'is-slate',
+    };
+  }
+  if (cat === 'academic' || title.includes('assignment')) {
+    return {
+      icon: Send,
+      iconTone: 'is-green',
+      pillLabel: title.includes('assignment')
+        ? t('notifications.badgeAssignment', { defaultValue: 'Assignment' })
+        : t('notifications.categories.academic', { defaultValue: 'Academic' }),
+      pillTone: 'is-green',
+    };
+  }
+  if (cat === 'announcements' || cat === 'elections') {
+    return {
+      icon: Info,
+      iconTone: 'is-blue',
+      pillLabel: cat === 'elections'
+        ? t('notifications.categories.elections', { defaultValue: 'Elections' })
+        : t('notifications.badgeEvent', { defaultValue: 'Event' }),
+      pillTone: 'is-lavender',
+    };
+  }
+  if (cat === 'results' || cat === 'timetable' || cat === 'attendance' || cat === 'finance') {
+    return {
+      icon: Bell,
+      iconTone: 'is-purple',
+      pillLabel: cat === 'results'
+        ? t('notifications.badgeUpdate', { defaultValue: 'Update' })
+        : t(`notifications.categories.${cat}`, { defaultValue: humanize(cat) }),
+      pillTone: 'is-sky',
+    };
+  }
+  return {
+    icon: Megaphone,
+    iconTone: 'is-amber',
+    pillLabel: t('notifications.badgeNotice', { defaultValue: 'Notice' }),
+    pillTone: 'is-sky',
+  };
+}
 
 export default function NotificationsPage() {
   const { t } = useTranslation();
   const { profile, can } = useAuth();
+
+  const [bucket, setBucket] = useState('all');
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
+  const [prefsOpen, setPrefsOpen] = useState(false);
+
   const [searchInput, setSearchInput] = useState('');
   const [filters, setFilters] = useState({ search: '', category: '', priority: '', from: '', to: '' });
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+
+  const [selectedId, setSelectedId] = useState('');
+  const [selectedDetail, setSelectedDetail] = useState(null);
+  const [markingAll, setMarkingAll] = useState(false);
+  const [ackBusy, setAckBusy] = useState(false);
+  const [readMap, setReadMap] = useState({});
 
   const params = {
+    bucket: bucket !== 'all' ? bucket : undefined,
     unread: unreadOnly ? 'true' : undefined,
     category: filters.category || undefined,
     priority: filters.priority || undefined,
     search: filters.search || undefined,
     from: filters.from || undefined,
-    // The picker names a day, so the range has to reach the end of it rather than its first second.
     to: filters.to ? `${filters.to}T23:59:59` : undefined,
     limit: pageSize,
     offset: (page - 1) * pageSize,
   };
+
   const { data, loading, error, reload, unread, total, meta } = useApi('/school/notifications', params);
-  const items = Array.isArray(data) ? data : [];
+  const rawItems = Array.isArray(data) ? data : [];
+  const items = useMemo(
+    () => rawItems.map((n) => (readMap[n.id] ? { ...n, ...readMap[n.id] } : n)),
+    [rawItems, readMap],
+  );
+
+  // Clear local optimistic overrides whenever a fresh server fetch lands cleanly.
+  useEffect(() => {
+    setReadMap({});
+  }, [data]);
+
   const categories = meta?.categories || [];
   const priorities = meta?.priorities || [];
+  const stats = meta?.stats || {
+    total: total ?? items.length,
+    unread: unread ?? items.filter((i) => !i.is_read).length,
+    read: Math.max(0, (total ?? items.length) - (unread ?? 0)),
+    this_week: 0,
+    buckets: { all: total ?? items.length, notices: 0, announcements: 0, system: 0 },
+  };
 
-  const filtered = unreadOnly || Object.values(filters).some(Boolean);
+  const unreadAdjust = useMemo(
+    () => Object.keys(readMap).filter((id) => {
+      const orig = rawItems.find((i) => i.id === id);
+      return orig && !orig.is_read && readMap[id]?.is_read;
+    }).length,
+    [readMap, rawItems],
+  );
+
+  const effectiveUnread = Math.max(0, (stats.unread ?? 0) - unreadAdjust);
+  const effectiveRead = Math.max(0, (stats.read ?? 0) + unreadAdjust);
+
+  const hasExtraFilters = Boolean(unreadOnly || filters.search || filters.category || filters.priority || filters.from || filters.to);
   const clearFilters = () => {
     setSearchInput('');
+    setUnreadOnly(false);
+    setBucket('all');
     setFilters({ search: '', category: '', priority: '', from: '', to: '' });
     setPage(1);
   };
 
-  // A day of typing should not become a day of queries.
+  // Debounce search text
   useEffect(() => {
     const id = setTimeout(() => {
       const term = searchInput.trim();
       setFilters((prev) => (prev.search === term ? prev : { ...prev, search: term }));
       setPage(1);
-    }, 350);
+    }, 320);
     return () => clearTimeout(id);
   }, [searchInput]);
 
-  // The list moves on its own while the sign-in is live. Alerting is left to the push handler in the
-  // app shell — both feeds can fire for the same message, and a toast is not meant to arrive twice.
+  // Live SSE notifications stream
   const refreshTimer = useRef(null);
   const { live, offlineReason } = useNotificationStream(() => {
     clearTimeout(refreshTimer.current);
@@ -64,277 +226,666 @@ export default function NotificationsPage() {
   });
   useEffect(() => () => clearTimeout(refreshTimer.current), []);
 
-  // A tap on the phone's notification lands here as ?open=<id>. The row is opened and, since the person
-  // has now read it, marked read — for the recipient only, which is what the /read route already enforces.
-  // The address is then rewritten away so a reload does not reopen a message they have moved past.
+  // Also reload when bell dropdown triggers mark-all-as-read or external changes
+  useEffect(() => {
+    const onChanged = () => reload();
+    window.addEventListener('emadaaris:notifications-changed', onChanged);
+    return () => window.removeEventListener('emadaaris:notifications-changed', onChanged);
+  }, [reload]);
+
+  const markItemRead = useCallback(async (item) => {
+    if (!item || item.is_read) return;
+    setReadMap((prev) => ({ ...prev, [item.id]: { ...(prev[item.id] || {}), is_read: true } }));
+    try {
+      await apiPost(`/school/notifications/${item.id}/read`, {});
+      window.dispatchEvent(new Event('emadaaris:notifications-changed'));
+    } catch {
+      /* revert silently on next reload if failed */
+    }
+  }, []);
+
+  // Deep link ?open=<id> support
   const [searchParams, setSearchParams] = useSearchParams();
   const [focusId, setFocusId] = useState(() => searchParams.get('open') || '');
   useEffect(() => {
     const id = searchParams.get('open');
     if (id) setFocusId(id);
   }, [searchParams]);
+
   const handledFocus = useRef('');
   useEffect(() => {
     if (!focusId || handledFocus.current === focusId) return;
-    const target = items.find((n) => n.id === focusId);
-    if (!target) return;
     handledFocus.current = focusId;
-    if (!target.is_read) apiPost(`/school/notifications/${focusId}/read`, {}).then(reload).catch(() => {});
+    setSelectedId(focusId);
+
+    const existing = items.find((n) => n.id === focusId);
+    if (existing) {
+      setSelectedDetail(existing);
+      markItemRead(existing);
+    } else {
+      apiGet(`/school/notifications/${focusId}`)
+        .then(({ data: single }) => {
+          if (!single) return;
+          setSelectedDetail({ ...single, is_read: true });
+          markItemRead(single);
+        })
+        .catch(() => {});
+    }
+
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
       next.delete('open');
       return next;
     }, { replace: true });
-  }, [focusId, items, reload, setSearchParams]);
+  }, [focusId, items, markItemRead, setSearchParams]);
 
-  const markAll = async () => {
+  // Keep selected item synced with first item on list changes when nothing explicit is active
+  useEffect(() => {
+    if (!items.length) {
+      if (!focusId) setSelectedDetail(null);
+      return;
+    }
+    const found = items.find((n) => n.id === selectedId);
+    if (found) {
+      setSelectedDetail(found);
+    } else if (!selectedDetail || !items.some((n) => n.id === selectedDetail.id)) {
+      setSelectedId(items[0].id);
+      setSelectedDetail(items[0]);
+    }
+  }, [items, selectedId, focusId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleSelectRow = (item) => {
+    setSelectedId(item.id);
+    setSelectedDetail(item.is_read ? item : { ...item, is_read: true });
+    if (!item.is_read) {
+      markItemRead(item);
+    }
+  };
+
+  const handleMarkAll = async () => {
+    setMarkingAll(true);
     try {
       await apiPost('/school/notifications/read-all', {});
-      toast.success(t('common.saved'));
-      // Everything this page was showing is now read, so an unread-only view starts over at the top.
+      toast.success(t('notifications.allMarkedRead', { defaultValue: 'All notifications marked as read.' }));
       setPage(1);
+      window.dispatchEvent(new Event('emadaaris:notifications-changed'));
       reload();
-    } catch (e) { toast.error(e.message); }
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setMarkingAll(false);
+    }
   };
 
-  const shown = total ?? items.length;
-  const pages = Math.max(1, Math.ceil(shown / pageSize));
-  const first = shown ? (page - 1) * pageSize + 1 : 0;
-  const last = Math.min(page * pageSize, shown);
-
-  return (
-    <>
-      <PageHeader
-        title={t('common.notifications')}
-        subtitle={t('notifications.subtitle', { defaultValue: 'Messages routed to your account only.' })}
-        actions={(
-          <>
-            <span className="small text-muted d-inline-flex align-items-center gap-1 me-1"
-              title={live
-                ? t('notifications.feedLiveHint', { defaultValue: 'The inbox opens as soon as a message is written for you — no refresh, no push permission.' })
-                : `${t('notifications.feedPolledHint', { defaultValue: 'This browser shows new messages when the page reloads.' })}${offlineReason ? ` (${offlineReason})` : ''}`}>
-              {live && <span className="bell-live" style={{ position: 'static' }} aria-hidden="true" />}
-              {live
-                ? t('notifications.feedLive', { defaultValue: 'Live' })
-                : t('notifications.feedPolled', { defaultValue: 'On refresh' })}
-            </span>
-            <button className={`btn btn-sm ${unreadOnly ? 'btn-primary' : 'btn-outline-primary'}`}
-              onClick={() => { setUnreadOnly((v) => !v); setPage(1); }}>
-              {t('notifications.unreadOnly', { defaultValue: 'Unread only' })}
-              {unread ? <span className="badge rounded-pill bg-light text-dark ms-1">{unread}</span> : null}
-            </button>
-            <button className="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1" onClick={markAll}>
-              <CheckCheck size={14} /> {t('notifications.markAllRead', { defaultValue: 'Mark all as read' })}
-            </button>
-          </>
-        )}
-      />
-      <div className="row g-3 mb-3">
-        <div className="col-lg-6"><DeviceCard /></div>
-        {profile?.type === 'school' && <div className="col-lg-6"><PreferencesCard /></div>}
-      </div>
-
-      <div className="card-soft p-3 mb-3">
-        <div className="row g-2 align-items-end">
-          <div className="col-12 col-md-4">
-            <label className="form-label small fw-semibold mb-0" htmlFor="nt-search">{t('notifications.search', { defaultValue: 'Search' })}</label>
-            <div className="input-group input-group-sm">
-              <span className="input-group-text bg-white"><Search size={14} /></span>
-              <input id="nt-search" className="form-control" value={searchInput} onChange={(e) => setSearchInput(e.target.value)}
-                placeholder={t('notifications.searchPlaceholder', { defaultValue: 'Subject or message text…' })} />
-            </div>
-          </div>
-          <div className="col-6 col-md-2">
-            <label className="form-label small fw-semibold mb-0" htmlFor="nt-category">{t('sections.category', { defaultValue: 'Type' })}</label>
-            <select id="nt-category" className="form-select form-select-sm" value={filters.category}
-              onChange={(e) => { setFilters((f) => ({ ...f, category: e.target.value })); setPage(1); }}>
-              <option value="">{t('common.all')}</option>
-              {categories.map((c) => <option key={c} value={c}>{t(`notifications.categories.${c}`, { defaultValue: humanize(c) })}</option>)}
-            </select>
-          </div>
-          <div className="col-6 col-md-2">
-            <label className="form-label small fw-semibold mb-0" htmlFor="nt-priority">{t('sections.priority', { defaultValue: 'Priority' })}</label>
-            <select id="nt-priority" className="form-select form-select-sm" value={filters.priority}
-              disabled={!priorities.length}
-              title={priorities.length ? undefined : t('notifications.priorityNeedsMigration', { defaultValue: 'Needs migration 0025 in this database.' })}
-              onChange={(e) => { setFilters((f) => ({ ...f, priority: e.target.value })); setPage(1); }}>
-              <option value="">{t('common.all')}</option>
-              {priorities.map((p) => <option key={p} value={p}>{t(`notifications.priorities.${p}`, { defaultValue: humanize(p) })}</option>)}
-            </select>
-          </div>
-          <div className="col-6 col-md-2">
-            <label className="form-label small fw-semibold mb-0" htmlFor="nt-from">{t('notifications.from', { defaultValue: 'From' })}</label>
-            <input id="nt-from" type="date" className="form-control form-control-sm" value={filters.from}
-              onChange={(e) => { setFilters((f) => ({ ...f, from: e.target.value })); setPage(1); }} />
-          </div>
-          <div className="col-6 col-md-2">
-            <label className="form-label small fw-semibold mb-0" htmlFor="nt-to">{t('notifications.to', { defaultValue: 'To' })}</label>
-            <input id="nt-to" type="date" className="form-control form-control-sm" value={filters.to}
-              onChange={(e) => { setFilters((f) => ({ ...f, to: e.target.value })); setPage(1); }} />
-          </div>
-          <div className="col-6 col-md-2">
-            <label className="form-label small fw-semibold mb-0" htmlFor="nt-size">{t('sections.perPage', { defaultValue: 'Per page' })}</label>
-            <select id="nt-size" className="form-select form-select-sm" value={pageSize}
-              onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }}>
-              {PAGE_SIZES.map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
-          </div>
-          <div className="col-6 col-md-2">
-            <button type="button" className="btn btn-sm btn-outline-secondary w-100" onClick={clearFilters} disabled={!filtered}>
-              {t('sections.clear', { defaultValue: 'Clear' })}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {loading && <Spinner />}
-      {error && <ErrorState error={error} onRetry={reload} />}
-      {!loading && !error && !items.length && (
-        <EmptyState icon={Bell} title={t('common.none')}
-          hint={filtered ? t('notifications.noneFiltered', { defaultValue: 'No message matches these filters.' }) : undefined} />
-      )}
-      {!!items.length && (
-        <>
-          <div className="card-soft">
-            {items.map((n) => (
-              <NotificationRow key={n.id} item={n} onRead={reload} focused={n.id === focusId}
-                label={t('notifications.markRead', { defaultValue: 'Mark read' })}
-                mayExport={can('notifications.export')} />
-            ))}
-          </div>
-          <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-2">
-            <span className="small text-muted">
-              {t('notifications.showing', { defaultValue: 'Showing {{first}}–{{last}} of {{total}}.', first, last, total: shown })}
-            </span>
-            <div className="d-flex align-items-center gap-2">
-              <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
-                onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1 || loading}>
-                <ChevronLeft size={14} /> {t('common.previous', { defaultValue: 'Previous' })}
-              </button>
-              <span className="small text-muted tabular-nums">{page} / {pages}</span>
-              <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
-                onClick={() => setPage((p) => Math.min(pages, p + 1))} disabled={page >= pages || loading}>
-                {t('common.next', { defaultValue: 'Next' })} <ChevronRight size={14} />
-              </button>
-            </div>
-          </div>
-        </>
-      )}
-    </>
-  );
-}
-
-/** The list row stays short; the detail pane is what the whole row of the record actually says. */
-function NotificationRow({ item, onRead, label, mayExport, focused }) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const rowRef = useRef(null);
-
-  // Arriving from the lock screen means the person wanted this message, so it shows itself and scrolls
-  // into the middle of the list rather than waiting for a second tap.
-  useEffect(() => {
-    if (!focused) return;
-    setOpen(true);
-    rowRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }, [focused]);
-
-  const mark = async () => {
-    if (item.is_read) return;
-    await apiPost(`/school/notifications/${item.id}/read`, {});
-    onRead();
-  };
-
-  // Reading and acknowledging are different promises, so they are different writes: opening the row
-  // clears the bell, only the button below settles what the sender asked for.
-  const mayAcknowledge = item.ack_required && !item.acknowledged_at;
-  const acknowledge = async () => {
+  const handleAcknowledge = async (item) => {
+    if (!item) return;
+    setAckBusy(true);
     try {
-      await apiPost(`/school/notifications/${item.id}/ack`, {});
+      const res = await apiPost(`/school/notifications/${item.id}/ack`, {});
+      const ackAt = res?.data?.acknowledged_at || new Date().toISOString();
+      setReadMap((prev) => ({ ...prev, [item.id]: { is_read: true, acknowledged_at: ackAt } }));
+      setSelectedDetail((prev) => (prev?.id === item.id ? { ...prev, is_read: true, acknowledged_at: ackAt } : prev));
       window.dispatchEvent(new Event('emadaaris:acks-changed'));
+      window.dispatchEvent(new Event('emadaaris:notifications-changed'));
       toast.success(t('notifications.ackSaved', { defaultValue: 'Your acknowledgment was recorded.' }));
-      onRead();
-    } catch (e) { toast.error(e.message); }
+      reload();
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setAckBusy(false);
+    }
   };
 
-  const categoryLabel = t(`notifications.categories.${item.category}`, { defaultValue: humanize(item.category) });
-  const body = String(item.body || '');
+  const toggleWeekFilter = () => {
+    const sevenDaysAgo = new Date(Date.now() - 7 * 86400_000).toISOString().slice(0, 10);
+    setFilters((prev) => ({
+      ...prev,
+      from: prev.from === sevenDaysAgo ? '' : sevenDaysAgo,
+    }));
+    setPage(1);
+  };
+
+  const shownTotal = total ?? items.length;
+  const totalPages = Math.max(1, Math.ceil(shownTotal / pageSize));
+  const firstIdx = shownTotal ? (page - 1) * pageSize + 1 : 0;
+  const lastIdx = Math.min(page * pageSize, shownTotal);
+
+  const pageNumbers = useMemo(() => {
+    if (totalPages <= 5) return Array.from({ length: totalPages }, (_, i) => i + 1);
+    const pages = new Set([1, totalPages, page - 1, page, page + 1].filter((p) => p >= 1 && p <= totalPages));
+    return [...pages].sort((a, b) => a - b);
+  }, [page, totalPages]);
+
+  const activeDetail = useMemo(() => {
+    if (!selectedDetail) return null;
+    return readMap[selectedDetail.id] ? { ...selectedDetail, ...readMap[selectedDetail.id] } : selectedDetail;
+  }, [selectedDetail, readMap]);
+
+  const activeVisual = activeDetail ? visualForNotification(activeDetail, t) : null;
+  const DetailHeadIcon = activeVisual?.icon || Megaphone;
 
   return (
-    <>
-      <div ref={rowRef} className="d-flex justify-content-between align-items-start gap-3 p-3 border-bottom">
-        <div className="min-width-0">
-          <div className="d-flex align-items-center gap-2 flex-wrap">
-            {item.link
-              ? <Link to={item.link} className="fw-semibold small text-decoration-none" onClick={mark}>{item.title}</Link>
-              : <span className="fw-semibold small">{item.title}</span>}
-            {!item.is_read && <Badge tone="brand">new</Badge>}
-            {item.ack_required && (
-              <Badge tone={item.acknowledged_at ? 'ok' : 'danger'}>
-                {item.acknowledged_at
-                  ? t('notifications.ackDone', { defaultValue: 'acknowledged' })
-                  : t('notifications.ackNeeded', { defaultValue: 'needs your acknowledgment' })}
-              </Badge>
-            )}
-            {item.priority && item.priority !== 'normal' && (
-              <Badge tone={PRIORITY_TONE[item.priority] || 'neutral'}>
-                {t(`notifications.priorities.${item.priority}`, { defaultValue: humanize(item.priority) })}
-              </Badge>
-            )}
+    <div className="teacher-dashboard">
+      {/* ============ 1. Breadcrumb & Hero Banner ============ */}
+      <div className="ttm-breadcrumb small text-muted no-print">
+        <Link to={profile?.dashboardRoute || '/dashboard'} className="text-decoration-none text-muted d-inline-flex align-items-center gap-1">
+          <Home size={13} />
+          {t('nav.overview', { defaultValue: 'Dashboard' })}
+        </Link>
+        <span>›</span>
+        <strong>{t('common.notifications', { defaultValue: 'Notifications' })}</strong>
+      </div>
+
+      <div className="tx-hero tnf-hero">
+        <div className="d-flex align-items-center gap-3 min-width-0">
+          <div className="tx-hero-ico tnf-hero-ico">
+            <Bell size={24} />
           </div>
-          {body && !open && <div className="small text-muted mt-1">{body.length > 160 ? `${body.slice(0, 160)}…` : body}</div>}
-          <div className="small text-muted mt-1">{categoryLabel} · {dateTime(item.created_at)}</div>
+          <div className="min-width-0">
+            <div className="d-flex align-items-center gap-2 flex-wrap">
+              <h1 className="h3 fw-bold mb-0 tnf-hero-title">{t('common.notifications', { defaultValue: 'Notifications' })}</h1>
+              <span
+                className={`tnf-live-chip ${live ? 'is-live' : ''}`}
+                title={live
+                  ? t('notifications.feedLiveHint', { defaultValue: 'The inbox updates automatically in real time.' })
+                  : `${t('notifications.feedPolledHint', { defaultValue: 'Refreshes on reload.' })}${offlineReason ? ` (${offlineReason})` : ''}`}
+              >
+                <span className="tnf-live-dot" />
+                <span>{live ? t('notifications.feedLive', { defaultValue: 'Live' }) : t('notifications.feedPolled', { defaultValue: 'Sync' })}</span>
+              </span>
+            </div>
+            <div className="small mt-1 tnf-hero-sub">
+              {t('notifications.heroSubtitle', { defaultValue: 'Stay updated with the latest updates and messages' })}
+            </div>
+          </div>
         </div>
-        <div className="d-flex align-items-center gap-1 flex-shrink-0">
-          {mayAcknowledge && (
-            <button type="button" className="btn btn-sm btn-primary" onClick={acknowledge}>
-              {t('notifications.acknowledge', { defaultValue: 'I have read and understood' })}
-            </button>
-          )}
-          {!item.is_read && <button type="button" className="btn btn-sm btn-outline-secondary" onClick={mark}>{label}</button>}
-          <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setOpen((v) => !v)}
-            aria-expanded={open} aria-label={t('notifications.details', { defaultValue: 'Details' })}>
-            {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+
+        <div className="d-flex align-items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            className="tnf-hero-ghost-btn"
+            onClick={() => setPrefsOpen(true)}
+            title={t('notifications.preferencesTitle', { defaultValue: 'Push & channel preferences' })}
+          >
+            <SlidersHorizontal size={14} />
+            <span className="d-none d-sm-inline">{t('notifications.preferencesShort', { defaultValue: 'Preferences' })}</span>
+          </button>
+          <button
+            type="button"
+            className="tnf-mark-all-btn"
+            onClick={handleMarkAll}
+            disabled={markingAll || effectiveUnread === 0}
+          >
+            <Check size={15} />
+            <span>{markingAll ? '…' : t('notifications.markAllRead', { defaultValue: 'Mark All as Read' })}</span>
           </button>
         </div>
       </div>
-      {open && (
-        <div className="px-3 pb-3 pt-2 border-bottom bg-white">
-          {body && <div className="small mb-2" style={{ whiteSpace: 'pre-line' }}>{body}</div>}
-          {!body && <div className="small text-muted mb-2">{t('notifications.noBody', { defaultValue: 'This message carries a subject only.' })}</div>}
-          <div className="small text-muted d-flex flex-column gap-1">
-            <span>{t('notifications.receivedAt', { defaultValue: 'Written' })}: {dateTime(item.created_at)}</span>
-            {item.sent_at && <span>{t('notifications.deliveredAt', { defaultValue: 'Pushed' })}: {dateTime(item.sent_at)}</span>}
-            <span>{item.is_read
-              ? t('notifications.alreadyRead', { defaultValue: 'Already read' })
-              : t('notifications.stillUnread', { defaultValue: 'Still unread' })}</span>
-            {item.ack_required && (
-              <span className={item.acknowledged_at ? '' : 'fw-semibold'}>
-                {item.acknowledged_at
-                  ? `${t('notifications.acknowledgedAt', { defaultValue: 'Acknowledged' })}: ${dateTime(item.acknowledged_at)}`
-                  : t('notifications.awaitingAck', { defaultValue: 'The sender is waiting for your acknowledgment.' })}
+
+      {/* ============ 2. 4 KPI Summary Cards ============ */}
+      <div className="tnf-kpi-grid">
+        <button
+          type="button"
+          className={`tnf-kpi-card ${bucket === 'all' && !hasExtraFilters ? 'is-focused' : ''}`}
+          onClick={clearFilters}
+        >
+          <span className="tnf-kpi-ico is-blue">
+            <Mail size={18} />
+          </span>
+          <span className="text-start min-width-0">
+            <span className="tnf-kpi-lbl">{t('notifications.kpiTotal', { defaultValue: 'Total Notifications' })}</span>
+            <span className="tnf-kpi-val tabular-nums">{stats.total}</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={`tnf-kpi-card ${unreadOnly ? 'is-focused' : ''}`}
+          onClick={() => { setUnreadOnly((v) => !v); setPage(1); }}
+        >
+          <span className="tnf-kpi-ico is-violet">
+            <Mail size={18} />
+          </span>
+          <span className="text-start min-width-0">
+            <span className="tnf-kpi-lbl">{t('notifications.kpiUnread', { defaultValue: 'Unread' })}</span>
+            <span className="tnf-kpi-val tabular-nums">{effectiveUnread}</span>
+          </span>
+          {effectiveUnread > 0 && <span className="tnf-kpi-alert-dot" aria-hidden="true">!</span>}
+        </button>
+
+        <div className="tnf-kpi-card is-static">
+          <span className="tnf-kpi-ico is-green">
+            <CheckCircle2 size={18} />
+          </span>
+          <span className="text-start min-width-0">
+            <span className="tnf-kpi-lbl">{t('notifications.kpiRead', { defaultValue: 'Read' })}</span>
+            <span className="tnf-kpi-val tabular-nums">{effectiveRead}</span>
+          </span>
+        </div>
+
+        <button
+          type="button"
+          className={`tnf-kpi-card ${filters.from ? 'is-focused' : ''}`}
+          onClick={toggleWeekFilter}
+        >
+          <span className="tnf-kpi-ico is-amber">
+            <Clock size={18} />
+          </span>
+          <span className="text-start min-width-0">
+            <span className="tnf-kpi-lbl">{t('notifications.kpiThisWeek', { defaultValue: 'This Week' })}</span>
+            <span className="tnf-kpi-val tabular-nums">{stats.this_week}</span>
+          </span>
+        </button>
+      </div>
+
+      {/* ============ 3. Asymmetric 2-Column Split: Inbox List (Left) + Details Pane (Right) ============ */}
+      <div className="tnf-main-grid">
+        {/* -------- Left Column: Category Tabs + Inbox Rows + Pagination -------- */}
+        <section className="tm-card tnf-inbox-card d-flex flex-column">
+          <div className="tnf-tabs-bar">
+            <div className="tnf-tabs" role="tablist" aria-label="Notification categories">
+              {[
+                { key: 'all', label: t('common.all', { defaultValue: 'All' }), count: stats.buckets?.all ?? stats.total, icon: Bell },
+                { key: 'notices', label: t('notifications.tabNotices', { defaultValue: 'Notices' }), count: stats.buckets?.notices ?? 0, icon: FileText },
+                { key: 'announcements', label: t('notifications.tabAnnouncements', { defaultValue: 'Announcements' }), count: stats.buckets?.announcements ?? 0, icon: Send },
+                { key: 'system', label: t('notifications.tabSystem', { defaultValue: 'System' }), count: stats.buckets?.system ?? 0, icon: Settings },
+              ].map((tab) => {
+                const TabIcon = tab.icon;
+                const active = bucket === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`tnf-tab ${active ? 'active' : ''}`}
+                    onClick={() => { setBucket(tab.key); setPage(1); }}
+                  >
+                    <TabIcon size={14} />
+                    <span>{tab.label} ({tab.count})</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              className={`tnf-filter-toggle ${showFilters || hasExtraFilters ? 'active' : ''}`}
+              onClick={() => setShowFilters((v) => !v)}
+              title={t('notifications.searchFilter', { defaultValue: 'Search & filters' })}
+              aria-label={t('notifications.searchFilter', { defaultValue: 'Search & filters' })}
+            >
+              <Search size={14} />
+            </button>
+          </div>
+
+          {(showFilters || hasExtraFilters) && (
+            <div className="tnf-filter-drawer">
+              <div className="row g-2 align-items-end">
+                <div className="col-12 col-sm-5">
+                  <div className="input-group input-group-sm">
+                    <span className="input-group-text"><Search size={13} /></span>
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={searchInput}
+                      onChange={(e) => setSearchInput(e.target.value)}
+                      placeholder={t('notifications.searchPlaceholder', { defaultValue: 'Subject or message text…' })}
+                    />
+                  </div>
+                </div>
+                <div className="col-6 col-sm-3">
+                  <select
+                    aria-label={t('sections.category', { defaultValue: 'Type' })}
+                    className="form-select form-select-sm"
+                    value={filters.category}
+                    onChange={(e) => { setFilters((f) => ({ ...f, category: e.target.value })); setPage(1); }}
+                  >
+                    <option value="">{t('notifications.allTypes', { defaultValue: 'All types' })}</option>
+                    {categories.map((c) => (
+                      <option key={c} value={c}>{t(`notifications.categories.${c}`, { defaultValue: humanize(c) })}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="col-6 col-sm-2">
+                  <select
+                    aria-label={t('sections.priority', { defaultValue: 'Priority' })}
+                    className="form-select form-select-sm"
+                    value={filters.priority}
+                    disabled={!priorities.length}
+                    onChange={(e) => { setFilters((f) => ({ ...f, priority: e.target.value })); setPage(1); }}
+                  >
+                    <option value="">{t('notifications.allPriorities', { defaultValue: 'Priority' })}</option>
+                    {priorities.map((p) => (
+                      <option key={p} value={p}>{t(`notifications.priorities.${p}`, { defaultValue: humanize(p) })}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="col-6 col-sm-2">
+                  <select
+                    aria-label={t('sections.perPage', { defaultValue: 'Per page' })}
+                    className="form-select form-select-sm"
+                    value={pageSize}
+                    onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }}
+                  >
+                    {PAGE_SIZE_OPTIONS.map((sz) => <option key={sz} value={sz}>{sz} / pg</option>)}
+                  </select>
+                </div>
+                <div className="col-6 col-sm-4">
+                  <input
+                    type="date"
+                    aria-label="From date"
+                    className="form-control form-control-sm"
+                    value={filters.from}
+                    onChange={(e) => { setFilters((f) => ({ ...f, from: e.target.value })); setPage(1); }}
+                  />
+                </div>
+                <div className="col-6 col-sm-4">
+                  <input
+                    type="date"
+                    aria-label="To date"
+                    className="form-control form-control-sm"
+                    value={filters.to}
+                    onChange={(e) => { setFilters((f) => ({ ...f, to: e.target.value })); setPage(1); }}
+                  />
+                </div>
+                <div className="col-6 col-sm-4 d-flex gap-2">
+                  <button
+                    type="button"
+                    className={`btn btn-sm flex-grow-1 ${unreadOnly ? 'btn-primary' : 'btn-outline-secondary'}`}
+                    onClick={() => { setUnreadOnly((v) => !v); setPage(1); }}
+                  >
+                    {t('notifications.unreadOnly', { defaultValue: 'Unread' })}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary"
+                    disabled={!hasExtraFilters}
+                    onClick={clearFilters}
+                  >
+                    {t('sections.clear', { defaultValue: 'Clear' })}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="tnf-list flex-grow-1">
+            {loading && !items.length && (
+              <div className="p-4"><Spinner /></div>
+            )}
+            {error && (
+              <div className="p-3"><ErrorState error={error} onRetry={reload} /></div>
+            )}
+            {!loading && !error && !items.length && (
+              <div className="p-4">
+                <EmptyState
+                  icon={Bell}
+                  title={t('common.none', { defaultValue: 'No notifications found' })}
+                  hint={hasExtraFilters || bucket !== 'all'
+                    ? t('notifications.noneFiltered', { defaultValue: 'No message matches these filters.' })
+                    : t('notifications.noneHint', { defaultValue: 'New notices, announcements and updates will appear here.' })}
+                />
+              </div>
+            )}
+
+            {items.map((item) => {
+              const v = visualForNotification(item, t);
+              const ItemIcon = v.icon;
+              const isSelected = activeDetail?.id === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`tnf-item-row ${isSelected ? 'is-selected' : ''} ${!item.is_read ? 'is-unread' : ''}`}
+                  onClick={() => handleSelectRow(item)}
+                >
+                  <span className={`tnf-unread-dot ${!item.is_read ? 'visible' : ''}`} aria-hidden="true" />
+                  <span className={`tnf-item-ico ${v.iconTone}`}>
+                    <ItemIcon size={18} />
+                  </span>
+                  <span className="min-width-0 flex-grow-1 text-start">
+                    <span className="tnf-item-title d-block text-truncate">{item.title}</span>
+                    <span className="tnf-item-snippet d-block text-truncate">
+                      {item.body || t('notifications.noBody', { defaultValue: 'This message carries a subject only.' })}
+                    </span>
+                  </span>
+                  <span className="tnf-item-right flex-shrink-0 text-end">
+                    <span className="tnf-item-time">{timeAgo(item.created_at)}</span>
+                    <span className="d-flex align-items-center justify-content-end gap-1 flex-wrap">
+                      {item.ack_required && !item.acknowledged_at && (
+                        <span className="tnf-pill is-red">Ack</span>
+                      )}
+                      <span className={`tnf-pill ${v.pillTone}`}>{v.pillLabel}</span>
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Pagination footer matching screenshot */}
+          <div className="tnf-list-footer">
+            <div className="d-flex align-items-center gap-1">
+              <button
+                type="button"
+                className="tnf-page-btn"
+                disabled={page <= 1 || loading}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                aria-label="Previous page"
+              >
+                <ChevronLeft size={14} />
+              </button>
+              {pageNumbers.map((num, idx) => (
+                <span key={num} className="d-inline-flex align-items-center gap-1">
+                  {idx > 0 && pageNumbers[idx - 1] !== num - 1 && <span className="px-1 text-muted small">…</span>}
+                  <button
+                    type="button"
+                    className={`tnf-page-btn ${num === page ? 'active' : ''}`}
+                    onClick={() => setPage(num)}
+                    disabled={loading}
+                  >
+                    {num}
+                  </button>
+                </span>
+              ))}
+              <button
+                type="button"
+                className="tnf-page-btn"
+                disabled={page >= totalPages || loading}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                aria-label="Next page"
+              >
+                <ChevronRight size={14} />
+              </button>
+            </div>
+            <span className="small text-muted tabular-nums">
+              {shownTotal > 0
+                ? t('notifications.showingCompact', {
+                  defaultValue: 'Showing {{first}}–{{last}} of {{total}}',
+                  first: firstIdx,
+                  last: lastIdx,
+                  total: shownTotal,
+                })
+                : t('notifications.showingZero', { defaultValue: 'Showing 0 of 0' })}
+            </span>
+          </div>
+        </section>
+
+        {/* -------- Right Column: Notification Details Pane -------- */}
+        <section className="tm-card tnf-detail-card p-3 p-md-4 d-flex flex-column justify-content-between gap-3">
+          <div>
+            <div className="tnf-detail-head pb-3 mb-3 border-bottom">
+              <span className={`tnf-detail-head-ico ${activeVisual?.iconTone || 'is-violet'}`}>
+                <DetailHeadIcon size={16} />
               </span>
-            )}
-            {item.link && (
-              <Link to={item.link} className="text-decoration-none" onClick={mark}>
-                {t('notifications.openRecord', { defaultValue: 'Open the record it refers to' })}
-              </Link>
-            )}
-            {mayExport && item.batch_id && (
-              <Link to={`/school/notification-report?batch=${item.batch_id}`} className="text-decoration-none">
-                {t('notifications.whoElse', { defaultValue: 'See the send this came from' })}
-              </Link>
+              <span className="fw-bold">{t('notifications.detailsTitle', { defaultValue: 'Notification Details' })}</span>
+            </div>
+
+            {!activeDetail ? (
+              <div className="text-center py-5 text-muted">
+                <Bell size={28} className="mb-2 opacity-50" />
+                <div className="fw-semibold small">{t('notifications.selectPrompt', { defaultValue: 'Select a notification' })}</div>
+                <div className="small">{t('notifications.selectHint', { defaultValue: 'Choose an item from the list on the left to view full details.' })}</div>
+              </div>
+            ) : (
+              <div className="d-flex flex-column gap-3">
+                <div>
+                  <h2 className="tnf-detail-title mb-2">{activeDetail.title}</h2>
+                  <div className="d-flex align-items-center gap-2 flex-wrap">
+                    {activeVisual && (
+                      <span className={`tnf-pill ${activeVisual.pillTone}`}>{activeVisual.pillLabel}</span>
+                    )}
+                    <span className="small text-muted d-inline-flex align-items-center gap-1">
+                      <Calendar size={14} />
+                      <span>{formatDetailDate(activeDetail.created_at)}</span>
+                    </span>
+                  </div>
+                </div>
+
+                <div className="tnf-detail-body">
+                  {activeDetail.body
+                    ? <div style={{ whiteSpace: 'pre-line' }}>{activeDetail.body}</div>
+                    : <div className="text-muted fst-italic">{t('notifications.noBody', { defaultValue: 'This message carries a subject only.' })}</div>}
+                </div>
+
+                <div>
+                  <div className="d-flex align-items-center gap-2 fw-bold small mb-2 tnf-rel-heading">
+                    <BookOpen size={15} className="text-brand" />
+                    <span>{t('notifications.relatedInfo', { defaultValue: 'Related Information' })}</span>
+                  </div>
+
+                  <div className="tnf-rel-list">
+                    {activeDetail.related?.class_name && (
+                      <div className="tnf-rel-row">
+                        <span className="tnf-rel-lbl"><Bell size={14} /> {t('notifications.targetClass', { defaultValue: 'Target Class:' })}</span>
+                        <span className="tnf-rel-val">{activeDetail.related.class_name}</span>
+                      </div>
+                    )}
+                    {activeDetail.related?.subject_name && (
+                      <div className="tnf-rel-row">
+                        <span className="tnf-rel-lbl"><GraduationCap size={14} /> {t('common.subject', { defaultValue: 'Subject:' })}</span>
+                        <span className="tnf-rel-val">{activeDetail.related.subject_name}</span>
+                      </div>
+                    )}
+                    {activeDetail.related?.deadline && (
+                      <div className="tnf-rel-row">
+                        <span className="tnf-rel-lbl"><Clock size={14} /> {t('notifications.deadline', { defaultValue: 'Deadline:' })}</span>
+                        <span className="tnf-rel-val">{formatDetailDate(activeDetail.related.deadline)}</span>
+                      </div>
+                    )}
+                    {activeDetail.related?.sender_name && (
+                      <div className="tnf-rel-row">
+                        <span className="tnf-rel-lbl"><User size={14} /> {t('notifications.sentBy', { defaultValue: 'Sent By:' })}</span>
+                        <span className="tnf-rel-val">{activeDetail.related.sender_name}</span>
+                      </div>
+                    )}
+                    <div className="tnf-rel-row">
+                      <span className="tnf-rel-lbl"><Tag size={14} /> {t('sections.category', { defaultValue: 'Category:' })}</span>
+                      <span className="tnf-rel-val">{t(`notifications.categories.${activeDetail.category}`, { defaultValue: humanize(activeDetail.category) })}</span>
+                    </div>
+                    {activeDetail.sent_at && (
+                      <div className="tnf-rel-row">
+                        <span className="tnf-rel-lbl"><Send size={14} /> {t('notifications.deliveredAt', { defaultValue: 'Pushed:' })}</span>
+                        <span className="tnf-rel-val">{formatDetailDate(activeDetail.sent_at)}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {((activeDetail.link && activeDetail.link !== '/notifications') || (can('notifications.export') && activeDetail.batch_id)) && (
+                    <div className="d-flex flex-wrap gap-3 mt-2 pt-2 border-top small">
+                      {activeDetail.link && activeDetail.link !== '/notifications' && (
+                        <Link to={activeDetail.link} className="text-decoration-none fw-semibold d-inline-flex align-items-center gap-1">
+                          <span>{t('notifications.openRecord', { defaultValue: 'Open the record it refers to' })}</span>
+                          <ExternalLink size={13} />
+                        </Link>
+                      )}
+                      {can('notifications.export') && activeDetail.batch_id && (
+                        <Link to={`/school/notification-report?batch=${activeDetail.batch_id}`} className="text-decoration-none fw-semibold d-inline-flex align-items-center gap-1">
+                          <span>{t('notifications.whoElse', { defaultValue: 'See delivery report' })}</span>
+                          <ExternalLink size={13} />
+                        </Link>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
           </div>
+
+          {activeDetail && (
+            activeDetail.ack_required && !activeDetail.acknowledged_at ? (
+              <div className="tnf-ack-banner">
+                <div>
+                  <div className="fw-semibold small text-danger-emphasis">
+                    {t('notifications.ackNeeded', { defaultValue: 'Confirmation required' })}
+                  </div>
+                  <div className="small text-muted">
+                    {t('notifications.awaitingAck', { defaultValue: 'The sender is waiting for your acknowledgment.' })}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary flex-shrink-0"
+                  disabled={ackBusy}
+                  onClick={() => handleAcknowledge(activeDetail)}
+                >
+                  {ackBusy ? '…' : t('notifications.acknowledge', { defaultValue: 'I have read and understood' })}
+                </button>
+              </div>
+            ) : activeDetail.is_read ? (
+              <div className="tnf-read-banner">
+                <span className="tnf-read-check">
+                  <Check size={14} strokeWidth={2.8} />
+                </span>
+                <div>
+                  <div className="fw-semibold tnf-read-title">
+                    {activeDetail.acknowledged_at
+                      ? t('notifications.readAndAcked', { defaultValue: 'This notification has been read & acknowledged' })
+                      : t('notifications.hasBeenRead', { defaultValue: 'This notification has been read' })}
+                  </div>
+                  <div className="tnf-read-time">
+                    {formatDetailDate(activeDetail.acknowledged_at || activeDetail.sent_at || activeDetail.created_at)}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="tnf-unread-banner">
+                <span className="small text-muted">
+                  {t('notifications.stillUnread', { defaultValue: 'This notification is currently unread.' })}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => markItemRead(activeDetail)}
+                >
+                  {t('notifications.markRead', { defaultValue: 'Mark as Read' })}
+                </button>
+              </div>
+            )
+          )}
+        </section>
+      </div>
+
+      {/* ============ Preferences & Device Push Modal ============ */}
+      <Modal
+        open={prefsOpen}
+        onClose={() => setPrefsOpen(false)}
+        title={t('notifications.preferencesModalTitle', { defaultValue: 'Notification Channels & Device Push' })}
+        subtitle={t('notifications.preferencesModalSub', { defaultValue: 'Test browser push delivery and choose which categories notify you.' })}
+        icon={SlidersHorizontal}
+        size="lg"
+      >
+        <div className="d-flex flex-column gap-3">
+          <DeviceCard />
+          {profile?.type === 'school' && <PreferencesCard />}
         </div>
-      )}
-    </>
+      </Modal>
+    </div>
   );
 }
 
-/**
- * What the device and the server can each do. The sender answer comes from the server because a missing
- * service-account key is the platform administrator's to fix, not a browser setting.
- */
+/** Preserved device push readiness & test sender panel. */
 function DeviceCard() {
   const { t } = useTranslation();
   const { profile, can } = useAuth();
@@ -379,8 +930,6 @@ function DeviceCard() {
     if (!status) return t('common.loading');
     if (!status.ready) return status.reason;
     if (!status.devices) return t('notifications.senderReady', { defaultValue: 'The server can send pushes. This account has no browser registered yet.' });
-    // Which transport answers matters when something goes quiet: an iPhone is never on Firebase, and a
-    // desktop Chrome is never on plain Web Push while Firebase is registered.
     const by = status.by_provider || {};
     const transports = [
       by.fcm ? t('notifications.viaFcm', { defaultValue: '{{count}} on Firebase', count: by.fcm }) : null,
@@ -394,7 +943,7 @@ function DeviceCard() {
   };
 
   return (
-    <div className="card-soft h-100">
+    <div className="border rounded-3 p-3">
       <div className="d-flex align-items-center gap-2 mb-2">
         <Smartphone size={16} className="text-muted" />
         <strong className="small">{t('notifications.deviceTitle', { defaultValue: 'This device and the sender' })}</strong>
@@ -407,7 +956,9 @@ function DeviceCard() {
             <Send size={14} /> {busy ? t('common.saving') : t('notifications.sendTest', { defaultValue: 'Send a test notification' })}
           </button>
         )}
-        <Link to="/account" className="btn btn-sm btn-link text-decoration-none">{t('notifications.deviceSettings', { defaultValue: 'Turn push on for this browser' })}</Link>
+        <Link to="/account" className="btn btn-sm btn-link text-decoration-none">
+          {t('notifications.deviceSettings', { defaultValue: 'Manage device push on Account & Security' })}
+        </Link>
       </div>
       {!maySendNotices && (
         <div className="small text-muted mt-2">
@@ -418,23 +969,19 @@ function DeviceCard() {
   );
 }
 
-/** The switches notify() reads before it writes an inbox row, so a school can silence what it ignores. */
+/** Preserved category channel switches (`in_app`, `push`, `email`). */
 function PreferencesCard() {
   const { t } = useTranslation();
   const { data, loading, error, reload } = useApi('/school/notifications/preferences');
   const [busyKey, setBusyKey] = useState('');
   const rows = Array.isArray(data) ? data : [];
 
-  // The push switch is migration 0025's. A database that has not run it returns no `push` key, and the
-  // column is left out rather than offering a switch the server would forget on the next save.
   const switchKeys = rows.length && rows[0].push !== undefined
     ? ['in_app', 'push', 'email']
     : ['in_app', 'email'];
 
   const save = async (row, key, value) => {
     const next = { ...row, [key]: value };
-    // Switching the inbox off clears the push and email copies too: notify() filters a category once, so
-    // a message that never reaches the list cannot be delivered by any other route either.
     if (!next.in_app) { next.email = false; if (next.push !== undefined) next.push = false; }
     setBusyKey(`${row.category}:${key}`);
     try {
@@ -451,7 +998,7 @@ function PreferencesCard() {
   };
 
   return (
-    <div className="card-soft h-100">
+    <div className="border rounded-3 p-3">
       <div className="d-flex align-items-center gap-2 mb-1">
         <SlidersHorizontal size={16} className="text-muted" />
         <strong className="small">{t('notifications.preferencesTitle', { defaultValue: 'What reaches you' })}</strong>
@@ -485,11 +1032,15 @@ function PreferencesCard() {
                   {switchKeys.map((key) => (
                     <td key={key} className="text-center">
                       <span className="form-check form-switch d-inline-block m-0 ps-0">
-                        <input className="form-check-input float-none m-0" type="checkbox" role="switch"
+                        <input
+                          className="form-check-input float-none m-0"
+                          type="checkbox"
+                          role="switch"
                           checked={Boolean(row[key])}
                           disabled={busyKey === `${row.category}:${key}` || (key !== 'in_app' && !row.in_app)}
                           onChange={(e) => save(row, key, e.target.checked)}
-                          aria-label={`${humanize(row.category)} ${key}`} />
+                          aria-label={`${humanize(row.category)} ${key}`}
+                        />
                       </span>
                     </td>
                   ))}

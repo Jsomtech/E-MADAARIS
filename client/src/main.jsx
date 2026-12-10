@@ -8,6 +8,9 @@ import './styles/app.css';
 import App from './App.jsx';
 import { AuthProvider } from './context/AuthContext.jsx';
 import { registerServiceWorker } from './services/pwa.js';
+import { initPreferences } from './services/preferences.js';
+
+initPreferences();
 
 // The worker is what makes this an installable, offline-capable app, and it also carries background
 // push. Registering it on boot (not on sign-in) means the public pages cache too and a staff tablet

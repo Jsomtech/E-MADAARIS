@@ -44,6 +44,7 @@ export function AuthProvider({ children }) {
 
   const login = useCallback(async (email, password, { remember = false } = {}) => {
     const { data } = await apiPost('/auth/login', { email, password });
+    if (data?.mfaRequired) return data;
     tokens.set(data.tokens, { remember });
     setProfile(data.profile);
     setError(null);
@@ -52,6 +53,15 @@ export function AuthProvider({ children }) {
 
   const loginStudent = useCallback(async (studentId, password, { remember = false } = {}) => {
     const { data } = await apiPost('/auth/student-login', { student_id: studentId, password });
+    if (data?.mfaRequired) return data;
+    tokens.set(data.tokens, { remember });
+    setProfile(data.profile);
+    setError(null);
+    return data.profile;
+  }, []);
+
+  const verifyMfaLogin = useCallback(async ({ mfaToken, factorId, challengeId, code }, { remember = false } = {}) => {
+    const { data } = await apiPost('/auth/mfa/verify-login', { mfaToken, factorId, challengeId, code });
     tokens.set(data.tokens, { remember });
     setProfile(data.profile);
     setError(null);
@@ -80,6 +90,7 @@ export function AuthProvider({ children }) {
       isAuthenticated: Boolean(profile),
       login,
       loginStudent,
+      verifyMfaLogin,
       logout,
       adoptSession,
       refresh: loadSession,
@@ -87,7 +98,7 @@ export function AuthProvider({ children }) {
       canAny: (keys) => keys.some((k) => permissions.has(k)) || profile?.primaryRole === 'super_admin',
       hasRole: (role) => (profile?.roles || []).includes(role) || profile?.primaryRole === role,
     };
-  }, [profile, loading, error, login, loginStudent, logout, adoptSession, loadSession]);
+  }, [profile, loading, error, login, loginStudent, verifyMfaLogin, logout, adoptSession, loadSession]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

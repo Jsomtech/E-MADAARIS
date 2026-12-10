@@ -21,11 +21,161 @@ export const notificationsRouter = Router();
 // whole notification surface stays one base path for the client.
 notificationsRouter.use(notificationsOpsRouter);
 
-async function unreadCount(supabase, req) {
-  const { count } = await supabase.from('notifications').select('*', { count: 'exact', head: true })
-    .eq('recipient_user_id', req.auth.userId).eq('recipient_scope', req.auth.type === 'platform' ? 'platform' : 'school')
-    .eq('is_read', false);
+export const NOTIFICATION_BUCKETS = {
+  notices: ['general', 'academic', 'attendance', 'results', 'timetable', 'finance'],
+  announcements: ['announcements', 'elections'],
+  system: ['account', 'support'],
+};
+
+/** Maps a notification row into one of the three high-level inbox buckets (notices | announcements | system). */
+export function bucketForNotification(row) {
+  const cat = String(row?.category || 'general').toLowerCase();
+  if (NOTIFICATION_BUCKETS.announcements.includes(cat)) return 'announcements';
+  if (NOTIFICATION_BUCKETS.system.includes(cat) || row?.recipient_scope === 'platform') return 'system';
+  return 'notices';
+}
+
+/**
+ * Enriches notification rows with real sender/class/section/subject metadata from audit_logs or
+ * scheduled_notifications linked by `batch_id` (read-only best effort).
+ */
+export async function attachNotificationContext(supabase, req, rows) {
+  if (!Array.isArray(rows) || !rows.length) return rows || [];
+  const batchIds = [...new Set(rows.map((r) => r.batch_id).filter(Boolean))];
+  if (!batchIds.length) return rows;
+
+  try {
+    let auditQ = supabase.from('audit_logs')
+      .select('record_id, user_id, metadata')
+      .in('record_id', batchIds)
+      .in('action', ['send', 'notification_scheduled_sent'])
+      .limit(200);
+    if (req.auth.type === 'school' && req.auth.schoolId) auditQ = auditQ.eq('school_id', req.auth.schoolId);
+
+    let schedQ = supabase.from('scheduled_notifications')
+      .select('batch_id, created_by, targeting, scheduled_at')
+      .in('batch_id', batchIds)
+      .limit(100);
+    if (req.auth.type === 'school' && req.auth.schoolId) schedQ = schedQ.eq('school_id', req.auth.schoolId);
+
+    const [{ data: auditRows }, { data: schedRows }] = await Promise.all([auditQ, schedQ]);
+    const batchMeta = new Map();
+    for (const s of schedRows || []) {
+      if (!s.batch_id) continue;
+      const t = s.targeting || {};
+      batchMeta.set(s.batch_id, {
+        senderId: s.created_by || null,
+        classIds: Array.isArray(t.class_ids) ? t.class_ids : [],
+        sectionId: t.section_id || null,
+        subjectId: t.subject_id || null,
+        audience: t.audience || null,
+      });
+    }
+    for (const a of auditRows || []) {
+      const m = a.metadata || {};
+      const bid = m.batch_id || a.record_id;
+      if (!bid) continue;
+      const prev = batchMeta.get(bid) || {};
+      batchMeta.set(bid, {
+        senderId: prev.senderId || a.user_id || null,
+        classIds: (Array.isArray(m.class_ids) && m.class_ids.length) ? m.class_ids : (prev.classIds || []),
+        sectionId: m.section_id || prev.sectionId || null,
+        subjectId: m.subject_id || prev.subjectId || null,
+        audience: m.audience || prev.audience || null,
+        deadline: m.due_date || m.deadline || prev.deadline || null,
+      });
+    }
+    if (!batchMeta.size) return rows;
+
+    const allClassIds = [...new Set([...batchMeta.values()].flatMap((v) => v.classIds || []).filter(Boolean))];
+    const allSectionIds = [...new Set([...batchMeta.values()].map((v) => v.sectionId).filter(Boolean))];
+    const allSubjectIds = [...new Set([...batchMeta.values()].map((v) => v.subjectId).filter(Boolean))];
+    const allSenderIds = [...new Set([...batchMeta.values()].map((v) => v.senderId).filter(Boolean))];
+    const schoolId = req.auth.schoolId;
+
+    const lookup = (table, cols, ids) => {
+      if (!ids.length) return Promise.resolve({ data: [] });
+      let q = supabase.from(table).select(cols).in('id', ids).limit(ids.length);
+      if (schoolId) q = q.eq('school_id', schoolId);
+      return q;
+    };
+
+    const [clsRes, secRes, subRes, usrRes] = await Promise.all([
+      lookup('classes', 'id, name', allClassIds),
+      lookup('sections', 'id, name', allSectionIds),
+      lookup('subjects', 'id, name', allSubjectIds),
+      lookup('school_users', 'id, full_name', allSenderIds),
+    ]);
+
+    const classMap = new Map((clsRes.data || []).map((c) => [c.id, c.name]));
+    const secMap = new Map((secRes.data || []).map((s) => [s.id, s.name]));
+    const subMap = new Map((subRes.data || []).map((s) => [s.id, s.name]));
+    const userMap = new Map((usrRes.data || []).map((u) => [u.id, u.full_name]));
+
+    return rows.map((row) => {
+      const m = row.batch_id ? batchMeta.get(row.batch_id) : null;
+      if (!m) return row;
+      const classNames = (m.classIds || []).map((id) => classMap.get(id)).filter(Boolean);
+      const secName = m.sectionId ? secMap.get(m.sectionId) : null;
+      const classLabel = classNames.length
+        ? `${classNames.slice(0, 2).join(', ')}${classNames.length > 2 ? ` +${classNames.length - 2}` : ''}${secName ? ` (${secName})` : ''}`
+        : null;
+      return {
+        ...row,
+        related: {
+          ...(classLabel ? { class_name: classLabel } : {}),
+          ...(secName && !classLabel ? { section_name: secName } : {}),
+          ...(m.subjectId && subMap.get(m.subjectId) ? { subject_name: subMap.get(m.subjectId) } : {}),
+          ...(m.senderId && userMap.get(m.senderId) ? { sender_name: userMap.get(m.senderId) } : {}),
+          ...(m.audience ? { audience: m.audience } : {}),
+          ...(m.deadline ? { deadline: m.deadline } : {}),
+        },
+      };
+    });
+  } catch {
+    return rows;
+  }
+}
+
+async function countInbox(supabase, req, apply) {
+  let q = supabase.from('notifications').select('*', { count: 'exact', head: true })
+    .eq('recipient_user_id', req.auth.userId)
+    .eq('recipient_scope', req.auth.type === 'platform' ? 'platform' : 'school');
+  if (apply) q = apply(q);
+  const { count } = await q;
   return count || 0;
+}
+
+async function unreadCount(supabase, req) {
+  return countInbox(supabase, req, (q) => q.eq('is_read', false));
+}
+
+async function inboxStats(supabase, req) {
+  const weekAgoIso = new Date(Date.now() - 7 * 86400_000).toISOString();
+  const [total, unread, thisWeek, notices, announcements, system] = await Promise.all([
+    countInbox(supabase, req),
+    countInbox(supabase, req, (q) => q.eq('is_read', false)),
+    countInbox(supabase, req, (q) => q.gte('created_at', weekAgoIso)).catch(() => 0),
+    countInbox(supabase, req, (q) => q.in('category', NOTIFICATION_BUCKETS.notices)).catch(() => 0),
+    countInbox(supabase, req, (q) => q.in('category', NOTIFICATION_BUCKETS.announcements)).catch(() => 0),
+    countInbox(supabase, req, (q) => q.in('category', NOTIFICATION_BUCKETS.system)).catch(() => 0),
+  ]);
+  const bucketAll = total;
+  const sysCount = req.auth.type === 'platform'
+    ? Math.max(system, total - notices - announcements)
+    : system;
+  return {
+    total: bucketAll,
+    unread,
+    read: Math.max(0, bucketAll - unread),
+    this_week: thisWeek,
+    buckets: {
+      all: bucketAll,
+      notices,
+      announcements,
+      system: sysCount,
+    },
+  };
 }
 
 /** PostgREST's `or=` list is comma-separated, so a search term cannot carry one. */
@@ -40,6 +190,7 @@ function filterTerm(text) {
 notificationsRouter.get('/', async (req, res, next) => {
   try {
     const query = z.object({
+      bucket: z.enum(['all', 'notices', 'announcements', 'system']).optional(),
       category: z.enum(NOTIFICATION_CATEGORIES).optional(),
       priority: z.enum(['low', 'normal', 'high', 'urgent']).optional(),
       search: z.string().trim().max(80).optional(),
@@ -57,6 +208,12 @@ notificationsRouter.get('/', async (req, res, next) => {
         .eq('recipient_user_id', req.auth.userId)
         .eq('recipient_scope', req.auth.type === 'platform' ? 'platform' : 'school');
       if (req.query.unread === 'true' || req.query.unread === '1') q = q.eq('is_read', false);
+      if (query.bucket && query.bucket !== 'all') {
+        const cats = NOTIFICATION_BUCKETS[query.bucket];
+        if (cats?.length && !(query.bucket === 'system' && req.auth.type === 'platform')) {
+          q = q.in('category', cats);
+        }
+      }
       if (query.category) q = q.eq('category', query.category);
       if (query.priority && mayUsePriority) q = q.eq('priority', query.priority);
       if (query.from) q = q.gte('created_at', query.from.toISOString());
@@ -81,12 +238,17 @@ notificationsRouter.get('/', async (req, res, next) => {
       rows = page.data || [];
       count = page.count || 0;
     }
+    const [enriched, stats] = await Promise.all([
+      attachNotificationContext(supabase, req, rows),
+      inboxStats(supabase, req),
+    ]);
     res.json({
-      data: rows,
-      unread: await unreadCount(supabase, req),
+      data: enriched,
+      unread: stats.unread,
+      stats,
       total: count,
       limit: query.limit,
-      offset: rows.length ? query.offset : 0,
+      offset: enriched.length ? query.offset : 0,
       categories: NOTIFICATION_CATEGORIES,
       priorities: mayUsePriority ? ['low', 'normal', 'high', 'urgent'] : [],
     });
@@ -216,11 +378,13 @@ notificationsRouter.put('/preferences', async (req, res, next) => {
 notificationsRouter.get('/:id', async (req, res, next) => {
   try {
     if (!z.string().uuid().safeParse(req.params.id).success) throw new ApiError(404, 'Notification not found');
-    const { data, error } = await requireDb().from('notifications').select('*')
+    const supabase = requireDb();
+    const { data, error } = await supabase.from('notifications').select('*')
       .eq('id', req.params.id).eq('recipient_user_id', req.auth.userId).maybeSingle();
     if (error) throw new ApiError(500, error.message);
     if (!data) throw new ApiError(404, 'Notification not found');
-    res.json({ data });
+    const [enriched] = await attachNotificationContext(supabase, req, [data]);
+    res.json({ data: enriched || data });
   } catch (e) { next(e); }
 });
 

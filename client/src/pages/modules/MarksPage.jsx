@@ -21,6 +21,8 @@ import {
 } from '../../components/ui/Basics.jsx';
 import { ConfirmDialog, Modal } from '../../components/ui/Modal.jsx';
 import { CompletionBar, SHEET_STATUS, SheetStatus } from '../../components/marks/MarksStatus.jsx';
+import { isTeacherOnlyAccount } from '../../components/timetable/teacherTimetable.js';
+import TeacherMarksEntryPage from '../school/TeacherMarksEntryPage.jsx';
 
 const REVIEWED_STATUSES = ['submitted', 'under_review', 'resubmitted', 'approved', 'published'];
 const EDITABLE_STATUSES = ['not_started', 'draft', 'correction_requested', 'reopened'];
@@ -47,7 +49,14 @@ function actionLabel(status) {
 }
 
 export default function MarksPage({ query = {} }) {
-  const { canAny, hasRole } = useAuth();
+  const { profile, can, canAny, hasRole } = useAuth();
+  if (isTeacherOnlyAccount(profile, can)) {
+    return <TeacherMarksEntryPage query={query} />;
+  }
+  return <AdminMarksPage query={query} canAny={canAny} hasRole={hasRole} />;
+}
+
+function AdminMarksPage({ query = {}, canAny, hasRole }) {
   const isReviewer = canAny(['results.view', 'results.manage', 'results.approve', 'results.publish', 'examinations.manage']);
   const adminWorkspace = isReviewer && !hasRole('teacher');
   const overviewPath = adminWorkspace

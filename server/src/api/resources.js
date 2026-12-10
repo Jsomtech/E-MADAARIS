@@ -537,6 +537,9 @@ export function mountResources(api) {
         category: 'announcements',
         title: row.title,
         body: noticePreview(row.body),
+        link: '/m/announcements',
+        priority: row.priority || 'normal',
+        batchId: row.id,
       });
     },
     modifyQuery: (q, req) => (isPortalOnly(req.auth) ? q.eq('status', 'published') : q),

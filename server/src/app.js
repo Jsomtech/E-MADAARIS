@@ -30,7 +30,9 @@ import { lessonsRouter } from './api/flows/lessons.js';
 import { clearanceRouter } from './api/flows/clearance.js';
 import { electionsRouter } from './api/flows/elections.js';
 import { platformElectionsRouter } from './api/flows/platformElections.js';
+import { announcementsFlowRouter } from './api/flows/announcements.js';
 import { accountRouter } from './api/push.routes.js';
+import { accountSecurityRouter } from './api/accountSecurity.routes.js';
 import { jobsRouter } from './api/jobs.routes.js';
 
 const V1 = '/api/v1';
@@ -72,6 +74,7 @@ export function createApp() {
   gated.use('/platform', platformSupportRouter);
   gated.use('/platform/elections', platformElectionsRouter);
   gated.use('/account', accountRouter);
+  gated.use('/account', accountSecurityRouter);
   gated.use('/school', schoolRouter);
   gated.use('/school/trash', trashRouter);
   gated.use('/school/students', studentAdminRouter);
@@ -82,6 +85,7 @@ export function createApp() {
   gated.use('/school/lessons', lessonsRouter);
   gated.use('/school/clearance', clearanceRouter);
   gated.use('/school/notifications', notificationsRouter);
+  gated.use('/school/announcements', announcementsFlowRouter);
   gated.use('/school/support', supportRouter);
   gated.use('/school/certificates', certificateRouter);
   gated.use('/school/id-cards', idCardRouter);

@@ -12,7 +12,7 @@ import BrandLogo from '../../components/brand/BrandLogo.jsx';
 /** Public sign-in: authenticates through the API and routes the user to its own dashboard. */
 export default function Login() {
   const { t } = useTranslation();
-  const { login, loginStudent, logout, isAuthenticated, profile } = useAuth();
+  const { login, loginStudent, verifyMfaLogin, logout, isAuthenticated, profile } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -25,11 +25,30 @@ export default function Login() {
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [mfaChallenge, setMfaChallenge] = useState(null);
+  const [mfaCode, setMfaCode] = useState('');
 
   const submit = async (e) => {
     e.preventDefault();
     if (busy) return;
     setError(null);
+    if (mfaChallenge) {
+      const cleaned = mfaCode.trim();
+      if (!/^\d{6}$/.test(cleaned)) {
+        setError({ status: 0, message: t('auth.needMfaCode', { defaultValue: 'Enter the 6-digit code from your authenticator app.' }) });
+        return;
+      }
+      setBusy(true);
+      try {
+        const signedIn = await verifyMfaLogin({ ...mfaChallenge, code: cleaned }, { remember });
+        toast.success(t('auth.welcome', { defaultValue: 'Welcome back' }));
+        navigate(location.state?.from || signedIn?.dashboardRoute || from, { replace: true });
+      } catch (err) {
+        setError({ status: err.status || 401, message: err.message || 'Invalid verification code.' });
+      } finally { setBusy(false); }
+      return;
+    }
+
     const identifier = mode === 'student' ? studentId.trim() : email.trim();
     if (!identifier || !password) {
       setError({
@@ -45,6 +64,11 @@ export default function Login() {
       const signedIn = mode === 'student'
         ? await loginStudent(identifier, password, { remember })
         : await login(identifier, password, { remember });
+      if (signedIn?.mfaRequired) {
+        setMfaChallenge(signedIn);
+        setMfaCode('');
+        return;
+      }
       toast.success(t('auth.welcome', { defaultValue: 'Welcome back' }));
       // A deep link the tab was blocked on wins over the role's own dashboard,
       // so signing in from a new tab lands where the user actually meant to go.
@@ -109,12 +133,12 @@ export default function Login() {
           <div className="login-tabs" role="tablist" aria-label={t('auth.loginMode', { defaultValue: 'Sign-in type' })}>
             <button type="button" role="tab" aria-selected={mode === 'staff'}
               className={mode === 'staff' ? 'active' : ''}
-              onClick={() => { setMode('staff'); setError(null); }}>
+              onClick={() => { setMode('staff'); setMfaChallenge(null); setMfaCode(''); setError(null); }}>
               <Mail size={15} /> {t('auth.modeStaff', { defaultValue: 'Staff & parents' })}
             </button>
             <button type="button" role="tab" aria-selected={mode === 'student'}
               className={mode === 'student' ? 'active' : ''}
-              onClick={() => { setMode('student'); setError(null); }}>
+              onClick={() => { setMode('student'); setMfaChallenge(null); setMfaCode(''); setError(null); }}>
               <GraduationCap size={16} /> {t('auth.modeStudent', { defaultValue: 'Student' })}
             </button>
           </div>
@@ -139,56 +163,86 @@ export default function Login() {
           ) : null}
 
           <form onSubmit={submit} noValidate className="login-form">
-            {mode === 'staff' ? (
-              <div className="login-field">
-                <label className="form-label" htmlFor="l-email">{t('auth.email', { defaultValue: 'Email address' })}</label>
-                <div className="login-input">
-                  <Mail size={16} />
-                  <input id="l-email" type="email" value={email} autoComplete="username"
-                    onChange={(e) => setEmail(e.target.value)} placeholder="name@school.edu" required />
+            {mfaChallenge ? (
+              <>
+                <div className="login-field">
+                  <label className="form-label" htmlFor="l-mfa">
+                    {t('auth.mfaCode', { defaultValue: 'Two-Factor Verification Code' })}
+                  </label>
+                  <div className="login-input">
+                    <ShieldCheck size={16} />
+                    <input id="l-mfa" type="text" inputMode="numeric" maxLength={6} autoFocus
+                      value={mfaCode} onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="123456" required />
+                  </div>
+                  <div className="form-text small">
+                    {t('auth.mfaHint', { defaultValue: 'Open your authenticator app and enter the 6-digit code to finish signing in.' })}
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div className="login-field">
-                <label className="form-label" htmlFor="l-student-id">{t('auth.studentId', { defaultValue: 'Student ID' })}</label>
-                <div className="login-input">
-                  <GraduationCap size={16} />
-                  <input id="l-student-id" type="text" value={studentId} autoComplete="username"
-                    onChange={(e) => setStudentId(e.target.value)} placeholder="e.g. AQ260001" required />
-                </div>
-                <div className="form-text small">
-                  {t('auth.studentIdHint', { defaultValue: 'Use the ID printed on your student card. Your first password is the same ID; you can change it after signing in.' })}
-                </div>
-              </div>
-            )}
-
-            <div className="login-field">
-              <label className="form-label" htmlFor="l-password">{t('auth.password', { defaultValue: 'Password' })}</label>
-              <div className="login-input">
-                <LockKeyhole size={16} />
-                <input id="l-password" type={show ? 'text' : 'password'} value={password}
-                  autoComplete="current-password" onChange={(e) => setPassword(e.target.value)} required />
-                <button type="button" className="reveal" onClick={() => setShow((s) => !s)}
-                  aria-label={show ? t('login.hidePassword', { defaultValue: 'Hide password' }) : t('login.showPassword', { defaultValue: 'Show password' })}>
-                  {show ? <EyeOff size={16} /> : <Eye size={16} />}
+                <button type="submit" className="login-submit" disabled={busy}>
+                  {busy
+                    ? <><Loader2 size={17} className="animate-spin" /> {t('common.loading', { defaultValue: 'Verifying…' })}</>
+                    : <><ShieldCheck size={17} /> {t('auth.verifyCode', { defaultValue: 'Verify & Sign in' })}</>}
                 </button>
-              </div>
-            </div>
+                <button type="button" className="btn btn-sm btn-outline-secondary w-100 mt-2"
+                  onClick={() => { setMfaChallenge(null); setMfaCode(''); setError(null); }}>
+                  {t('common.back', { defaultValue: 'Use a different account' })}
+                </button>
+              </>
+            ) : (
+              <>
+                {mode === 'staff' ? (
+                  <div className="login-field">
+                    <label className="form-label" htmlFor="l-email">{t('auth.email', { defaultValue: 'Email address' })}</label>
+                    <div className="login-input">
+                      <Mail size={16} />
+                      <input id="l-email" type="email" value={email} autoComplete="username"
+                        onChange={(e) => setEmail(e.target.value)} placeholder="name@school.edu" required />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="login-field">
+                    <label className="form-label" htmlFor="l-student-id">{t('auth.studentId', { defaultValue: 'Student ID' })}</label>
+                    <div className="login-input">
+                      <GraduationCap size={16} />
+                      <input id="l-student-id" type="text" value={studentId} autoComplete="username"
+                        onChange={(e) => setStudentId(e.target.value)} placeholder="e.g. AQ260001" required />
+                    </div>
+                    <div className="form-text small">
+                      {t('auth.studentIdHint', { defaultValue: 'Use the ID printed on your student card. Your first password is the same ID; you can change it after signing in.' })}
+                    </div>
+                  </div>
+                )}
 
-            <label className="login-remember">
-              <input className="form-check-input" type="checkbox" checked={remember}
-                onChange={(e) => setRemember(e.target.checked)} />
-              <span>
-                {t('auth.rememberMe', { defaultValue: 'Keep me signed in on this computer' })}
-                <em>{t('auth.rememberMeHint', { defaultValue: 'Unchecked: only this tab stays signed in, so another tab can open a different account.' })}</em>
-              </span>
-            </label>
+                <div className="login-field">
+                  <label className="form-label" htmlFor="l-password">{t('auth.password', { defaultValue: 'Password' })}</label>
+                  <div className="login-input">
+                    <LockKeyhole size={16} />
+                    <input id="l-password" type={show ? 'text' : 'password'} value={password}
+                      autoComplete="current-password" onChange={(e) => setPassword(e.target.value)} required />
+                    <button type="button" className="reveal" onClick={() => setShow((s) => !s)}
+                      aria-label={show ? t('login.hidePassword', { defaultValue: 'Hide password' }) : t('login.showPassword', { defaultValue: 'Show password' })}>
+                      {show ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
+                </div>
 
-            <button type="submit" className="login-submit" disabled={busy}>
-              {busy
-                ? <><Loader2 size={17} className="animate-spin" /> {t('common.loading', { defaultValue: 'Signing in…' })}</>
-                : <><LogIn size={17} /> {t('auth.signIn', { defaultValue: 'Sign in' })}</>}
-            </button>
+                <label className="login-remember">
+                  <input className="form-check-input" type="checkbox" checked={remember}
+                    onChange={(e) => setRemember(e.target.checked)} />
+                  <span>
+                    {t('auth.rememberMe', { defaultValue: 'Keep me signed in on this computer' })}
+                    <em>{t('auth.rememberMeHint', { defaultValue: 'Unchecked: only this tab stays signed in, so another tab can open a different account.' })}</em>
+                  </span>
+                </label>
+
+                <button type="submit" className="login-submit" disabled={busy}>
+                  {busy
+                    ? <><Loader2 size={17} className="animate-spin" /> {t('common.loading', { defaultValue: 'Signing in…' })}</>
+                    : <><LogIn size={17} /> {t('auth.signIn', { defaultValue: 'Sign in' })}</>}
+                </button>
+              </>
+            )}
           </form>
 
           {isAuthenticated ? (

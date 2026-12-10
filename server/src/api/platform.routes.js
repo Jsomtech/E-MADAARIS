@@ -780,9 +780,17 @@ platformRouter.get('/credentials/me', async (req, res, next) => {
  */
 platformRouter.post('/credentials/me/password', async (req, res, next) => {
   try {
-    const { password } = z.object({ password: z.string().min(8).max(72) }).parse(req.body);
+    const { password, current_password } = z.object({
+      password: z.string().min(8).max(72),
+      current_password: z.string().min(1).max(128).optional(),
+    }).parse(req.body);
     const supabase = requireDb();
     const target = await platformCredentialTarget(supabase, req.auth.userId);
+    if (current_password !== undefined) {
+      if (!target.email) throw new ApiError(400, 'Cannot verify current password for this account.');
+      const { error: verifyErr } = await dbAnon().auth.signInWithPassword({ email: target.email, password: current_password });
+      if (verifyErr) throw new ApiError(400, 'Current password is incorrect.');
+    }
     const { error } = await supabase.auth.admin.updateUserById(req.auth.authUserId, {
       password, app_metadata: { must_change_password: false },
     });

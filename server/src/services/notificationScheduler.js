@@ -3,7 +3,7 @@ import { logger } from '../middleware/error.js';
 import { notificationOpsReady } from './schemaSupport.js';
 import { notify, userIdsWithRoles, householdsByStudent } from './notify.js';
 import {
-  AUDIENCE_CAP, assertMayCompose, permissionsOf, resolveAudience, scopedClassIds,
+  AUDIENCE_CAP, assertMayCompose, assertSectionInClasses, permissionsOf, resolveAudience, scopedClassIds,
 } from './notifyCompose.js';
 
 /**
@@ -121,6 +121,8 @@ async function deliverOne(supabase, row) {
   const body = {
     audience: targeting.audience || 'all',
     class_ids: targeting.class_ids || [],
+    section_id: targeting.section_id || undefined,
+    subject_id: targeting.subject_id || undefined,
     role_names: targeting.role_names || [],
     user_ids: targeting.user_ids || [],
     category: claimed.category,
@@ -138,6 +140,9 @@ async function deliverOne(supabase, row) {
     };
     assertMayCompose(auth, body);
     const classIds = await scopedClassIds(supabase, auth, body);
+    if (body.audience === 'class' && body.section_id) {
+      await assertSectionInClasses(supabase, claimed.school_id, body.section_id, classIds);
+    }
     const ids = await resolveAudience(supabase, auth, body, classIds);
     const summary = await notify(supabase, ids, {
       schoolId: claimed.school_id, scope: 'school', category: claimed.category,
@@ -155,7 +160,9 @@ async function deliverOne(supabase, row) {
       schoolId: claimed.school_id, recordId: claimed.id, action: 'notification_scheduled_sent',
       summary: `Scheduled notice sent to ${summary.inserted} inbox(es): ${claimed.title}`,
       metadata: {
-        batch_id: claimed.batch_id, suppressed: summary.suppressed, truncated: summary.truncated,
+        batch_id: claimed.batch_id, audience: body.audience, class_ids: classIds,
+        section_id: body.section_id || null, subject_id: body.subject_id || null,
+        suppressed: summary.suppressed, truncated: summary.truncated,
         push: push && { attempted: push.attempted, sent: push.sent, failed: push.failed, skipped: push.skipped },
       },
     });

@@ -63,7 +63,7 @@ function scopeMatches(scopes, sheet) {
 
 /** All class/subject pairs a teacher may enter marks for. */
 export async function teacherScopeKeys(supabase, schoolId, userId) {
-  const [{ data: classSubjects }, { data: assignments }] = await Promise.all([
+  const [{ data: classSubjects }, { data: assignments }, { data: pubLessons }] = await Promise.all([
     supabase.from('class_subjects')
       .select('class_id, section_id, subject_id, academic_year_id')
       .eq('school_id', schoolId).eq('teacher_id', userId).eq('status', 'active')
@@ -72,6 +72,10 @@ export async function teacherScopeKeys(supabase, schoolId, userId) {
       .select('class_id, subject_id')
       .eq('school_id', schoolId).eq('school_user_id', userId)
       .limit(1000),
+    supabase.from('timetable_lessons')
+      .select('class_id, section_id, subject_id, timetables!inner(status)')
+      .eq('school_id', schoolId).eq('teacher_id', userId).eq('timetables.status', 'published')
+      .limit(2000),
   ]);
   const scopes = [];
   for (const row of classSubjects || []) {
@@ -82,6 +86,11 @@ export async function teacherScopeKeys(supabase, schoolId, userId) {
   for (const row of assignments || []) {
     if (row.class_id && row.subject_id) {
       scopes.push({ class_id: row.class_id, section_id: null, subject_id: row.subject_id });
+    }
+  }
+  for (const row of pubLessons || []) {
+    if (row.class_id && row.subject_id) {
+      scopes.push({ class_id: row.class_id, section_id: row.section_id || null, subject_id: row.subject_id });
     }
   }
   return scopes;

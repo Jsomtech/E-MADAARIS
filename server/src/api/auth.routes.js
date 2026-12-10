@@ -10,7 +10,7 @@ import { sendMail } from '../services/mailer.js';
 import { derivePrimaryRole } from '../services/provisioning.js';
 import { readSiteContent } from '../services/siteContent.js';
 import { readConfirmToken } from '../services/accountEmails.js';
-import { studentInitialPassword } from '../services/studentAccounts.js';
+import { provisionStudentAccount, studentInitialPassword } from '../services/studentAccounts.js';
 import { getIssuedCredential } from '../services/credentialVault.js';
 
 export const authRouter = Router();
@@ -65,7 +65,24 @@ authRouter.post('/login', async (req, res, next) => {
     const user = data.user;
     const ctx = await loadAuthContext(user);
     if (!ctx) throw new ApiError(403, 'This account is not activated yet. Use the invitation link sent to your email, or contact your school administrator.');
-    await audit({ auth: ctx, ip: req.ip }, { module: 'auth', action: 'login', summary: 'Signed in' });
+    const verifiedTotp = (user.factors || []).find((f) => f.factor_type === 'totp' && f.status === 'verified');
+    if (verifiedTotp) {
+      const chalRes = await fetch(`${env.supabaseUrl}/auth/v1/factors/${verifiedTotp.id}/challenge`, {
+        method: 'POST',
+        headers: { apikey: env.supabaseAnonKey, Authorization: `Bearer ${data.session.access_token}`, 'Content-Type': 'application/json' },
+      });
+      const chal = await chalRes.json().catch(() => ({}));
+      if (!chalRes.ok || !chal?.id) throw new ApiError(500, chal?.msg || 'Could not start 2FA challenge');
+      return res.json({
+        data: {
+          mfaRequired: true,
+          factorId: verifiedTotp.id,
+          challengeId: chal.id,
+          mfaToken: data.session.access_token,
+        },
+      });
+    }
+    await audit({ auth: ctx, ip: req.ip, headers: req.headers }, { module: 'auth', action: 'login', summary: 'Signed in' });
     res.json({ data: { tokens: { accessToken: data.session.access_token, refreshToken: data.session.refresh_token }, profile: publicProfile(ctx) } });
   } catch (e) { next(e); }
 });
@@ -84,8 +101,20 @@ authRouter.post('/student-login', async (req, res, next) => {
 
     const wanted = [...new Set([student_id, student_id.toUpperCase(), student_id.toLowerCase()])];
     const { data: students } = await supabase.from('students')
-      .select('id, school_id, admission_number, user_id')
+      .select('id, school_id, admission_number, first_name, middle_name, last_name, full_name, user_id, status')
       .in('admission_number', wanted).limit(5);
+    // Lazy-provision active students whose login identity hasn't been created yet
+    // when they sign in with their initial student-ID password.
+    for (const s of students || []) {
+      if (s.user_id || s.status !== 'active') continue;
+      const expectedInit = studentInitialPassword(s.admission_number);
+      if (password === expectedInit || password.toUpperCase() === expectedInit.toUpperCase()) {
+        try {
+          const prov = await provisionStudentAccount(s, { schoolId: s.school_id, initialPassword: expectedInit });
+          if (prov?.membershipId) s.user_id = prov.membershipId;
+        } catch { /* fall through */ }
+      }
+    }
     const candidates = (students || []).filter((s) => s.user_id);
     let session = null;
     if (candidates.length) {
@@ -144,10 +173,57 @@ authRouter.post('/student-login', async (req, res, next) => {
 
     const ctx = await loadAuthContext(session.user);
     if (!ctx) throw new ApiError(403, 'This student account is not active. Contact your school administrator.');
-    await audit({ auth: ctx, ip: req.ip }, { module: 'auth', action: 'login', summary: 'Signed in with student ID' });
+    const verifiedTotp = (session.user.factors || []).find((f) => f.factor_type === 'totp' && f.status === 'verified');
+    if (verifiedTotp) {
+      const chalRes = await fetch(`${env.supabaseUrl}/auth/v1/factors/${verifiedTotp.id}/challenge`, {
+        method: 'POST',
+        headers: { apikey: env.supabaseAnonKey, Authorization: `Bearer ${session.session.access_token}`, 'Content-Type': 'application/json' },
+      });
+      const chal = await chalRes.json().catch(() => ({}));
+      if (!chalRes.ok || !chal?.id) throw new ApiError(500, chal?.msg || 'Could not start 2FA challenge');
+      return res.json({
+        data: {
+          mfaRequired: true,
+          factorId: verifiedTotp.id,
+          challengeId: chal.id,
+          mfaToken: session.session.access_token,
+        },
+      });
+    }
+    await audit({ auth: ctx, ip: req.ip, headers: req.headers }, { module: 'auth', action: 'login', summary: 'Signed in with student ID' });
     res.json({
       data: {
         tokens: { accessToken: session.session.access_token, refreshToken: session.session.refresh_token },
+        profile: publicProfile(ctx),
+      },
+    });
+  } catch (e) { next(e); }
+});
+
+authRouter.post('/mfa/verify-login', async (req, res, next) => {
+  try {
+    const { mfaToken, factorId, challengeId, code } = z.object({
+      mfaToken: z.string().min(10),
+      factorId: z.string().uuid(),
+      challengeId: z.string().uuid(),
+      code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit verification code.'),
+    }).parse(req.body);
+    if (!env.supabaseUrl || !env.supabaseAnonKey) throw new ApiError(503, 'Server not configured');
+    const verifyRes = await fetch(`${env.supabaseUrl}/auth/v1/factors/${factorId}/verify`, {
+      method: 'POST',
+      headers: { apikey: env.supabaseAnonKey, Authorization: `Bearer ${mfaToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challenge_id: challengeId, code }),
+    });
+    const verified = await verifyRes.json().catch(() => ({}));
+    if (!verifyRes.ok || !verified?.access_token || !verified?.user) {
+      throw new ApiError(401, verified?.msg || verified?.error_description || 'Invalid verification code.');
+    }
+    const ctx = await loadAuthContext(verified.user);
+    if (!ctx) throw new ApiError(403, 'Account is not active.');
+    await audit({ auth: ctx, ip: req.ip, headers: req.headers }, { module: 'auth', action: 'login', summary: 'Signed in (2FA verified)' });
+    res.json({
+      data: {
+        tokens: { accessToken: verified.access_token, refreshToken: verified.refresh_token },
         profile: publicProfile(ctx),
       },
     });
@@ -273,10 +349,13 @@ authRouter.post('/verify-invitation', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// Set/rotate password with a valid bearer session (used after invite + after recovery).
+// Set/rotate password with a valid bearer session (used after invite + after recovery + Account & Security).
 authRouter.post('/update-password', authenticate, async (req, res, next) => {
   try {
-    const { password } = z.object({ password: z.string().min(8).max(128) }).parse(req.body);
+    const { password, current_password } = z.object({
+      password: z.string().min(8).max(128),
+      current_password: z.string().min(1).max(128).optional(),
+    }).parse(req.body);
     const anon = dbAnon();
     if (!anon) throw new ApiError(503, 'Server not configured');
     const admin = requireDb().auth.admin;
@@ -284,6 +363,11 @@ authRouter.post('/update-password', authenticate, async (req, res, next) => {
     // their own password; adding the flag in the same call keeps app_metadata atomic.
     const { data: current } = await admin.getUserById(req.auth.authUserId);
     const email = current?.user?.email || null;
+    if (current_password !== undefined) {
+      if (!email) throw new ApiError(400, 'Cannot verify current password for this account.');
+      const { error: verifyErr } = await anon.auth.signInWithPassword({ email, password: current_password });
+      if (verifyErr) throw new ApiError(400, 'Current password is incorrect.');
+    }
     const { error } = await admin.updateUserById(req.auth.authUserId, {
       password,
       app_metadata: { must_change_password: false },
@@ -291,7 +375,7 @@ authRouter.post('/update-password', authenticate, async (req, res, next) => {
     if (error) throw new ApiError(400, error.message);
     // The password just became the owner's own secret; any issued copy must stop being readable.
     try { await clearIssuedCredential(req.auth.authUserId); } catch { /* best effort */ }
-    await audit(req, { module: 'auth', action: 'updated', summary: 'Password changed' });
+    await audit(req, { module: 'auth', action: 'updated', summary: 'Changed Password' });
     // GoTrue revokes the old session when the password changes; mint a fresh one so the
     // user stays signed in instead of being bounced back to the login screen.
     let tokens = null;
@@ -317,8 +401,10 @@ function publicProfile(auth) {
     userId: auth.userId,
     fullName: auth.fullName,
     email: auth.email,
-    // Profile photo for staff accounts; null falls back to rendered initials.
+    phone: auth.phone || null,
+    // Profile photo for accounts; null falls back to rendered initials.
     avatarUrl: auth.avatarUrl || null,
+    preferences: auth.preferences || null,
     mustChangePassword: Boolean(auth.mustChangePassword),
     roles: auth.roles,
     primaryRole: auth.type === 'school' ? derivePrimaryRole(auth) : (auth.isSuperAdmin ? 'super_admin' : 'platform_support'),

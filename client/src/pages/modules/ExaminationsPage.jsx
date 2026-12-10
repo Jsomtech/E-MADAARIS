@@ -19,6 +19,8 @@ import { Modal } from '../../components/ui/Modal.jsx';
 import DataTable from '../../components/ui/DataTable.jsx';
 import EntityPage from '../../components/EntityPage.jsx';
 import { RESOURCES } from '../../config/resources.jsx';
+import { isTeacherOnlyAccount } from '../../components/timetable/teacherTimetable.js';
+import TeacherExaminationsPage from '../school/TeacherExaminationsPage.jsx';
 
 const STATUSES = [
   { value: 'draft', label: 'Draft' },
@@ -38,6 +40,14 @@ const emptyForm = () => ({
 });
 
 export default function ExaminationsPage({ query = {} }) {
+  const { profile, can } = useAuth();
+  if (isTeacherOnlyAccount(profile, can)) {
+    return <TeacherExaminationsPage />;
+  }
+  return <AdminExaminationsPage query={query} />;
+}
+
+function AdminExaminationsPage({ query = {} }) {
   const { t } = useTranslation();
   const { can } = useAuth();
 

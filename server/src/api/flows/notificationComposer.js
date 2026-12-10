@@ -6,11 +6,14 @@ import { ApiError } from '../../middleware/error.js';
 import { requirePermission } from '../../middleware/rbac.js';
 import { audit } from '../../services/audit.js';
 import { notify, userIdsWithRoles, NOTIFICATION_CATEGORIES } from '../../services/notify.js';
-import { notificationAckColumns } from '../../services/schemaSupport.js';
+import { notificationAckColumns, notificationOpsReady, timetableMgmtSchemaReady } from '../../services/schemaSupport.js';
+import { assertSchoolRefs } from '../../services/tenantRefs.js';
 import {
   AUDIENCE_CAP, AUDIENCES, BROADCAST_AUDIENCES, CHANNELS, PRIORITIES, assertMayCompose,
-  describeAudience, mayAnnounce, ownsCategory, resolveAudience, scopedClassIds, taughtClassIds,
+  assertSectionInClasses, describeAudience, mayAnnounce, ownsCategory, resolveAudience, scopedClassIds, taughtClassIds,
 } from '../../services/notifyCompose.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * The school composer: an administrator writes one message, chooses an audience, and the server decides
@@ -41,6 +44,8 @@ const sendSchema = z.object({
   channels: z.array(z.enum(CHANNELS)).min(1).max(3).default(['in_app', 'push']),
   audience: z.enum(AUDIENCES).default('all'),
   class_ids: z.array(z.string().uuid()).max(60).default([]),
+  section_id: z.string().uuid().optional(),
+  subject_id: z.string().uuid().optional(),
   role_names: z.array(z.string().trim().min(2).max(60)).max(12).default([]),
   user_ids: z.array(z.string().uuid()).max(500).default([]),
   ack_required: z.boolean().default(false),
@@ -114,7 +119,11 @@ notificationsOpsRouter.post('/preview', requirePermission('notifications.send'),
     const body = sendSchema.parse(req.body);
     assertMayCompose(req.auth, body);
     const supabase = requireDb();
+    await assertSchoolRefs(req.auth.schoolId, { section_id: body.section_id, subject_id: body.subject_id }, { section_id: 'sections', subject_id: 'subjects' });
     const classIds = await scopedClassIds(supabase, req.auth, body);
+    if (body.audience === 'class' && body.section_id) {
+      await assertSectionInClasses(supabase, req.auth.schoolId, body.section_id, classIds);
+    }
     const ids = await resolveAudience(supabase, req.auth, body, classIds);
     res.json({
       data: {
@@ -149,8 +158,9 @@ notificationsOpsRouter.get('/compose-options', requirePermission('notifications.
     const supabase = requireDb();
     const schoolId = req.auth.schoolId;
     const announce = mayAnnounce(req.auth);
+    const hasNewTt = await timetableMgmtSchemaReady();
 
-    const [roleRes, classRes] = await Promise.all([
+    const [roleRes, classRes, settingsRes, meRes] = await Promise.all([
       supabase.from('school_roles').select('name').eq('school_id', schoolId).order('name'),
       (async () => {
         let query = supabase.from('classes').select('id, name').eq('school_id', schoolId);
@@ -161,14 +171,59 @@ notificationsOpsRouter.get('/compose-options', requirePermission('notifications.
         }
         return query.order('name').limit(200);
       })(),
+      supabase.from('school_settings').select('timezone').eq('school_id', schoolId).maybeSingle(),
+      supabase.from('school_users').select('full_name').eq('id', req.auth.userId).maybeSingle(),
     ]);
     if (classRes.error) throw new ApiError(500, classRes.error.message);
+
+    const eligibleClasses = classRes.data || [];
+    const eligibleClassIds = eligibleClasses.map((c) => c.id);
+
+    const [sectionsRes, classSubjectsRes, teacherAssignRes, legacyTtRes, pubTtRes] = await Promise.all([
+      eligibleClassIds.length
+        ? supabase.from('sections').select('id, name, class_id').eq('school_id', schoolId).in('class_id', eligibleClassIds).order('name').limit(500)
+        : Promise.resolve({ data: [] }),
+      announce && eligibleClassIds.length
+        ? supabase.from('class_subjects').select('class_id, subject_id, subjects(id, name)').eq('school_id', schoolId).in('class_id', eligibleClassIds).limit(1000)
+        : Promise.resolve({ data: [] }),
+      !announce
+        ? supabase.from('teacher_assignments').select('class_id, subject_id, subjects(id, name)').eq('school_id', schoolId).eq('school_user_id', req.auth.userId).limit(500)
+        : Promise.resolve({ data: [] }),
+      !announce
+        ? supabase.from('timetable_entries').select('class_id, subject_id, subjects(id, name)').eq('school_id', schoolId).eq('teacher_id', req.auth.userId).limit(1000)
+        : Promise.resolve({ data: [] }),
+      !announce && hasNewTt
+        ? supabase.from('timetable_lessons').select('class_id, subject_id, subjects(id, name), timetables!inner(status)').eq('school_id', schoolId).eq('teacher_id', req.auth.userId).eq('timetables.status', 'published').limit(1000)
+        : Promise.resolve({ data: [] }),
+    ]);
+
+    const subjSource = announce
+      ? (classSubjectsRes.data || [])
+      : [...(teacherAssignRes.data || []), ...(legacyTtRes.data || []), ...(pubTtRes.data || [])];
+    const subjectMap = new Map();
+    for (const r of subjSource) {
+      if (!r.subject_id || !r.subjects?.name) continue;
+      const key = `${r.class_id || 'any'}:${r.subject_id}`;
+      if (!subjectMap.has(key)) {
+        subjectMap.set(key, { id: r.subject_id, name: r.subjects.name, class_id: r.class_id || null });
+      }
+    }
+    if (announce && subjectMap.size === 0) {
+      const { data: fallbackSubjects } = await supabase.from('subjects').select('id, name').eq('school_id', schoolId).order('name').limit(300);
+      for (const s of fallbackSubjects || []) {
+        subjectMap.set(`any:${s.id}`, { id: s.id, name: s.name, class_id: null });
+      }
+    }
 
     const answer = {
       audiences: AUDIENCES.filter((a) => announce || !BROADCAST_AUDIENCES.has(a)),
       categories: NOTIFICATION_CATEGORIES.filter((c) => announce || ownsCategory(req.auth, c)),
       roles: (roleRes.data || []).map((role) => role.name),
-      classes: classRes.data || [],
+      classes: eligibleClasses,
+      sections: sectionsRes.data || [],
+      subjects: [...subjectMap.values()].sort((a, b) => a.name.localeCompare(b.name)),
+      timezone: settingsRes.data?.timezone || 'Africa/Mogadishu',
+      sender_name: meRes.data?.full_name || '',
       can_announce: announce,
       people: [],
     };
@@ -217,7 +272,11 @@ notificationsOpsRouter.post('/send', requirePermission('notifications.send'), se
     const body = sendSchema.parse(req.body);
     assertMayCompose(req.auth, body);
     const supabase = requireDb();
+    await assertSchoolRefs(req.auth.schoolId, { section_id: body.section_id, subject_id: body.subject_id }, { section_id: 'sections', subject_id: 'subjects' });
     const classIds = await scopedClassIds(supabase, req.auth, body);
+    if (body.audience === 'class' && body.section_id) {
+      await assertSectionInClasses(supabase, req.auth.schoolId, body.section_id, classIds);
+    }
 
     const sendAt = body.send_at instanceof Date && !Number.isNaN(body.send_at.getTime()) ? body.send_at : null;
     if (sendAt && sendAt.getTime() - Date.now() > SCHEDULE_MIN_MS) {
@@ -233,7 +292,8 @@ notificationsOpsRouter.post('/send', requirePermission('notifications.send'), se
         body: body.body || null,
         link: body.link || '/notifications',
         targeting: {
-          audience: body.audience, class_ids: classIds, role_names: body.role_names,
+          audience: body.audience, class_ids: classIds, section_id: body.section_id || null,
+          subject_id: body.subject_id || null, role_names: body.role_names,
           user_ids: body.user_ids, ack_required: body.ack_required === true,
         },
         channels: body.channels,
@@ -266,8 +326,10 @@ notificationsOpsRouter.post('/send', requirePermission('notifications.send'), se
       module: 'notifications', action: 'send', recordId: summary.batch,
       summary: `Sent a ${body.category} notification to ${describeAudience(body, classIds.length)}: ${body.title}`,
       metadata: {
-        audience: body.audience, class_ids: classIds, role_names: body.role_names,
+        audience: body.audience, class_ids: classIds, section_id: body.section_id || null,
+        subject_id: body.subject_id || null, role_names: body.role_names,
         category: body.category, priority: body.priority, channels: body.channels,
+        title: body.title, body: body.body || null,
         recipients: summary.inserted, batch_id: summary.batch,
       },
     });
@@ -287,6 +349,185 @@ notificationsOpsRouter.post('/send', requirePermission('notifications.send'), se
         email: email || null,
       },
     });
+  } catch (e) { next(e); }
+});
+
+/** Recently sent notices for this sender (or the whole school for admins), enriched with read counts. */
+notificationsOpsRouter.get('/recent', requirePermission('notifications.send'), async (req, res, next) => {
+  try {
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+    const announce = mayAnnounce(req.auth);
+
+    let q = supabase.from('audit_logs')
+      .select('id, user_id, action, record_id, summary, metadata, created_at')
+      .eq('school_id', schoolId)
+      .eq('module', 'notifications')
+      .eq('action', 'send')
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    if (!announce) q = q.eq('user_id', req.auth.userId);
+
+    let sq = supabase.from('scheduled_notifications')
+      .select('id, created_by, category, priority, title, body, targeting, channels, batch_id, delivered_to, sent_at, created_at')
+      .eq('school_id', schoolId)
+      .eq('status', 'sent')
+      .order('sent_at', { ascending: false })
+      .limit(limit);
+    if (!announce) sq = sq.eq('created_by', req.auth.userId);
+
+    const [{ data: logs, error }, { data: sentSched }, hasOps, hasAck] = await Promise.all([
+      q,
+      sq,
+      notificationOpsReady(),
+      notificationAckColumns(),
+    ]);
+    if (error) throw new ApiError(500, error.message);
+
+    // Merge direct sends + completed scheduled notices keyed uniquely by batch/record id
+    const rawEntries = [];
+    const seenBatch = new Set();
+    for (const r of logs || []) {
+      const meta = r.metadata || {};
+      const batchId = meta.batch_id || r.record_id || r.id;
+      seenBatch.add(batchId);
+      const summaryTitle = String(r.summary || '').includes(':')
+        ? String(r.summary).split(':').slice(1).join(':').trim()
+        : (r.summary || 'Notice');
+      rawEntries.push({
+        id: r.id,
+        batch_id: batchId,
+        title: meta.title || summaryTitle,
+        body: meta.body || null,
+        category: meta.category || 'announcements',
+        priority: meta.priority || 'normal',
+        channels: meta.channels || ['in_app'],
+        audience: meta.audience || 'class',
+        class_ids: meta.class_ids || [],
+        section_id: meta.section_id || null,
+        subject_id: meta.subject_id || null,
+        role_names: meta.role_names || [],
+        fallbackRecipients: Number(meta.recipients) || 0,
+        created_at: r.created_at,
+      });
+    }
+    for (const s of sentSched || []) {
+      const batchId = s.batch_id || s.id;
+      if (seenBatch.has(batchId)) continue;
+      seenBatch.add(batchId);
+      const t = s.targeting || {};
+      rawEntries.push({
+        id: s.id,
+        batch_id: batchId,
+        title: s.title,
+        body: s.body || null,
+        category: s.category || 'announcements',
+        priority: s.priority || 'normal',
+        channels: s.channels || ['in_app'],
+        audience: t.audience || 'class',
+        class_ids: t.class_ids || [],
+        section_id: t.section_id || null,
+        subject_id: t.subject_id || null,
+        role_names: t.role_names || [],
+        fallbackRecipients: Number(s.delivered_to) || 0,
+        created_at: s.sent_at || s.created_at,
+      });
+    }
+    rawEntries.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    const rows = rawEntries.slice(0, limit);
+
+    const batchIds = [...new Set(rows.map((r) => r.batch_id).filter((id) => UUID_RE.test(String(id || ''))))];
+    const classIds = [...new Set(rows.flatMap((r) => r.class_ids || []).filter((id) => UUID_RE.test(String(id || ''))))];
+    const sectionIds = [...new Set(rows.map((r) => r.section_id).filter((id) => UUID_RE.test(String(id || ''))))];
+    const subjectIds = [...new Set(rows.map((r) => r.subject_id).filter((id) => UUID_RE.test(String(id || ''))))];
+
+    const [inboxRes, classRes, secRes, subjRes] = await Promise.all([
+      hasOps && batchIds.length
+        ? supabase.from('notifications')
+          .select(`batch_id, is_read${hasAck ? ', acknowledged_at' : ''}`)
+          .eq('school_id', schoolId)
+          .in('batch_id', batchIds)
+          .limit(5000)
+        : Promise.resolve({ data: [] }),
+      classIds.length
+        ? supabase.from('classes').select('id, name').eq('school_id', schoolId).in('id', classIds)
+        : Promise.resolve({ data: [] }),
+      sectionIds.length
+        ? supabase.from('sections').select('id, name').eq('school_id', schoolId).in('id', sectionIds)
+        : Promise.resolve({ data: [] }),
+      subjectIds.length
+        ? supabase.from('subjects').select('id, name').eq('school_id', schoolId).in('id', subjectIds)
+        : Promise.resolve({ data: [] }),
+    ]);
+
+    const classMap = new Map((classRes.data || []).map((c) => [c.id, c.name]));
+    const secMap = new Map((secRes.data || []).map((s) => [s.id, s.name]));
+    const subjMap = new Map((subjRes.data || []).map((s) => [s.id, s.name]));
+
+    const batchStats = new Map();
+    for (const n of inboxRes.data || []) {
+      const cur = batchStats.get(n.batch_id) || { recipients: 0, read: 0, acknowledged: 0 };
+      cur.recipients += 1;
+      if (n.is_read) cur.read += 1;
+      if (n.acknowledged_at) cur.acknowledged += 1;
+      batchStats.set(n.batch_id, cur);
+    }
+
+    const recent = rows.map((r) => {
+      const stat = batchStats.get(r.batch_id) || {
+        recipients: r.fallbackRecipients,
+        read: 0,
+        acknowledged: 0,
+      };
+      const clsNames = (r.class_ids || []).map((id) => classMap.get(id)).filter(Boolean);
+      const secName = r.section_id ? secMap.get(r.section_id) : null;
+      const subjName = r.subject_id ? subjMap.get(r.subject_id) : null;
+
+      let audienceLabel = 'Recipients';
+      if (r.audience === 'class') {
+        if (clsNames.length === 1) audienceLabel = secName ? `${clsNames[0]} ${secName}` : clsNames[0];
+        else if (clsNames.length > 1) audienceLabel = `${clsNames.length} Classes`;
+        else audienceLabel = 'Selected Class';
+      } else if (r.audience === 'students') {
+        audienceLabel = 'All Students';
+      } else if (r.audience === 'parents') {
+        audienceLabel = 'Parents';
+      } else if (r.audience === 'teachers') {
+        audienceLabel = 'Teachers';
+      } else if (r.audience === 'staff') {
+        audienceLabel = 'All Staff';
+      } else if (r.audience === 'roles') {
+        audienceLabel = (r.role_names || []).join(', ') || 'Roles';
+      } else if (r.audience === 'users') {
+        audienceLabel = 'Selected Individuals';
+      } else if (r.audience === 'all') {
+        audienceLabel = 'All School Users';
+      }
+
+      return {
+        id: r.id,
+        batch_id: r.batch_id,
+        title: r.title,
+        body: r.body,
+        category: r.category,
+        priority: r.priority,
+        channels: r.channels,
+        audience: r.audience,
+        audience_label: audienceLabel,
+        class_ids: r.class_ids,
+        section_id: r.section_id,
+        subject_id: r.subject_id,
+        subject_name: subjName,
+        recipients: stat.recipients,
+        read: stat.read,
+        acknowledged: stat.acknowledged,
+        created_at: r.created_at,
+        status: 'sent',
+      };
+    });
+
+    res.json({ data: recent });
   } catch (e) { next(e); }
 });
 

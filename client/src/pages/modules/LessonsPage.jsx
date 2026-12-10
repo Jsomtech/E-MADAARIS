@@ -13,10 +13,20 @@ import DataTable from '../../components/ui/DataTable.jsx';
 import Field from '../../components/ui/Field.jsx';
 import { Modal } from '../../components/ui/Modal.jsx';
 import { PageHeader, StatusBadge } from '../../components/ui/Basics.jsx';
+import { isTeacherOnlyAccount } from '../../components/timetable/teacherTimetable.js';
+import TeacherLessonsPage from '../school/TeacherLessonsPage.jsx';
 
 const TYPE_LABEL = { document: 'Document', presentation: 'Presentation', video: 'Video', note: 'Note' };
 
 export default function LessonsPage() {
+  const { profile, can } = useAuth();
+  if (isTeacherOnlyAccount(profile, can)) {
+    return <TeacherLessonsPage LessonFormModal={LessonFormModal} />;
+  }
+  return <AdminLessonsPage />;
+}
+
+function AdminLessonsPage() {
   const { t } = useTranslation();
   const { canAny } = useAuth();
   const canManage = canAny(['learning.create', 'learning.edit', 'learning.manage']);
@@ -122,7 +132,7 @@ export default function LessonsPage() {
   );
 }
 
-function LessonFormModal({ state, onClose, onSaved }) {
+export function LessonFormModal({ state, onClose, onSaved }) {
   const { t } = useTranslation();
   const isEdit = state?.mode === 'edit';
   const fileRef = useRef(null);

@@ -16,6 +16,8 @@ import ElectionsPage from './ElectionsPage.jsx';
 import TimetableModulePage from './TimetableModulePage.jsx';
 import StudentRecordsPage from './StudentRecordsPage.jsx';
 import SubjectsManagementPage from './SubjectsManagementPage.jsx';
+import AssignmentsModulePage from './AssignmentsModulePage.jsx';
+import AnnouncementsDashboardPage from '../school/AnnouncementsDashboardPage.jsx';
 
 export const SPECIAL_MODULES = {
   students: StudentRecordsPage,
@@ -36,6 +38,8 @@ export const SPECIAL_MODULES = {
   clearances: ClearancesPage,
   'library-loans': LibraryLoansPage,
   'learning-materials': LessonsPage,
+  assignments: AssignmentsModulePage,
+  announcements: AnnouncementsDashboardPage,
   elections: ElectionsPage,
   'timetable-entries': TimetableModulePage,
 };

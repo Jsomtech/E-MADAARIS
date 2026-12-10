@@ -2,6 +2,7 @@ import { ApiError } from '../middleware/error.js';
 import {
   activeStudentUserIds, audienceUserIds, guardianUserIdsForStudents, staffUserIds, userIdsWithRoles,
 } from './notify.js';
+import { timetableMgmtSchemaReady } from './schemaSupport.js';
 
 /**
  * What a school account may address, and how a described audience becomes membership ids.
@@ -59,16 +60,26 @@ export function assertMayCompose(auth, body) {
   }
 }
 
-/** Class ids the actor teaches — subject assignments plus the homeroom they own. */
+/** Class ids the actor teaches — subject assignments, homeroom, and published timetable slots. */
 export async function taughtClassIds(supabase, schoolId, userId) {
-  const [{ data: links }, { data: rooms }] = await Promise.all([
+  const hasNewTt = await timetableMgmtSchemaReady().catch(() => false);
+  const [{ data: links }, { data: rooms }, { data: legacy }, pubLessonsRes] = await Promise.all([
     supabase.from('teacher_assignments').select('class_id').eq('school_id', schoolId)
       .eq('school_user_id', userId).not('class_id', 'is.null').limit(200),
     supabase.from('classes').select('id').eq('school_id', schoolId).eq('teacher_id', userId).limit(200),
+    supabase.from('timetable_entries').select('class_id').eq('school_id', schoolId)
+      .eq('teacher_id', userId).not('class_id', 'is.null').limit(500),
+    hasNewTt
+      ? supabase.from('timetable_lessons').select('class_id, timetables!inner(status)')
+        .eq('school_id', schoolId).eq('teacher_id', userId)
+        .eq('timetables.status', 'published').limit(500)
+      : Promise.resolve({ data: [] }),
   ]);
   return [...new Set([
     ...(links || []).map((row) => row.class_id),
     ...(rooms || []).map((row) => row.id),
+    ...(legacy || []).map((row) => row.class_id),
+    ...(pubLessonsRes?.data || []).map((row) => row.class_id),
   ].filter(Boolean))];
 }
 
@@ -91,6 +102,20 @@ export async function scopedClassIds(supabase, auth, body) {
     throw new ApiError(403, 'You may only address classes you are assigned to.');
   }
   return body.class_ids;
+}
+
+/** Verifies that an optional section_id belongs to one of the addressed classes in this school. */
+export async function assertSectionInClasses(supabase, schoolId, sectionId, classIds) {
+  if (!sectionId || !classIds?.length) return;
+  const { data: section, error } = await supabase.from('sections')
+    .select('id, class_id')
+    .eq('school_id', schoolId)
+    .eq('id', sectionId)
+    .maybeSingle();
+  if (error) throw new ApiError(500, error.message);
+  if (!section || !classIds.includes(section.class_id)) {
+    throw new ApiError(400, 'Selected section does not belong to the chosen class.');
+  }
 }
 
 async function studentIdsOf(supabase, schoolId, classIds) {
@@ -128,8 +153,23 @@ export async function resolveAudience(supabase, auth, body, classIds) {
     case 'roles':
       return userIdsWithRoles(supabase, schoolId, body.role_names);
     case 'class': {
+      const targetClasses = classIds.length ? classIds : body.class_ids;
+      if (body.section_id && targetClasses.length) {
+        const { data: secStudents, error: secErr } = await supabase.from('students')
+          .select('id, user_id')
+          .eq('school_id', schoolId)
+          .eq('status', 'active')
+          .in('class_id', targetClasses)
+          .eq('section_id', body.section_id)
+          .limit(AUDIENCE_CAP);
+        if (secErr) throw new ApiError(500, secErr.message);
+        const sRows = secStudents || [];
+        const sUserIds = sRows.map((s) => s.user_id).filter(Boolean);
+        const gUserIds = await guardianUserIdsForStudents(supabase, schoolId, sRows.map((s) => s.id));
+        return [...new Set([...sUserIds, ...gUserIds])];
+      }
       const ids = new Set();
-      for (const classId of classIds.length ? classIds : body.class_ids) {
+      for (const classId of targetClasses) {
         (await audienceUserIds(supabase, schoolId, { audience: 'class', classId })).forEach((id) => ids.add(id));
       }
       return [...ids];

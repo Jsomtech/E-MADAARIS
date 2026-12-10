@@ -406,7 +406,7 @@ export async function householdsByStudent(supabase, schoolId, studentIds) {
  */
 export function alertUsers(req, recipients, {
   category = 'general', title, body = null, link = '/notifications', scope = null, schoolId = null,
-  priority = 'normal', channels = null,
+  priority = 'normal', channels = null, batchId = null,
 } = {}) {
   const auth = req?.auth;
   if (!auth || !title) return;
@@ -416,7 +416,7 @@ export function alertUsers(req, recipients, {
     const supabase = db();
     const ids = typeof recipients === 'function' ? await recipients(supabase, tenantId) : recipients;
     return notify(supabase, ids, {
-      schoolId: tenantId, scope: tenantScope, category, title, body, link, priority, channels,
+      schoolId: tenantId, scope: tenantScope, category, title, body, link, priority, channels, batchId,
     });
   }, req.log);
 }

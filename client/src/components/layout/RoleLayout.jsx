@@ -66,9 +66,13 @@ function NotificationBell() {
   // A push that lands while the tab is open has already been written to the inbox, so the badge can
   // catch up instead of waiting for the next page load.
   useEffect(() => {
-    const onPush = () => refetch();
-    window.addEventListener('emadaaris:push', onPush);
-    return () => window.removeEventListener('emadaaris:push', onPush);
+    const onRefresh = () => refetch();
+    window.addEventListener('emadaaris:push', onRefresh);
+    window.addEventListener('emadaaris:notifications-changed', onRefresh);
+    return () => {
+      window.removeEventListener('emadaaris:push', onRefresh);
+      window.removeEventListener('emadaaris:notifications-changed', onRefresh);
+    };
   }, [refetch]);
   // The live feed says the same thing sooner and on any browser, including one where push was declined.
   // A broadcast writes hundreds of rows at once, so a burst of events is coalesced into one refresh.
@@ -107,7 +111,13 @@ function NotificationBell() {
           <div className="d-flex justify-content-between align-items-center px-2 pt-1 pb-2">
             <strong className="small">{t('common.notifications')}</strong>
             <button type="button" className="btn btn-sm btn-link p-0 text-decoration-none small"
-              onClick={() => { apiPost('/school/notifications/read-all', {}); setOpen(false); }}>
+              onClick={() => {
+                apiPost('/school/notifications/read-all', {}).then(() => {
+                  refetch();
+                  window.dispatchEvent(new Event('emadaaris:notifications-changed'));
+                }).catch(() => {});
+                setOpen(false);
+              }}>
               {t('notifications.markAllRead', { defaultValue: 'Mark all as read' })}
             </button>
           </div>
@@ -181,7 +191,11 @@ function Sidebar({ groups, config, open, collapsed, onToggleCollapse, onNavigate
       </nav>
       <div className="sidebar-footer">
         <Link to="/account" className="sidebar-user" title={profile?.fullName} onClick={onNavigate}>
-          <span className="avatar">{initials(profile?.fullName)}</span>
+          <span className="avatar">
+            {profile?.avatarUrl
+              ? <img src={profile.avatarUrl} alt={profile?.fullName || 'Avatar'} style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 'inherit' }} />
+              : initials(profile?.fullName)}
+          </span>
           <span className="min-width-0 flex-grow-1">
             <span className="d-block text-truncate" style={{ fontSize: '.8rem', fontWeight: 600 }}>{profile?.fullName}</span>
             <span className="d-block small text-truncate">{profile?.email}</span>
@@ -276,6 +290,11 @@ export default function RoleLayout() {
   const current = groups.flatMap((g) => g.items)
     .find((i) => location.pathname.startsWith(i.to));
   const pageKey = (current || homeItem || {}).key || 'dashboard';
+  const topTitle = location.pathname === '/account'
+    ? t('common.account')
+    : location.pathname === '/notifications'
+      ? t('common.notifications')
+      : t(`modules.${pageKey}`, { defaultValue: humanize(pageKey) });
 
   return (
     <div className="app-shell">
@@ -293,13 +312,13 @@ export default function RoleLayout() {
           </button>
           <BrandLogo school={profile?.school} tile className="d-lg-none" />
           <div className="flex-grow-1 min-width-0">
-            <div className="topbar-title text-truncate">{t(`modules.${pageKey}`, { defaultValue: humanize(pageKey) })}</div>
+            <div className="topbar-title text-truncate">{topTitle}</div>
             <div className="topbar-sub text-truncate">{profile?.school?.school_name || profile?.email}</div>
           </div>
           <form className="topbar-search d-none d-md-block"
             onSubmit={(e) => { e.preventDefault(); if (query.trim()) navigate(`/m/students?q=${encodeURIComponent(query.trim())}`); }}>
             <div className="input-group input-group-sm">
-              <span className="input-group-text" style={{ background: '#f7f7fc', borderColor: 'var(--line)' }}><Search size={14} /></span>
+              <span className="input-group-text" style={{ background: 'var(--surface-2)', borderColor: 'var(--line)', color: 'var(--muted)' }}><Search size={14} /></span>
               <input className="form-control" placeholder={t('common.search')} value={query} onChange={(e) => setQuery(e.target.value)} />
             </div>
           </form>
@@ -321,7 +340,11 @@ export default function RoleLayout() {
           </button>
           <Dropdown trigger={(
             <>
-              <span className="avatar" style={{ width: 30, height: 30, flexBasis: 30, fontSize: '.7rem' }}>{initials(profile?.fullName)}</span>
+              <span className="avatar" style={{ width: 30, height: 30, flexBasis: 30, fontSize: '.7rem', overflow: 'hidden' }}>
+                {profile?.avatarUrl
+                  ? <img src={profile.avatarUrl} alt={profile?.fullName || 'Avatar'} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  : initials(profile?.fullName)}
+              </span>
               <span className="user-name d-none d-md-inline text-truncate">{profile?.fullName}</span>
               <ChevronDown size={14} className="text-muted" />
             </>

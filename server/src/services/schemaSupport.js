@@ -230,3 +230,20 @@ export async function timetablePeriodConfigColumns() {
   }
   return true;
 }
+
+/**
+ * Migration 0025 adds priority and scheduled_at on announcements. Probed safely so DBs
+ * that only ran 0013 keep working without PGRST204.
+ */
+let announcementOps = null;
+
+export async function announcementOpsColumns() {
+  if (announcementOps === true) return true;
+  const { error } = await requireDb().from('announcements').select('id, priority, scheduled_at').limit(1);
+  if (!error) { announcementOps = true; return true; }
+  if (/could not find|does not exist|schema cache|unknown column|relation/i.test(error.message || '')) {
+    announcementOps = false;
+    return false;
+  }
+  return true;
+}

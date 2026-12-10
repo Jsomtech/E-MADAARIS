@@ -2066,3 +2066,79 @@ schoolRouter.get('/teacher/students/:studentId', requirePermission('students.vie
     });
   } catch (e) { next(e); }
 });
+
+// ── Teacher Assignments Dashboard overview ──
+schoolRouter.get('/teacher/assignments', requirePermission('learning.view'), async (req, res, next) => {
+  try {
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+    const uid = req.auth.userId;
+    const scope = await resolveTeacherTeachingScope(supabase, schoolId, uid);
+
+    let q = supabase.from('assignments')
+      .select('*, classes(id, name), subjects(id, name)')
+      .eq('school_id', schoolId)
+      .order('created_at', { ascending: false })
+      .limit(500);
+    if (isPureTeacherScope(req.auth)) {
+      if (scope.classIds.length) {
+        q = q.or(`teacher_id.eq.${uid},class_id.in.(${scope.classIds.join(',')})`);
+      } else {
+        q = q.eq('teacher_id', uid);
+      }
+    }
+    const { data: assignments, error: aErr } = await q;
+    if (aErr) throw new ApiError(500, aErr.message);
+
+    const rows = assignments || [];
+    const assignmentIds = rows.map((a) => a.id);
+    const classIds = [...new Set(rows.map((a) => a.class_id).filter(Boolean))];
+
+    const [{ data: submissions }, { data: classStudents }] = await Promise.all([
+      assignmentIds.length
+        ? supabase.from('assignment_submissions')
+          .select('id, assignment_id, student_id, note, file_path, file_name, submitted_at, is_late, students(id, full_name, admission_number, photo_url), assignment_grades(id, marks, feedback)')
+          .eq('school_id', schoolId).in('assignment_id', assignmentIds)
+          .order('submitted_at', { ascending: false }).limit(500)
+        : Promise.resolve({ data: [] }),
+      classIds.length
+        ? supabase.from('students').select('id, class_id')
+          .eq('school_id', schoolId).eq('status', 'active').in('class_id', classIds).limit(5000)
+        : Promise.resolve({ data: [] }),
+    ]);
+
+    const classCountMap = new Map();
+    for (const s of classStudents || []) {
+      classCountMap.set(s.class_id, (classCountMap.get(s.class_id) || 0) + 1);
+    }
+    const subCountMap = new Map();
+    const subsByAssignment = new Map();
+    for (const sub of submissions || []) {
+      subCountMap.set(sub.assignment_id, (subCountMap.get(sub.assignment_id) || 0) + 1);
+      if (!subsByAssignment.has(sub.assignment_id)) subsByAssignment.set(sub.assignment_id, []);
+      subsByAssignment.get(sub.assignment_id).push(sub);
+    }
+
+    const enriched = rows.map((a) => ({
+      ...a,
+      submitted_count: subCountMap.get(a.id) || 0,
+      total_students: classCountMap.get(a.class_id) || 0,
+      submissions: subsByAssignment.get(a.id) || [],
+    }));
+
+    const titleById = new Map(rows.map((a) => [a.id, a.title]));
+    const recentSubmissions = (submissions || []).slice(0, 6).map((s) => ({
+      ...s,
+      assignment_title: titleById.get(s.assignment_id) || 'Assignment',
+      graded: (s.assignment_grades || []).length > 0,
+    }));
+
+    res.json({
+      data: {
+        assignments: enriched,
+        recentSubmissions,
+        teaching: scope,
+      },
+    });
+  } catch (e) { next(e); }
+});
