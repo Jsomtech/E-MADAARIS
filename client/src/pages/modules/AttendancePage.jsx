@@ -13,6 +13,7 @@ import { useApi } from '../../hooks/useApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { EmptyState, ErrorState, PageHeader, Spinner, StatCard, StatusBadge } from '../../components/ui/Basics.jsx';
 import StaffAttendanceDashboard from '../school/StaffAttendanceDashboard.jsx';
+import StudentAttendanceView from '../../components/student/StudentAttendanceView.jsx';
 
 const STATUSES = ['present', 'absent', 'late', 'excused'];
 const STATUS_BTN = { present: 'btn-success', absent: 'btn-danger', late: 'btn-warning', excused: 'btn-secondary' };
@@ -33,6 +34,9 @@ const initials = (name) => String(name || '?').split(/\s+/).filter(Boolean).slic
 
 export default function AttendancePage({ query = {} }) {
   const { hasRole } = useAuth();
+  if (hasRole('student') && !hasRole('parent')) {
+    return <StudentAttendanceView query={query} />;
+  }
   const personal = hasRole('student') || hasRole('parent');
   if (!personal) {
     return <StaffAttendanceDashboard query={query} />;

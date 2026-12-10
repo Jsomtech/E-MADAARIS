@@ -21,7 +21,7 @@ import { listTeacherStaff } from '../services/staffRoles.js';
 import { sendAccountConfirmation } from '../services/accountEmails.js';
 import { alertUsers } from '../services/notify.js';
 import {
-  notificationOpsReady, timetableMgmtSchemaReady, timetablePeriodConfigColumns,
+  multiTenantSchemaReady, notificationOpsReady, timetableMgmtSchemaReady, timetablePeriodConfigColumns,
 } from '../services/schemaSupport.js';
 import {
   calculateTeacherWorkload, effectivePeriodSlotsForTimetable, normalizeSchoolDays, parseTimeHHMM, sortLessons,
@@ -487,31 +487,49 @@ const PERSONAL_ROLE_NAMES = ['parent', 'student'];
  * `roleNames` narrows it to the roles a picker actually wants, so a duty roster can ask for
  * invigilators without offering the whole office.
  */
-async function staffUserIds(schoolId, roleNames = []) {
+async function directoryUserIds(schoolId, { category = '', roleNames = [] } = {}) {
   const supabase = requireDb();
   const { data: roles, error } = await supabase.from('school_roles')
     .select('id, name').eq('school_id', schoolId);
   if (error) throw new ApiError(500, error.message);
-  let picked = (roles || []).filter((r) => !PERSONAL_ROLE_NAMES.includes(r.name));
-  if (roleNames.length) picked = picked.filter((r) => roleNames.includes(r.name));
-  const staffRoleIds = picked.map((r) => r.id);
-  if (!staffRoleIds.length) return [];
+  let picked = roles || [];
+  if (roleNames.length) {
+    picked = picked.filter((r) => roleNames.includes(r.name));
+  } else if (category === 'all') {
+    // Include every role held by school_users (staff, teachers, admins, parents)
+  } else if (category === 'parents') {
+    picked = picked.filter((r) => r.name === 'parent');
+  } else if (category === 'teachers') {
+    picked = picked.filter((r) => r.name === 'teacher');
+  } else if (category === 'staff') {
+    picked = picked.filter((r) => !PERSONAL_ROLE_NAMES.includes(r.name) && r.name !== 'teacher');
+  } else {
+    picked = picked.filter((r) => !PERSONAL_ROLE_NAMES.includes(r.name));
+  }
+  const roleIds = picked.map((r) => r.id);
+  if (!roleIds.length) return [];
   const { data: links, error: linkError } = await supabase.from('school_user_roles').select('user_id')
-    .eq('school_id', schoolId).in('role_id', staffRoleIds);
+    .eq('school_id', schoolId).in('role_id', roleIds);
   if (linkError) throw new ApiError(500, linkError.message);
   return [...new Set((links || []).map((l) => l.user_id))];
 }
 
-// Staff only: students and parents have personal portals and are listed with their class records.
+// Users directory: supports staff-only default as well as category=all|teachers|staff|parents.
 schoolRouter.get('/users', requirePermission('users.view'), async (req, res, next) => {
   try {
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(200, Number(req.query.pageSize) || 50);
+    const category = String(req.query.category || '').trim().toLowerCase();
     const roleNames = String(req.query.role || '').split(',').map((s) => s.trim()).filter(Boolean);
-    const staffIds = await staffUserIds(req.auth.schoolId, roleNames);
-    if (!staffIds.length) return res.json({ data: [], total: 0, page, pageSize });
+    const idsFilter = await directoryUserIds(req.auth.schoolId, { category, roleNames });
+    if (!idsFilter.length && (category !== 'all' || roleNames.length > 0)) {
+      return res.json({ data: [], total: 0, page, pageSize });
+    }
     let q = requireDb().from('school_users').select('*', { count: 'exact' })
-      .eq('school_id', req.auth.schoolId).in('id', staffIds);
+      .eq('school_id', req.auth.schoolId);
+    if (category !== 'all' || roleNames.length > 0) {
+      q = q.in('id', idsFilter);
+    }
     if (req.query.status) q = q.eq('status', req.query.status);
     if (req.query.q) {
       const term = sanitizeSearch(req.query.q);
@@ -531,6 +549,74 @@ schoolRouter.get('/users', requirePermission('users.view'), async (req, res, nex
       }
     }
     res.json({ data: (data || []).map((u) => ({ ...u, roles: rolesBy[u.id] || [] })), total: count, page, pageSize });
+  } catch (e) { next(e); }
+});
+
+schoolRouter.get('/users/summary', requirePermission('users.view'), async (req, res, next) => {
+  try {
+    const supabase = requireDb();
+    const sid = req.auth.schoolId;
+    const [
+      { data: suRows },
+      { data: roleLinks },
+      { count: studentsCount },
+      { count: pendingInvites },
+    ] = await Promise.all([
+      supabase.from('school_users').select('id, status').eq('school_id', sid).limit(50000),
+      supabase.from('school_user_roles').select('user_id, school_roles(name)').eq('school_id', sid).limit(50000),
+      supabase.from('students').select('id', { count: 'exact', head: true }).eq('school_id', sid).eq('status', 'active'),
+      supabase.from('school_invitations').select('id', { count: 'exact', head: true }).eq('school_id', sid).eq('status', 'pending'),
+    ]);
+    const users = suRows || [];
+    const rolesMap = new Map();
+    for (const l of roleLinks || []) {
+      const rName = l.school_roles?.name;
+      if (!rName) continue;
+      if (!rolesMap.has(l.user_id)) rolesMap.set(l.user_id, new Set());
+      rolesMap.get(l.user_id).add(rName);
+    }
+    let teachers = 0;
+    let staff = 0;
+    let parents = 0;
+    for (const u of users) {
+      const set = rolesMap.get(u.id) || new Set();
+      if (set.has('teacher')) teachers += 1;
+      if (set.has('parent')) parents += 1;
+      if ([...set].some((r) => !PERSONAL_ROLE_NAMES.includes(r) && r !== 'teacher')) staff += 1;
+    }
+    const activeUsers = users.filter((u) => u.status === 'active').length;
+    const inactiveUsers = users.filter((u) => u.status !== 'active').length;
+    res.json({
+      data: {
+        totalSchoolUsers: users.length,
+        totalUsers: users.length,
+        students: studentsCount || 0,
+        teachers,
+        staff,
+        parents,
+        pendingInvitations: pendingInvites || 0,
+        activeUsers,
+        inactiveUsers,
+      },
+    });
+  } catch (e) { next(e); }
+});
+
+schoolRouter.get('/invitations', requirePermission('users.view'), async (req, res, next) => {
+  try {
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(200, Number(req.query.pageSize) || 50);
+    let q = requireDb().from('school_invitations').select('*', { count: 'exact' })
+      .eq('school_id', req.auth.schoolId);
+    if (req.query.status) q = q.eq('status', String(req.query.status));
+    if (req.query.q) {
+      const term = sanitizeSearch(req.query.q);
+      q = q.or(`full_name.ilike.%${term}%,email.ilike.%${term}%,role_name.ilike.%${term}%`);
+    }
+    const { data, count, error } = await q.order('created_at', { ascending: false })
+      .range((page - 1) * pageSize, page * pageSize - 1);
+    if (error) throw new ApiError(500, error.message);
+    res.json({ data: data || [], total: count || 0, page, pageSize });
   } catch (e) { next(e); }
 });
 
@@ -558,18 +644,26 @@ schoolRouter.get('/roles', requirePermission('users.view'), async (req, res, nex
 schoolRouter.post('/users/invite', requirePermission('users.create', 'users.invite'), async (req, res, next) => {
   try {
     const body = z.object({
-      full_name: z.string().trim().min(2), email: z.string().email(),
-      phone: z.string().trim().max(32).optional(), role: z.string().trim().min(2),
+      full_name: z.string().trim().min(2).max(120).optional(),
+      email: z.string().email(),
+      phone: z.string().trim().max(32).optional(),
+      role: z.string().trim().min(2),
+      personal_message: z.string().trim().max(500).optional(),
     }).parse(req.body);
+    const derivedName = body.full_name
+      || body.email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+      || 'School Member';
     const supabase = requireDb();
     const { data: role } = await supabase.from('school_roles').select('name').eq('school_id', req.auth.schoolId).eq('name', body.role).maybeSingle();
     if (!role) throw new ApiError(400, `Role not available in your school: ${body.role}`);
+    if (!PERSONAL_ROLE_NAMES.includes(body.role)) await assertStaffSeat(req);
 
+    const origin = req.auth.school?.canonicalOrigin || env.frontendUrl;
     const { data: link, error } = await supabase.auth.admin.generateLink({
       type: 'invite', email: body.email,
       options: {
-        data: { full_name: body.full_name, school_id: req.auth.schoolId, role: body.role },
-        redirectTo: `${env.frontendUrl}/auth/accept-invite`,
+        data: { full_name: derivedName, school_id: req.auth.schoolId, role: body.role },
+        redirectTo: `${origin}/auth/accept-invite`,
       },
     });
     let authUserId = link?.user?.id || null;
@@ -577,14 +671,11 @@ schoolRouter.post('/users/invite', requirePermission('users.create', 'users.invi
     let temporary = null;
     if (error) {
       if (!error.message.includes('already')) throw new ApiError(500, error.message);
-      // The address may belong to the shell of an account a wipe removed: the membership is gone but
-      // Supabase Auth still holds it, and it will not issue a second invitation to the same address.
-      // Reclaim the identity and hand it a password, the way a staff reset does.
       temporary = temporaryPassword();
       const reclaim = await reclaimIdentity({
         email: body.email,
         password: temporary,
-        metadata: { full_name: body.full_name, school_id: req.auth.schoolId, role: body.role },
+        metadata: { full_name: derivedName, school_id: req.auth.schoolId, role: body.role },
         mustChangePassword: true,
       });
       if (reclaim.status === 'failed') throw new ApiError(500, reclaim.error);
@@ -593,14 +684,14 @@ schoolRouter.post('/users/invite', requirePermission('users.create', 'users.invi
     }
     const { data: su, error: e2 } = await supabase.from('school_users').insert({
       school_id: req.auth.schoolId, auth_user_id: authUserId,
-      full_name: body.full_name, email: body.email, phone: body.phone,
+      full_name: derivedName, email: body.email, phone: body.phone,
       status: temporary ? 'active' : 'pending_verification',
       email_verified: Boolean(temporary),
     }).select().single();
     if (e2) throw new ApiError(500, e2.message);
     await assignRole(req.auth.schoolId, su.id, body.role);
     await supabase.from('school_invitations').insert({
-      school_id: req.auth.schoolId, email: body.email, full_name: body.full_name,
+      school_id: req.auth.schoolId, email: body.email, full_name: derivedName,
       role_name: body.role, invited_by: req.auth.userId, last_sent_at: new Date().toISOString(), send_count: 1,
     });
     if (temporary) {
@@ -611,8 +702,9 @@ schoolRouter.post('/users/invite', requirePermission('users.create', 'users.invi
     await sendMail({
       to: body.email, template: 'staff_invitation',
       variables: {
-        user_name: body.full_name, school_name: req.auth.school.school_name, role: body.role,
-        invitation_link: invitationLink || `${env.frontendUrl}/login`,
+        user_name: derivedName, school_name: req.auth.school.school_name, role: body.role,
+        personal_message: body.personal_message || '',
+        invitation_link: invitationLink || `${origin}/login`,
         expires_at: new Date(Date.now() + 7 * 86400000).toDateString(),
       },
     });
@@ -642,7 +734,7 @@ async function staffSeatUsage(req) {
 }
 
 async function assertStaffSeat(req) {
-  const max = Number(req.auth.subscription?.plan?.max_staff || 0);
+  const max = Number(req.auth.school?.limits_override?.max_staff ?? req.auth.subscription?.plan?.max_staff ?? 0);
   if (!max) return;
   const used = await staffSeatUsage(req);
   if (used >= max) {
@@ -741,6 +833,7 @@ schoolRouter.post('/users', requirePermission('users.create'), async (req, res, 
       password: body.password,
       membershipId: su.id,
       schoolId,
+      baseUrl: req.auth.school?.canonicalOrigin || env.frontendUrl,
     });
     await audit(req, {
       module: 'users', action: 'created', recordId: su.id,
@@ -882,7 +975,12 @@ schoolRouter.post('/users/:id/resend-invitation', requirePermission('users.invit
     if (recent?.last_sent_at && Date.now() - new Date(recent.last_sent_at).getTime() < 60 * 60 * 1000 && (recent.send_count || 0) >= 3) {
       throw new ApiError(429, 'Invitation resend limit reached for this hour');
     }
-    const { data: link, error } = await supabase.auth.admin.generateLink({ type: 'invite', email: su.email });
+    const origin = req.auth.school?.canonicalOrigin || env.frontendUrl;
+    const { data: link, error } = await supabase.auth.admin.generateLink({
+      type: 'invite',
+      email: su.email,
+      options: { redirectTo: `${origin}/auth/accept-invite` },
+    });
     if (error) throw new ApiError(500, error.message);
     if (recent) {
       await supabase.from('school_invitations').update({
@@ -1496,7 +1594,12 @@ async function buildDashboard(req, role) {  const supabase = requireDb();
   switch (role) {
     case 'school_admin': {
       const monthStart = `${today.slice(0, 7)}-01`;
-      const [counts, staff, att, outstanding, recentPays, withoutClass, monthPays, upcomingExams, announcements] = await Promise.all([
+      const sixWeeksAgo = new Date(Date.now() - 42 * 86400000).toISOString().slice(0, 10);
+      const hasMt = await multiTenantSchemaReady().catch(() => false);
+      const [
+        counts, staff, att, outstanding, recentPays, withoutClass, monthPays, upcomingExams, announcements,
+        recentAuditsRes, attSeriesRes, recentAppsRes,
+      ] = await Promise.all([
         studentCounts(),
         count('school_users', [(q) => q.eq('status', 'active')]),
         attendanceToday(),
@@ -1506,9 +1609,28 @@ async function buildDashboard(req, role) {  const supabase = requireDb();
         supabase.from('fee_payments').select('amount').eq('school_id', schoolId).eq('status', 'successful').gte('paid_at', monthStart).limit(20000),
         supabase.from('examinations').select('*').eq('school_id', schoolId).in('status', ['scheduled', 'in_progress']).order('created_at').limit(5),
         supabase.from('announcements').select('*').eq('school_id', schoolId).eq('status', 'published').order('created_at', { ascending: false }).limit(5),
+        supabase.from('audit_logs').select('id, module, action, summary, created_at').eq('school_id', schoolId).order('created_at', { ascending: false }).limit(6),
+        supabase.from('attendance_records').select('attendance_date, attendance_status').eq('school_id', schoolId).gte('attendance_date', sixWeeksAgo).limit(20000),
+        hasMt
+          ? supabase.from('admission_applications').select('id, application_number, first_name, last_name, desired_level, status, created_at').eq('school_id', schoolId).order('created_at', { ascending: false }).limit(4)
+          : Promise.resolve({ data: [] }),
       ]);
       const sum = (rows) => (rows || []).reduce((s, r) => s + Number(r.amount), 0);
       const outstandingTotal = (outstanding.data || []).reduce((s, r) => s + Number(r.amount) - Number(r.discount) - Number(r.paid_amount), 0);
+
+      // Bucket last 42 days into 6 weekly attendance percentages
+      const weeklyAttendance = Array.from({ length: 6 }, (_, idx) => {
+        const wStart = new Date(Date.now() - (6 - idx) * 7 * 86400000).toISOString().slice(0, 10);
+        const wEnd = new Date(Date.now() - (5 - idx) * 7 * 86400000).toISOString().slice(0, 10);
+        const rows = (attSeriesRes.data || []).filter((r) => r.attendance_date >= wStart && r.attendance_date <= wEnd);
+        const ok = rows.filter((r) => r.attendance_status === 'present' || r.attendance_status === 'late').length;
+        return {
+          label: `Week ${idx + 1}`,
+          total: rows.length,
+          rate: rows.length ? Math.round((ok / rows.length) * 100) : null,
+        };
+      });
+
       return {
         ...base, ...counts, staff, attendanceToday: att,
         outstandingFees: Math.max(0, outstandingTotal),
@@ -1517,6 +1639,9 @@ async function buildDashboard(req, role) {  const supabase = requireDb();
         recentPayments: recentPays.data || [],
         upcomingExaminations: upcomingExams.data || [],
         announcements: announcements.data || [],
+        recentAudits: recentAuditsRes.data || [],
+        recentApplications: recentAppsRes.data || [],
+        weeklyAttendance,
         usage: { students: counts.students, staff, subscription: req.auth.subscription },
       };
     }

@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db, dbAnon, requireDb } from '../config/supabase.js';
@@ -7,6 +9,15 @@ import { requirePlatform, requireSuperAdmin } from '../middleware/rbac.js';
 import { audit } from '../services/audit.js';
 import { resourceRouter, uuid, trimStr, money, sanitizeSearch } from '../core/crud.js';
 import { provisionSchool, ensureSchoolRoles, assignRole } from '../services/provisioning.js';
+import { multiTenantSchemaReady } from '../services/schemaSupport.js';
+import {
+  DEFAULT_RESERVED_SUBDOMAINS,
+  invalidateTenantCache,
+  isReservedSubdomain,
+  isValidSubdomainSlug,
+  schoolCanonicalOrigin,
+  slugifySubdomain,
+} from '../services/tenantDomains.js';
 import { createBackup, listPlatformBackups, getBackupPayload, setAutoBackup, autoBackupState, runAutoBackupRound } from '../services/backups.js';
 import { clearSchoolData } from '../services/schoolData.js';
 import { listTrash, restoreTrashItem, purgeTrashItem, emptyTrashForSchool, emptyPlatformTrash, closeTrashForSchool } from '../services/trash.js';
@@ -126,7 +137,53 @@ platformRouter.post('/applications/:id/reject', requireSuperAdmin, async (req, r
   } catch (e) { next(e); }
 });
 
-// ── Schools / tenants ───────────────────────────────────────────
+// ── Subdomain availability & Schools / tenants ──────────────────
+async function getReservedSlugs(supabase) {
+  const merged = new Set(DEFAULT_RESERVED_SUBDOMAINS);
+  if (await multiTenantSchemaReady().catch(() => false)) {
+    const { data } = await supabase.from('reserved_subdomains').select('slug').limit(300);
+    for (const row of data || []) if (row.slug) merged.add(String(row.slug).toLowerCase());
+  }
+  return merged;
+}
+
+async function inspectSubdomainAvailability(supabase, rawSlug, excludeSchoolId = null) {
+  const slug = slugifySubdomain(rawSlug || '');
+  const reservedSet = await getReservedSlugs(supabase);
+  const reserved = isReservedSubdomain(slug, reservedSet);
+  const validFormat = Boolean(slug && /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])?$/.test(slug));
+  let conflictSchool = null;
+  if (validFormat && !reserved && await multiTenantSchemaReady().catch(() => false)) {
+    let q = supabase.from('schools').select('id, school_name').ilike('subdomain', slug);
+    if (excludeSchoolId) q = q.neq('id', excludeSchoolId);
+    const { data } = await q.maybeSingle();
+    conflictSchool = data || null;
+  }
+  const valid = validFormat && !reserved;
+  const available = valid && !conflictSchool;
+  let reason = null;
+  if (!validFormat) reason = 'Use 3–40 lowercase letters, numbers, or single hyphens.';
+  else if (reserved) reason = 'This subdomain is reserved by the platform.';
+  else if (conflictSchool) reason = 'This subdomain is already assigned to another school.';
+  return {
+    slug,
+    valid,
+    reserved,
+    available,
+    reason,
+    previewUrl: valid ? `https://${slug}.${env.platformBaseDomain}` : null,
+  };
+}
+
+platformRouter.get('/subdomains/check', async (req, res, next) => {
+  try {
+    const slug = String(req.query.slug || '');
+    const excludeSchoolId = req.query.exclude_school_id ? String(req.query.exclude_school_id) : null;
+    const result = await inspectSubdomainAvailability(requireDb(), slug, excludeSchoolId);
+    res.json({ data: result });
+  } catch (e) { next(e); }
+});
+
 /** Aggregate embed so the tenant list shows plan + usage without one request per school. */
 const SCHOOL_LIST_SELECT = [
   '*',
@@ -142,9 +199,11 @@ function summarizeSchool(row) {
   const subscription = subscriptions[0] || null;
   return {
     ...school,
+    canonical_url: schoolCanonicalOrigin(school),
     subscription,
     subscription_count: subscriptions.length,
     plan_name: subscription?.subscription_plans?.name || null,
+    plan_id: subscription?.subscription_plans?.id || null,
     plan_end_date: subscription?.end_date || subscription?.trial_end_date || null,
     total_students: active_students?.[0]?.count ?? 0,
     total_users: school_users?.[0]?.count ?? 0,
@@ -153,38 +212,100 @@ function summarizeSchool(row) {
 
 platformRouter.get('/schools', async (req, res, next) => {
   try {
+    const supabase = requireDb();
+    const hasMt = await multiTenantSchemaReady().catch(() => false);
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(200, Number(req.query.pageSize) || 25);
-    let q = requireDb().from('schools').select(SCHOOL_LIST_SELECT, { count: 'exact' });
+    let q = supabase.from('schools').select(SCHOOL_LIST_SELECT, { count: 'exact' });
     for (const f of ['status', 'country', 'school_type']) if (req.query[f]) q = q.eq(f, req.query[f]);
+    if (hasMt && req.query.maintenance === 'true') q = q.eq('maintenance_mode', true);
+    if (hasMt && req.query.maintenance === 'false') q = q.eq('maintenance_mode', false);
     if (req.query.q) {
       const term = `%${sanitizeSearch(req.query.q)}%`;
-      q = q.or(`school_name.ilike.${term},registration_number.ilike.${term},email.ilike.${term},city.ilike.${term}`);
+      const searchFields = hasMt
+        ? `school_name.ilike.${term},short_name.ilike.${term},subdomain.ilike.${term},registration_number.ilike.${term},email.ilike.${term},city.ilike.${term}`
+        : `school_name.ilike.${term},registration_number.ilike.${term},email.ilike.${term},city.ilike.${term}`;
+      q = q.or(searchFields);
     }
+    const sortMap = {
+      newest: { col: 'created_at', ascending: false },
+      oldest: { col: 'created_at', ascending: true },
+      name_asc: { col: 'school_name', ascending: true },
+      name_desc: { col: 'school_name', ascending: false },
+    };
+    const sortSpec = sortMap[String(req.query.sort || 'newest')] || sortMap.newest;
     // Embedded filter keeps the count to active students only; it does not drop schools with none.
     q = q.eq('students.status', 'active');
-    const { data, count, error } = await q.order('created_at', { ascending: false })
-      .range((page - 1) * pageSize, page * pageSize - 1);
+    const [{ data, count, error }, { data: allSchools }, { count: totalStudents }, { data: roleRows }] = await Promise.all([
+      q.order(sortSpec.col, { ascending: sortSpec.ascending }).range((page - 1) * pageSize, page * pageSize - 1),
+      supabase.from('schools').select(hasMt ? 'status, maintenance_mode' : 'status'),
+      supabase.from('students').select('id', { count: 'exact', head: true }).eq('status', 'active'),
+      supabase.from('school_user_roles').select('user_id, school_roles!inner(name)').limit(50000),
+    ]);
     if (error) throw new ApiError(500, error.message);
-    res.json({ data: (data || []).map(summarizeSchool), total: count, page, pageSize });
+    let items = (data || []).map(summarizeSchool);
+    if (req.query.plan_id) {
+      items = items.filter((item) => item.plan_id === req.query.plan_id);
+    }
+    const schoolRows = allSchools || [];
+    const staffSet = new Set((roleRows || []).filter((r) => !['student', 'parent'].includes(r.school_roles?.name)).map((r) => r.user_id));
+    const stats = {
+      totalSchools: schoolRows.length,
+      activeSchools: schoolRows.filter((s) => s.status === 'active').length,
+      suspendedSchools: schoolRows.filter((s) => s.status === 'suspended').length,
+      trialSchools: schoolRows.filter((s) => s.status === 'trial').length,
+      expiredSchools: schoolRows.filter((s) => s.status === 'expired').length,
+      maintenanceSchools: schoolRows.filter((s) => Boolean(s.maintenance_mode)).length,
+      totalStudents: totalStudents || 0,
+      totalStaff: staffSet.size,
+    };
+    res.json({ data: items, total: req.query.plan_id ? items.length : count, page, pageSize, stats });
   } catch (e) { next(e); }
 });
 
 platformRouter.get('/schools/:id', async (req, res, next) => {
   try {
     const supabase = requireDb();
+    const hasMt = await multiTenantSchemaReady().catch(() => false);
     const { data: school } = await supabase.from('schools').select('*').eq('id', req.params.id).maybeSingle();
     if (!school) throw new ApiError(404, 'School not found');
-    const [{ data: subs }, { data: settings }, { data: admins }, usage] = await Promise.all([
+    const [
+      { data: subs },
+      { data: settings },
+      { data: admins },
+      usage,
+      domainsRes,
+      websiteRes,
+      healthRes,
+      auditRes,
+    ] = await Promise.all([
       supabase.from('school_subscriptions').select('*, subscription_plans(*)').eq('school_id', school.id).order('created_at', { ascending: false }).limit(5),
       supabase.from('school_settings').select('*').eq('school_id', school.id).maybeSingle(),
       supabase.from('school_user_roles')
         .select('school_users!inner(full_name, email, status, id)').eq('school_id', school.id)
         .in('role_id', await systemRoleId(school.id, 'school_admin')),
       schoolUsage(school.id),
+      hasMt ? supabase.from('school_domains').select('*').eq('school_id', school.id).order('is_primary', { ascending: false }) : Promise.resolve({ data: [] }),
+      hasMt ? supabase.from('school_website_configs').select('status, updated_at, published_at, draft_content, published_snapshot').eq('school_id', school.id).maybeSingle() : Promise.resolve({ data: null }),
+      hasMt ? supabase.from('tenant_health_events').select('*').eq('school_id', school.id).order('created_at', { ascending: false }).limit(25) : Promise.resolve({ data: [] }),
+      supabase.from('audit_logs').select('*').or(`school_id.eq.${school.id},record_id.eq.${school.id}`).order('created_at', { ascending: false }).limit(25),
     ]);
     const administrators = (admins || []).map((a) => a.school_users).filter(Boolean);
-    res.json({ data: { ...school, subscriptions: subs || [], settings, administrators, usage } });
+    const domains = domainsRes?.data || [];
+    res.json({
+      data: {
+        ...school,
+        canonical_url: schoolCanonicalOrigin(school, domains),
+        subscriptions: subs || [],
+        settings,
+        administrators,
+        usage,
+        domains,
+        website: websiteRes?.data || null,
+        healthEvents: healthRes?.data || [],
+        recentLogs: auditRes?.data || [],
+      },
+    });
   } catch (e) { next(e); }
 });
 
@@ -230,20 +351,37 @@ async function schoolUsage(schoolId) {
 platformRouter.post('/schools', requireSuperAdmin, async (req, res, next) => {
   try {
     const body = z.object({
-      school_name: z.string().trim().min(2), school_type: z.enum(['primary', 'secondary', 'primary_secondary', 'integrated']),
-      registration_number: z.string().trim().optional(), school_email: z.string().email(),
-      school_phone: z.string().trim().optional(), country: z.string().trim().default('Somalia'),
-      region: z.string().trim().optional(), city: z.string().trim().optional(), address: z.string().trim().optional(),
-      admin_full_name: z.string().trim().min(2), admin_email: z.string().email(), admin_phone: z.string().trim().optional(),
+      school_name: z.string().trim().min(2),
+      short_name: z.string().trim().max(40).optional(),
+      subdomain: z.string().trim().min(3).max(40).optional(),
+      school_type: z.enum(['primary', 'secondary', 'primary_secondary', 'integrated']),
+      registration_number: z.string().trim().optional(),
+      school_email: z.string().email(),
+      school_phone: z.string().trim().optional(),
+      country: z.string().trim().default('Somalia'),
+      region: z.string().trim().optional(),
+      city: z.string().trim().optional(),
+      address: z.string().trim().optional(),
+      logo_url: z.string().url().optional(),
+      banner_url: z.string().url().optional(),
+      description: z.string().trim().max(2000).optional(),
+      educational_levels: z.array(z.string().trim().min(1)).optional(),
+      status: z.enum(['trial', 'active']).optional(),
+      subscription_start_date: z.string().trim().optional(),
+      subscription_end_date: z.string().trim().optional(),
+      admin_full_name: z.string().trim().min(2),
+      admin_email: z.string().email(),
+      admin_phone: z.string().trim().optional(),
       admin_password: z.string().min(8).max(72).optional(),
       plan_id: z.string().uuid(),
     }).parse(req.body);
     const {
-      school, activationLink, temporaryAdminPassword, confirmationEmail,
+      school, activationLink, confirmationEmail,
     } = await provisionSchool({ registration: { ...body, plan_id: body.plan_id } });
+    const schoolUrl = schoolCanonicalOrigin(school);
     await audit(req, {
-      module: 'schools', action: 'created', recordId: school.id,
-      summary: `Manual tenant: ${school.school_name} (administrator confirmation email ${confirmationEmail?.status || 'unknown'})`,
+      module: 'schools', action: 'created', recordId: school.id, schoolId: school.id,
+      summary: `Manual tenant: ${school.school_name} (${school.subdomain || 'no-subdomain'})`,
     });
     alertUsers(req, async (supabase, schoolId) => userIdsWithRoles(supabase, schoolId, ['school_admin']), {
       scope: 'school', schoolId: school.id, category: 'account',
@@ -251,46 +389,79 @@ platformRouter.post('/schools', requireSuperAdmin, async (req, res, next) => {
       body: 'Your school is live and its roles are ready. Add your classes, staff and learners to begin.',
       link: '/school-admin',
     });
-    res.status(201).json({ data: { school, activationLink, temporaryAdminPassword, confirmationEmail } });
+    res.status(201).json({
+      data: {
+        school,
+        schoolUrl,
+        onboardingMode: body.admin_password ? 'password_set' : (activationLink ? 'invitation_link' : 'reclaimed_invite'),
+        activationSent: Boolean(confirmationEmail?.status === 'sent' || activationLink),
+        confirmationEmail,
+      },
+    });
   } catch (e) { next(e); }
 });
 
 platformRouter.patch('/schools/:id', requireSuperAdmin, async (req, res, next) => {
   try {
+    const hasMt = await multiTenantSchemaReady().catch(() => false);
     const payload = z.object({
-      school_name: z.string().trim().min(2).optional(), registration_number: z.string().trim().optional(),
-      email: z.string().email().optional(), phone: z.string().trim().optional(),
-      country: z.string().trim().optional(), region: z.string().trim().optional(),
-      city: z.string().trim().optional(), address: z.string().trim().optional(),
+      school_name: z.string().trim().min(2).optional(),
+      short_name: z.string().trim().max(40).optional(),
+      registration_number: z.string().trim().optional(),
+      email: z.string().email().optional(),
+      phone: z.string().trim().optional(),
+      country: z.string().trim().optional(),
+      region: z.string().trim().optional(),
+      city: z.string().trim().optional(),
+      address: z.string().trim().optional(),
       school_type: z.enum(['primary', 'secondary', 'primary_secondary', 'integrated']).optional(),
-      logo_url: z.string().url().optional(),
+      logo_url: z.string().url().nullable().optional(),
+      banner_url: z.string().url().nullable().optional(),
+      description: z.string().trim().max(2000).nullable().optional(),
+      educational_levels: z.array(z.string().trim().min(1)).optional(),
     }).parse(req.body);
+    if (!hasMt) {
+      delete payload.short_name;
+      delete payload.banner_url;
+      delete payload.description;
+      delete payload.educational_levels;
+    }
     if (!Object.keys(payload).length) throw new ApiError(400, 'No fields to update');
     const { data, error } = await requireDb().from('schools').update(payload).eq('id', req.params.id).select().maybeSingle();
     if (error) throw new ApiError(500, error.message);
     if (!data) throw new ApiError(404, 'School not found');
-    await audit(req, { module: 'schools', action: 'updated', recordId: data.id, summary: 'School info updated' });
+    invalidateTenantCache(data.subdomain);
+    await audit(req, { module: 'schools', action: 'updated', recordId: data.id, schoolId: data.id, summary: 'School info updated' });
     res.json({ data });
   } catch (e) { next(e); }
 });
 
-const SCHOOL_STATUSES = ['pending_approval', 'trial', 'active', 'past_due', 'suspended', 'expired', 'cancelled', 'archived'];
+const SCHOOL_STATUSES = ['pending_approval', 'trial', 'active', 'past_due', 'suspended', 'expired', 'cancelled', 'archived', 'maintenance'];
 platformRouter.patch('/schools/:id/status', requireSuperAdmin, async (req, res, next) => {
   try {
+    const hasMt = await multiTenantSchemaReady().catch(() => false);
     const { status, reason } = z.object({
       status: z.enum(SCHOOL_STATUSES), reason: z.string().trim().max(500).optional(),
     }).parse(req.body);
     const supabase = requireDb();
-    const { data, error } = await supabase.from('schools').update({ status }).eq('id', req.params.id).select().maybeSingle();
+    let patch = { status };
+    if (status === 'maintenance') {
+      if (!hasMt) throw new ApiError(409, 'Maintenance mode requires multi-tenant database migration 0033');
+      patch = { maintenance_mode: true, maintenance_message: reason || 'Scheduled school maintenance in progress.' };
+    } else if (hasMt && status === 'active') {
+      patch = { status: 'active', maintenance_mode: false };
+    }
+    const { data, error } = await supabase.from('schools').update(patch).eq('id', req.params.id).select().maybeSingle();
     if (error) throw new ApiError(500, error.message);
     if (!data) throw new ApiError(404, 'School not found');
-    if (data.email) {
+    invalidateTenantCache(data.subdomain);
+    if (data.email && status !== 'maintenance') {
       await sendMail({
         to: data.email, template: 'subscription_activated',
         variables: { plan: data.school_name, end_date: status },
       }).catch(() => {});
     }
-    await audit(req, { module: 'schools', action: 'status_changed', recordId: data.id, summary: `${data.school_name} → ${status}`, metadata: { reason } });
+    await audit(req, { module: 'schools', action: 'status_changed', recordId: data.id, schoolId: data.id, summary: `${data.school_name} → ${status}`, metadata: { reason } });
     alertUsers(req, async (supabase, schoolId) => userIdsWithRoles(supabase, schoolId, ['school_admin']), {
       scope: 'school', schoolId: data.id, category: 'account',
       title: `Subscription status: ${status.replace(/_/g, ' ')}`,
@@ -314,8 +485,286 @@ platformRouter.patch('/schools/:id/limits', requireSuperAdmin, async (req, res, 
     await supabase.from('school_settings').update({
       limits_override: { ...(data.limits_override || {}), ...payload },
     }).eq('id', data.id);
-    await audit(req, { module: 'schools', action: 'limits_changed', recordId: req.params.id, metadata: payload });
+    await audit(req, { module: 'schools', action: 'limits_changed', recordId: req.params.id, schoolId: req.params.id, metadata: payload });
     res.json({ data: { ok: true } });
+  } catch (e) { next(e); }
+});
+
+// ── Tenant subdomain, custom domains, maintenance, features & health ──
+platformRouter.patch('/schools/:id/subdomain', requireSuperAdmin, async (req, res, next) => {
+  try {
+    if (!await multiTenantSchemaReady().catch(() => false)) {
+      throw new ApiError(409, 'Multi-tenant domain tables are not migrated yet.');
+    }
+    const { subdomain } = z.object({ subdomain: z.string().trim().min(3).max(40) }).parse(req.body);
+    const supabase = requireDb();
+    const { data: school } = await supabase.from('schools').select('id, school_name, subdomain').eq('id', req.params.id).maybeSingle();
+    if (!school) throw new ApiError(404, 'School not found');
+    const check = await inspectSubdomainAvailability(supabase, subdomain, school.id);
+    if (!check.available) throw new ApiError(check.valid ? 409 : 400, check.reason || 'Subdomain unavailable');
+
+    const newSlug = check.slug;
+    const oldSlug = school.subdomain;
+    const fqdn = `${newSlug}.${env.platformBaseDomain}`;
+
+    const { data: updated, error } = await supabase.from('schools')
+      .update({ subdomain: newSlug })
+      .eq('id', school.id)
+      .select()
+      .single();
+    if (error) throw new ApiError(error.code === '23505' ? 409 : 500, error.message);
+
+    await supabase.from('school_domains')
+      .update({ is_primary: false, redirect_to_primary: true })
+      .eq('school_id', school.id)
+      .eq('domain_type', 'subdomain');
+    await supabase.from('school_domains').upsert({
+      school_id: school.id,
+      domain: fqdn,
+      domain_type: 'subdomain',
+      is_primary: true,
+      verification_status: 'verified',
+      ssl_status: 'active',
+      verified_at: new Date().toISOString(),
+      redirect_to_primary: false,
+    }, { onConflict: 'domain' });
+
+    invalidateTenantCache(oldSlug);
+    invalidateTenantCache(newSlug);
+    await audit(req, {
+      module: 'schools', action: 'subdomain_changed', recordId: school.id, schoolId: school.id,
+      summary: `Subdomain ${oldSlug || 'none'} -> ${newSlug}`,
+      metadata: { oldSubdomain: oldSlug, newSubdomain: newSlug, fqdn },
+    });
+    res.json({ data: { school: updated, canonical_url: `https://${fqdn}` } });
+  } catch (e) { next(e); }
+});
+
+platformRouter.get('/schools/:id/domains', async (req, res, next) => {
+  try {
+    if (!await multiTenantSchemaReady().catch(() => false)) return res.json({ data: [] });
+    const { data, error } = await requireDb()
+      .from('school_domains')
+      .select('*')
+      .eq('school_id', req.params.id)
+      .order('is_primary', { ascending: false })
+      .order('created_at', { ascending: true });
+    if (error) throw new ApiError(500, error.message);
+    res.json({ data: data || [] });
+  } catch (e) { next(e); }
+});
+
+platformRouter.post('/schools/:id/domains', requireSuperAdmin, async (req, res, next) => {
+  try {
+    if (!await multiTenantSchemaReady().catch(() => false)) {
+      throw new ApiError(409, 'Multi-tenant domain tables are not migrated yet.');
+    }
+    const { domain, is_primary } = z.object({
+      domain: z.string().trim().min(4).max(253),
+      is_primary: z.boolean().default(false),
+    }).parse(req.body);
+    const cleaned = domain.toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
+    if (!/^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}$/.test(cleaned) || cleaned.endsWith(`.${env.platformBaseDomain}`) || cleaned === env.platformBaseDomain) {
+      throw new ApiError(400, `Enter a valid external custom domain (not under ${env.platformBaseDomain}).`);
+    }
+    const supabase = requireDb();
+    const { data: existing } = await supabase.from('school_domains').select('id, school_id').eq('domain', cleaned).maybeSingle();
+    if (existing) throw new ApiError(409, 'This domain is already registered.');
+
+    const token = `emadaaris-verify=${crypto.randomBytes(12).toString('hex')}`;
+    const { data, error } = await supabase.from('school_domains').insert({
+      school_id: req.params.id,
+      domain: cleaned,
+      domain_type: 'custom',
+      is_primary: Boolean(is_primary),
+      verification_status: 'pending',
+      verification_token: token,
+      verification_method: 'dns_txt',
+      ssl_status: 'pending',
+    }).select().single();
+    if (error) throw new ApiError(500, error.message);
+    await audit(req, {
+      module: 'schools', action: 'domain_added', recordId: data.id, schoolId: req.params.id,
+      summary: `Custom domain added: ${cleaned}`, metadata: { domain: cleaned },
+    });
+    res.status(201).json({
+      data,
+      instructions: {
+        txtRecord: { type: 'TXT', name: `_emadaaris.${cleaned}`, value: token },
+        cnameRecord: { type: 'CNAME', name: cleaned, value: 'cname.vercel-dns.com' },
+      },
+    });
+  } catch (e) { next(e); }
+});
+
+platformRouter.post('/schools/:id/domains/:domainId/verify', requireSuperAdmin, async (req, res, next) => {
+  try {
+    if (!await multiTenantSchemaReady().catch(() => false)) {
+      throw new ApiError(409, 'Multi-tenant domain tables are not migrated yet.');
+    }
+    const supabase = requireDb();
+    const { data: dom } = await supabase.from('school_domains')
+      .select('*')
+      .eq('id', req.params.domainId)
+      .eq('school_id', req.params.id)
+      .maybeSingle();
+    if (!dom) throw new ApiError(404, 'Domain record not found');
+    if (dom.domain_type === 'subdomain') {
+      return res.json({ data: dom, verified: true, detail: 'Platform subdomain managed automatically.' });
+    }
+
+    let txtMatched = false;
+    let cnameMatched = false;
+    const notes = [];
+    try {
+      const txtRecords = await dns.resolveTxt(`_emadaaris.${dom.domain}`).catch(() => []);
+      const flattened = txtRecords.flat().join(' ');
+      txtMatched = Boolean(dom.verification_token && flattened.includes(dom.verification_token));
+      if (!txtMatched) notes.push(`TXT _emadaaris.${dom.domain} missing token`);
+    } catch { notes.push('TXT lookup failed'); }
+
+    try {
+      const cnames = await dns.resolveCname(dom.domain).catch(() => []);
+      cnameMatched = cnames.some((c) => /vercel-dns/i.test(c) || c.toLowerCase().includes(env.platformBaseDomain));
+      if (!cnameMatched) notes.push(`CNAME on ${dom.domain} does not yet point to Vercel`);
+    } catch { notes.push('CNAME lookup failed'); }
+
+    const verified = txtMatched;
+    const statusPatch = verified
+      ? {
+        verification_status: 'verified',
+        verified_at: new Date().toISOString(),
+        ssl_status: cnameMatched ? 'active' : 'provisioning',
+      }
+      : { verification_status: 'failed' };
+    const { data: updated } = await supabase.from('school_domains').update(statusPatch).eq('id', dom.id).select().single();
+    invalidateTenantCache(dom.domain);
+    await audit(req, {
+      module: 'schools', action: 'domain_verified', recordId: dom.id, schoolId: req.params.id,
+      summary: `Domain verification ${verified ? 'succeeded' : 'failed'}: ${dom.domain}`,
+      metadata: { txtMatched, cnameMatched, notes },
+    });
+    res.json({ data: updated, verified, txtMatched, cnameMatched, notes });
+  } catch (e) { next(e); }
+});
+
+platformRouter.delete('/schools/:id/domains/:domainId', requireSuperAdmin, async (req, res, next) => {
+  try {
+    if (!await multiTenantSchemaReady().catch(() => false)) {
+      throw new ApiError(409, 'Multi-tenant domain tables are not migrated yet.');
+    }
+    const supabase = requireDb();
+    const { data: dom } = await supabase.from('school_domains')
+      .select('*')
+      .eq('id', req.params.domainId)
+      .eq('school_id', req.params.id)
+      .maybeSingle();
+    if (!dom) throw new ApiError(404, 'Domain not found');
+    if (dom.domain_type === 'subdomain' && dom.is_primary) {
+      throw new ApiError(400, 'Cannot delete the active primary school subdomain. Change subdomain instead.');
+    }
+    await supabase.from('school_domains').delete().eq('id', dom.id);
+    invalidateTenantCache(dom.domain);
+    await audit(req, {
+      module: 'schools', action: 'domain_removed', recordId: dom.id, schoolId: req.params.id,
+      summary: `Removed domain ${dom.domain}`,
+    });
+    res.json({ data: { ok: true } });
+  } catch (e) { next(e); }
+});
+
+platformRouter.patch('/schools/:id/maintenance', requireSuperAdmin, async (req, res, next) => {
+  try {
+    if (!await multiTenantSchemaReady().catch(() => false)) {
+      throw new ApiError(409, 'Maintenance mode requires multi-tenant migration 0033.');
+    }
+    const body = z.object({
+      maintenance_mode: z.boolean(),
+      maintenance_message: z.string().trim().max(500).nullable().optional(),
+      maintenance_eta: z.string().trim().nullable().optional(),
+    }).parse(req.body);
+    const { data, error } = await requireDb()
+      .from('schools')
+      .update({
+        maintenance_mode: body.maintenance_mode,
+        maintenance_message: body.maintenance_message ?? (body.maintenance_mode ? 'Scheduled maintenance in progress.' : null),
+        maintenance_eta: body.maintenance_mode ? (body.maintenance_eta || null) : null,
+      })
+      .eq('id', req.params.id)
+      .select()
+      .maybeSingle();
+    if (error) throw new ApiError(500, error.message);
+    if (!data) throw new ApiError(404, 'School not found');
+    invalidateTenantCache(data.subdomain);
+    await audit(req, {
+      module: 'schools',
+      action: body.maintenance_mode ? 'maintenance_enabled' : 'maintenance_disabled',
+      recordId: data.id, schoolId: data.id,
+      summary: `${data.school_name} maintenance ${body.maintenance_mode ? 'ON' : 'OFF'}`,
+      metadata: body,
+    });
+    res.json({ data });
+  } catch (e) { next(e); }
+});
+
+platformRouter.patch('/schools/:id/features', requireSuperAdmin, async (req, res, next) => {
+  try {
+    if (!await multiTenantSchemaReady().catch(() => false)) {
+      throw new ApiError(409, 'Feature overrides require multi-tenant migration 0033.');
+    }
+    const { features } = z.object({
+      features: z.record(z.string().trim().min(1), z.boolean()),
+    }).parse(req.body);
+    const supabase = requireDb();
+    const { data: school } = await supabase.from('schools').select('id, subdomain, feature_overrides').eq('id', req.params.id).maybeSingle();
+    if (!school) throw new ApiError(404, 'School not found');
+    const merged = { ...(school.feature_overrides || {}), ...features };
+    const { data, error } = await supabase.from('schools')
+      .update({ feature_overrides: merged })
+      .eq('id', school.id)
+      .select()
+      .single();
+    if (error) throw new ApiError(500, error.message);
+    invalidateTenantCache(data.subdomain);
+    await audit(req, {
+      module: 'schools', action: 'features_updated', recordId: data.id, schoolId: data.id,
+      summary: 'Updated school feature overrides', metadata: features,
+    });
+    res.json({ data });
+  } catch (e) { next(e); }
+});
+
+platformRouter.get('/schools/:id/audit', requireSuperAdmin, async (req, res, next) => {
+  try {
+    const limit = Math.min(200, Number(req.query.limit) || 50);
+    const { data, error } = await requireDb()
+      .from('audit_logs')
+      .select('*')
+      .or(`school_id.eq.${req.params.id},record_id.eq.${req.params.id}`)
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    if (error) throw new ApiError(500, error.message);
+    res.json({ data: data || [] });
+  } catch (e) { next(e); }
+});
+
+platformRouter.get('/schools/:id/health', async (req, res, next) => {
+  try {
+    if (!await multiTenantSchemaReady().catch(() => false)) {
+      return res.json({ data: { events: [], errorsLast24h: 0, errorsLast7d: 0 } });
+    }
+    const { data, error } = await requireDb()
+      .from('tenant_health_events')
+      .select('*')
+      .eq('school_id', req.params.id)
+      .order('created_at', { ascending: false })
+      .limit(50);
+    if (error) throw new ApiError(500, error.message);
+    const now = Date.now();
+    const events = data || [];
+    const errorsLast24h = events.filter((e) => e.severity !== 'info' && now - new Date(e.created_at).getTime() <= 86400000).length;
+    const errorsLast7d = events.filter((e) => e.severity !== 'info' && now - new Date(e.created_at).getTime() <= 7 * 86400000).length;
+    res.json({ data: { events, errorsLast24h, errorsLast7d } });
   } catch (e) { next(e); }
 });
 
@@ -821,6 +1270,7 @@ platformRouter.post('/credentials/me/password', async (req, res, next) => {
 platformRouter.get('/dashboard', async (req, res, next) => {
   try {
     const supabase = requireDb();
+    const hasMt = await multiTenantSchemaReady().catch(() => false);
     // One parallel wave: each extra awaited round trip costs a full Supabase latency.
     const [
       { data: schoolRows },
@@ -833,7 +1283,7 @@ platformRouter.get('/dashboard', async (req, res, next) => {
       { data: recentSchools },
       { data: recentPayments },
     ] = await Promise.all([
-      supabase.from('schools').select('status, created_at'),
+      supabase.from('schools').select(hasMt ? 'status, created_at, maintenance_mode' : 'status, created_at'),
       supabase.from('school_registrations').select('id', { count: 'exact', head: true }).eq('status', 'submitted'),
       supabase.from('school_subscriptions').select('status, plan_id, subscription_plans(name)'),
       supabase.from('subscription_payments').select('amount, created_at').eq('verification_status', 'verified'),
@@ -878,6 +1328,8 @@ platformRouter.get('/dashboard', async (req, res, next) => {
           activeSchools: statusCount('active'),
           trialSchools: statusCount('trial'),
           suspendedSchools: statusCount('suspended'),
+          expiredSchools: statusCount('expired'),
+          maintenanceSchools: schools.filter((r) => Boolean(r.maintenance_mode)).length,
           pendingApplications: applications || 0,
           totalUsers: totalUsers || 0,
           totalStudents: students || 0,

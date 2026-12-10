@@ -35,6 +35,7 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { humanize } from '../config/resources.jsx';
 import { EmptyState, ErrorState, Spinner } from '../components/ui/Basics.jsx';
 import { Modal } from '../components/ui/Modal.jsx';
+import { hexToRgba, useStudentBrand } from '../components/student/StudentPortalPrimitives.jsx';
 
 const DEFAULT_PAGE_SIZE = 6;
 const PAGE_SIZE_OPTIONS = [6, 12, 25];
@@ -137,6 +138,10 @@ function visualForNotification(item, t) {
 export default function NotificationsPage() {
   const { t } = useTranslation();
   const { profile, can } = useAuth();
+  const { brandColor } = useStudentBrand();
+  const isStudentView = profile?.primaryRole === 'student'
+    || ((profile?.roles || []).includes('student')
+      && !(profile?.roles || []).some((r) => ['admin', 'teacher', 'staff', 'parent', 'super_admin'].includes(r)));
 
   const [bucket, setBucket] = useState('all');
   const [unreadOnly, setUnreadOnly] = useState(false);
@@ -365,10 +370,18 @@ export default function NotificationsPage() {
   const DetailHeadIcon = activeVisual?.icon || Megaphone;
 
   return (
-    <div className="teacher-dashboard">
+    <div
+      className={isStudentView ? 'teacher-dashboard stu-portal-theme' : 'teacher-dashboard'}
+      style={isStudentView ? {
+        '--stu-brand': brandColor,
+        '--stu-brand-soft': hexToRgba(brandColor, 0.08),
+        '--stu-brand-soft-strong': hexToRgba(brandColor, 0.16),
+        '--stu-brand-border': hexToRgba(brandColor, 0.22),
+      } : undefined}
+    >
       {/* ============ 1. Breadcrumb & Hero Banner ============ */}
       <div className="ttm-breadcrumb small text-muted no-print">
-        <Link to={profile?.dashboardRoute || '/dashboard'} className="text-decoration-none text-muted d-inline-flex align-items-center gap-1">
+        <Link to={isStudentView ? '/student' : (profile?.dashboardRoute || '/dashboard')} className="text-decoration-none text-muted d-inline-flex align-items-center gap-1">
           <Home size={13} />
           {t('nav.overview', { defaultValue: 'Dashboard' })}
         </Link>

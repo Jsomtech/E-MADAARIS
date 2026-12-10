@@ -9,6 +9,7 @@ import { useApi } from '../../hooks/useApi.js';
 import { downloadFile } from '../../api/client.js';
 import { EmptyState, ErrorState, PageHeader, Spinner } from '../../components/ui/Basics.jsx';
 import { fmtTimeHHMM, subjectColorClass } from '../../components/timetable/TimetableWorkspaceModals.jsx';
+import { StudentBreadcrumb, StudentHeroBanner, StudentKpiStrip, hexToRgba, useStudentBrand } from '../../components/student/StudentPortalPrimitives.jsx';
 
 const ALL_DAYS = ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
 const SHORT_TO_FULL = { Sat: 'Saturday', Sun: 'Sunday', Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday' };
@@ -207,40 +208,125 @@ export default function MyTimetablePage() {
   if (ttReq.loading) return <Spinner label="Loading Timetable…" />;
   if (ttReq.error) return <ErrorState error={ttReq.error} onRetry={ttReq.reload} />;
 
+  const { brandColor } = useStudentBrand();
   const isTeacher = data?.mode === 'teacher';
+  const isStudentMode = !isTeacher && (data?.mode === 'student' || profile?.primaryRole === 'student');
   const wl = data?.workload || { totalLessons: 0, totalHours: 0, classesCount: 0, daysCount: 0, subjects: [], classes: [] };
   const ttMeta = data?.timetable;
   const student = data?.student;
   const children = data?.children || [];
 
+  const studentStats = useMemo(() => {
+    if (!isStudentMode) return null;
+    const todayLessonsCount = effectiveLessons.filter((l) => normDay(l.day_of_week) === clock.weekday).length;
+    const uniqueSubjects = new Set(effectiveLessons.map((l) => l.subjects?.name || l.subject_id).filter(Boolean));
+    return [
+      {
+        label: 'Weekly Periods',
+        value: effectiveLessons.length,
+        sub: `${workingDays.length} days`,
+        icon: BookOpen,
+        color: '#2563eb',
+        tint: '#eff6ff',
+        iconBg: '#dbeafe',
+        spark: 'M0,26 C26,22 52,18 78,20 C104,22 124,10 140,12',
+      },
+      {
+        label: "Today's Classes",
+        value: todayLessonsCount,
+        sub: clock.weekday,
+        icon: Clock,
+        color: '#16a34a',
+        tint: '#ecfdf5',
+        iconBg: '#dcfce7',
+        spark: 'M0,28 C28,22 54,19 80,14 C106,10 124,8 140,6',
+      },
+      {
+        label: 'Subjects',
+        value: uniqueSubjects.size,
+        sub: 'Enrolled',
+        icon: GraduationCap,
+        color: brandColor,
+        tint: hexToRgba(brandColor, 0.08),
+        iconBg: hexToRgba(brandColor, 0.16),
+        spark: 'M0,29 C30,25 58,18 84,13 C110,8 126,6 140,5',
+      },
+      {
+        label: 'School Days',
+        value: workingDays.length,
+        sub: data?.timezone || 'Schedule',
+        icon: Calendar,
+        color: '#d97706',
+        tint: '#fff7ed',
+        iconBg: '#ffedd5',
+        spark: 'M0,24 C28,22 54,24 80,16 C106,10 124,13 140,9',
+      },
+    ];
+  }, [isStudentMode, effectiveLessons, workingDays, clock.weekday, brandColor, data?.timezone]);
+
   return (
     <div className="ttm-page">
-      <PageHeader
-        title={isTeacher ? 'My Teaching Timetable' : 'Class Timetable'}
-        subtitle={
-          isTeacher
-            ? 'Weekly teaching schedule and workload summary across your published classes'
-            : student
-              ? `${student.full_name || `${student.first_name || ''} ${student.last_name || ''}`.trim()} · ${student.classes?.name || 'Class'}${student.sections?.name ? ` (${student.sections.name})` : ''}`
-              : 'Published weekly class schedule'
-        }
-        actions={(
-          <div className="d-flex align-items-center gap-2 flex-wrap">
-            <div className="ttm-segmented">
-              <button type="button" className={`ttm-seg-btn ${viewMode === 'weekly' ? 'active' : ''}`} onClick={() => setViewMode('weekly')}>Weekly View</button>
-              <button type="button" className={`ttm-seg-btn ${viewMode === 'daily' ? 'active' : ''}`} onClick={() => setViewMode('daily')}>Daily View</button>
-            </div>
-            {(isTeacher || ttMeta?.id) && (
-              <button type="button" className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1" onClick={handleExportPdf}>
-                <Download size={14} /> Export PDF
-              </button>
+      {isStudentMode ? (
+        <>
+          <StudentBreadcrumb current="Timetable" />
+          <StudentHeroBanner
+            icon={Calendar}
+            title="My Class Timetable"
+            subtitle={student ? `Published weekly and daily schedule for ${student.classes?.name || 'your class'}${student.sections?.name ? ` (${student.sections.name})` : ''}` : 'Published weekly class schedule'}
+            badge={ttMeta?.academic_years?.name || 'Published'}
+            chips={[
+              student?.full_name ? { label: student.full_name, icon: User } : null,
+              student?.classes?.name ? { label: student.classes.name, icon: GraduationCap } : null,
+              clock?.weekday ? { label: `Today: ${clock.weekday}`, icon: Clock } : null,
+            ].filter(Boolean)}
+            brandColor={brandColor}
+            actions={(
+              <div className="d-flex align-items-center gap-2 flex-wrap">
+                <div className="ttm-segmented bg-white border">
+                  <button type="button" className={`ttm-seg-btn ${viewMode === 'weekly' ? 'active' : ''}`} style={viewMode === 'weekly' ? { background: brandColor, color: '#fff' } : undefined} onClick={() => setViewMode('weekly')}>Weekly View</button>
+                  <button type="button" className={`ttm-seg-btn ${viewMode === 'daily' ? 'active' : ''}`} style={viewMode === 'daily' ? { background: brandColor, color: '#fff' } : undefined} onClick={() => setViewMode('daily')}>Daily View</button>
+                </div>
+                {ttMeta?.id && (
+                  <button type="button" className="btn btn-sm btn-light border rounded-3 fw-semibold d-inline-flex align-items-center gap-1" onClick={handleExportPdf}>
+                    <Download size={14} style={{ color: brandColor }} /> Export PDF
+                  </button>
+                )}
+                <button type="button" className="btn btn-sm btn-light border rounded-3 fw-semibold d-inline-flex align-items-center gap-1 no-print" onClick={() => window.print()}>
+                  <Printer size={14} /> Print
+                </button>
+              </div>
             )}
-            <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 no-print" onClick={() => window.print()}>
-              <Printer size={14} /> Print
-            </button>
-          </div>
-        )}
-      />
+          />
+          {studentStats && <StudentKpiStrip items={studentStats} idPrefix="stt" />}
+        </>
+      ) : (
+        <PageHeader
+          title={isTeacher ? 'My Teaching Timetable' : 'Class Timetable'}
+          subtitle={
+            isTeacher
+              ? 'Weekly teaching schedule and workload summary across your published classes'
+              : student
+                ? `${student.full_name || `${student.first_name || ''} ${student.last_name || ''}`.trim()} · ${student.classes?.name || 'Class'}${student.sections?.name ? ` (${student.sections.name})` : ''}`
+                : 'Published weekly class schedule'
+          }
+          actions={(
+            <div className="d-flex align-items-center gap-2 flex-wrap">
+              <div className="ttm-segmented">
+                <button type="button" className={`ttm-seg-btn ${viewMode === 'weekly' ? 'active' : ''}`} onClick={() => setViewMode('weekly')}>Weekly View</button>
+                <button type="button" className={`ttm-seg-btn ${viewMode === 'daily' ? 'active' : ''}`} onClick={() => setViewMode('daily')}>Daily View</button>
+              </div>
+              {(isTeacher || ttMeta?.id) && (
+                <button type="button" className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1" onClick={handleExportPdf}>
+                  <Download size={14} /> Export PDF
+                </button>
+              )}
+              <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 no-print" onClick={() => window.print()}>
+                <Printer size={14} /> Print
+              </button>
+            </div>
+          )}
+        />
+      )}
 
       {/* Parent Multi-Child Switcher */}
       {data?.mode === 'parent' && children.length > 1 && (

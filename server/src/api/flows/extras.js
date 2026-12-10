@@ -3,7 +3,8 @@ import { z } from 'zod';
 import PDFDocument from 'pdfkit';
 import { requireDb } from '../../config/supabase.js';
 import { ApiError } from '../../middleware/error.js';
-import { requirePermission, requirePlatform } from '../../middleware/rbac.js';
+import { requireFeature, requirePermission, requirePlatform } from '../../middleware/rbac.js';
+import { isFeatureEnabled, resolveFeatureFlag } from '../../services/entitlement.js';
 import { audit } from '../../services/audit.js';
 import { visibleStudentIds } from '../../services/scopes.js';
 import { alertUsers, userIdsWithRoles, NOTIFICATION_CATEGORIES } from '../../services/notify.js';
@@ -562,6 +563,7 @@ platformSupportRouter.patch('/tickets/:id', requirePlatform(), async (req, res, 
 
 // ---------- Certificates & ID cards ----------
 export const certificateRouter = Router();
+certificateRouter.use(requireFeature('certificates'));
 
 const certPrefix = () => `CERT-${new Date().getFullYear()}-`;
 
@@ -675,6 +677,10 @@ reportRouter.get('/:type', async (req, res, next) => {
   try {
     const def = REPORTS[req.params.type];
     if (!def) throw new ApiError(404, `Unknown report: ${req.params.type}`);
+    const flag = resolveFeatureFlag(req.auth, 'advanced_reports');
+    if (flag.source === 'school_override' && !flag.enabled) {
+      throw new ApiError(403, 'Advanced Reports has been disabled for this school.');
+    }
     if (!req.auth.permissions.has(def.perm)) throw new ApiError(403, 'You do not have export permission for this report');
     const supabase = requireDb();
     let q = supabase.from(def.table).select(def.columns.join(',')).eq('school_id', req.auth.schoolId);
@@ -717,7 +723,7 @@ function streamPdf(res, title, lines) {
   doc.end();
 }
 
-documentRouter.get('/receipts/:id/pdf', requirePermission('finance.view'), async (req, res, next) => {
+documentRouter.get('/receipts/:id/pdf', requirePermission('finance.view'), requireFeature('finance'), async (req, res, next) => {
   try {
     const supabase = requireDb();
     const { data: receipt } = await supabase.from('receipts')
@@ -738,13 +744,15 @@ documentRouter.get('/receipts/:id/pdf', requirePermission('finance.view'), async
   } catch (e) { next(e); }
 });
 
-documentRouter.get('/certificates/:id/pdf', requirePermission('certificates.view'), async (req, res, next) => {
+documentRouter.get('/certificates/:id/pdf', requirePermission('certificates.view'), requireFeature('certificates'), async (req, res, next) => {
   try {
     const supabase = requireDb();
     const { data: certificate } = await supabase.from('certificates')
       .select('*, students (full_name, admission_number), schools (school_name)')
       .eq('id', req.params.id).eq('school_id', req.auth.schoolId).maybeSingle();
     if (!certificate) throw new ApiError(404, 'Certificate not found');
+    const visible = await visibleStudentIds(req.auth);
+    if (visible !== null && !visible.includes(certificate.student_id)) throw new ApiError(404, 'Certificate not found');
     streamPdf(res, certificate.schools?.school_name || 'Certificate', [
       ['Certificate type', certificate.certificate_type],
       ['Student', certificate.students?.full_name],

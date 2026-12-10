@@ -6,6 +6,7 @@ import 'react-toastify/dist/ReactToastify.css';
 import './i18n/index.js';
 import './styles/app.css';
 import App from './App.jsx';
+import { TenantProvider } from './context/TenantContext.jsx';
 import { AuthProvider } from './context/AuthContext.jsx';
 import { registerServiceWorker } from './services/pwa.js';
 import { initPreferences } from './services/preferences.js';
@@ -30,10 +31,12 @@ window.addEventListener('vite:preloadError', (event) => {
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <AuthProvider>
-        <App />
-        <ToastContainer position="top-right" autoClose={2600} newestOnTop theme="light" />
-      </AuthProvider>
+      <TenantProvider>
+        <AuthProvider>
+          <App />
+          <ToastContainer position="top-right" autoClose={2600} newestOnTop theme="light" />
+        </AuthProvider>
+      </TenantProvider>
     </BrowserRouter>
   </React.StrictMode>,
 );

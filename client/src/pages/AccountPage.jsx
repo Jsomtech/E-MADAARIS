@@ -43,6 +43,7 @@ import { ErrorState, Spinner } from '../components/ui/Basics.jsx';
 import { Modal } from '../components/ui/Modal.jsx';
 import { humanize } from '../config/resources.jsx';
 import { applyTheme, getStoredTheme } from '../services/preferences.js';
+import { hexToRgba, useStudentBrand } from '../components/student/StudentPortalPrimitives.jsx';
 
 const TIMEZONE_OPTIONS = [
   'Africa/Mogadishu',
@@ -111,6 +112,8 @@ export default function AccountPage() {
   const isPlatform = profile?.type === 'platform';
   const isStudentLogin = /@students\.e-madaaris\.local$/i.test(profile?.email || '');
   const isStudentOnly = !isPlatform && (profile?.roles || []).includes('student') && (profile?.roles || []).length === 1;
+  const isStudentView = !isPlatform && (profile?.primaryRole === 'student' || isStudentOnly);
+  const { brandColor } = useStudentBrand();
 
   const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -592,10 +595,18 @@ export default function AccountPage() {
   if (loadError && !overview) return <ErrorState error={loadError} onRetry={() => loadOverview()} />;
 
   return (
-    <div className="teacher-dashboard">
+    <div
+      className={isStudentView ? 'teacher-dashboard stu-portal-theme' : 'teacher-dashboard'}
+      style={isStudentView ? {
+        '--stu-brand': brandColor,
+        '--stu-brand-soft': hexToRgba(brandColor, 0.08),
+        '--stu-brand-soft-strong': hexToRgba(brandColor, 0.16),
+        '--stu-brand-border': hexToRgba(brandColor, 0.22),
+      } : undefined}
+    >
       {/* ============ 1. Breadcrumb & Hero Banner ============ */}
       <div className="ttm-breadcrumb small text-muted no-print">
-        <Link to={profile?.dashboardRoute || '/dashboard'} className="text-decoration-none text-muted d-inline-flex align-items-center gap-1">
+        <Link to={isStudentView ? '/student' : (profile?.dashboardRoute || '/dashboard')} className="text-decoration-none text-muted d-inline-flex align-items-center gap-1">
           <Home size={13} />
           {t('nav.overview', { defaultValue: 'Dashboard' })}
         </Link>
@@ -618,19 +629,19 @@ export default function AccountPage() {
 
         <div className="d-none d-md-flex align-items-center" aria-hidden="true">
           <svg width="156" height="82" viewBox="0 0 156 82" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <ellipse cx="42" cy="54" rx="11" ry="22" transform="rotate(-24 42 54)" fill="#c7d2fe" opacity="0.65" />
-            <ellipse cx="32" cy="62" rx="8" ry="15" transform="rotate(-44 32 62)" fill="#ddd6fe" opacity="0.7" />
-            <ellipse cx="122" cy="54" rx="11" ry="22" transform="rotate(24 122 54)" fill="#c7d2fe" opacity="0.65" />
-            <ellipse cx="132" cy="62" rx="8" ry="15" transform="rotate(44 132 62)" fill="#ddd6fe" opacity="0.7" />
+            <ellipse cx="42" cy="54" rx="11" ry="22" transform="rotate(-24 42 54)" fill={isStudentView ? hexToRgba(brandColor, 0.28) : '#c7d2fe'} opacity="0.65" />
+            <ellipse cx="32" cy="62" rx="8" ry="15" transform="rotate(-44 32 62)" fill={isStudentView ? hexToRgba(brandColor, 0.2) : '#ddd6fe'} opacity="0.7" />
+            <ellipse cx="122" cy="54" rx="11" ry="22" transform="rotate(24 122 54)" fill={isStudentView ? hexToRgba(brandColor, 0.28) : '#c7d2fe'} opacity="0.65" />
+            <ellipse cx="132" cy="62" rx="8" ry="15" transform="rotate(44 132 62)" fill={isStudentView ? hexToRgba(brandColor, 0.2) : '#ddd6fe'} opacity="0.7" />
             <path d="M82 8L114 20V43C114 60 100 72 82 78C64 72 50 60 50 43V20L82 8Z" fill="url(#tasShieldGrad)" stroke="#ffffff" strokeWidth="2.5" />
-            <path d="M82 14L108 24V42C108 55 96 66 82 71C68 66 56 55 56 42V24L82 14Z" fill="#a78bfa" opacity="0.32" />
+            <path d="M82 14L108 24V42C108 55 96 66 82 71C68 66 56 55 56 42V24L82 14Z" fill={isStudentView ? hexToRgba(brandColor, 0.35) : '#a78bfa'} opacity="0.32" />
             <circle cx="82" cy="43" r="14" fill="#ffffff" opacity="0.95" />
-            <circle cx="82" cy="41" r="3.4" fill="#4f46e5" />
-            <path d="M79.5 44L80.2 50H83.8L84.5 44H79.5Z" fill="#4f46e5" />
+            <circle cx="82" cy="41" r="3.4" fill={isStudentView ? brandColor : '#4f46e5'} />
+            <path d="M79.5 44L80.2 50H83.8L84.5 44H79.5Z" fill={isStudentView ? brandColor : '#4f46e5'} />
             <defs>
               <linearGradient id="tasShieldGrad" x1="50" y1="8" x2="114" y2="78" gradientUnits="userSpaceOnUse">
-                <stop stopColor="#818cf8" />
-                <stop offset="1" stopColor="#5b3df5" />
+                <stop stopColor={isStudentView ? hexToRgba(brandColor, 0.72) : '#818cf8'} />
+                <stop offset="1" stopColor={isStudentView ? brandColor : '#5b3df5'} />
               </linearGradient>
             </defs>
           </svg>

@@ -1,49 +1,53 @@
 /**
- * The learner's election screen.
+ * Student Council Elections — Student Voter & Ballot Portal (/school/student-elections).
  *
- * Everything here is read from one endpoint that already knows the rules: only approved and
- * published candidates appear, only the signed-in learner's own participation is returned, and the
- * tally is included only when the school has allowed learners to see it. What this screen never
- * gets is the pairing of a learner with a choice — once a ballot is cast, not even its owner can
- * read it back. That is the secret ballot, enforced by what the API returns rather than by CSS.
+ * Secret-ballot architecture preserved: reads approved/published candidates & own participation status
+ * from GET /school/elections/current and submits choices via POST /school/elections/:id/ballot.
  */
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'react-toastify';
 import {
-  Award, Ban, CheckCircle2, Clock3, Eye, Flag, Loader2, Lock, Megaphone, RefreshCw,
-  ShieldCheck, Trophy, Users, Vote, X,
+  Award, Ban, Calendar, CheckCircle2, Clock3, Eye, Flag, Layers, Loader2, Lock,
+  Megaphone, RefreshCw, ShieldCheck, Sparkles, Trophy, Users, Vote, X,
 } from 'lucide-react';
 import { apiPost } from '../../api/client.js';
 import { useApi } from '../../hooks/useApi.js';
 import {
-  Badge, EmptyState, ErrorState, PageHeader, Spinner, dateTime,
+  Badge, EmptyState, ErrorState, Spinner, dateTime,
 } from '../../components/ui/Basics.jsx';
 import ResultsBoard from '../../components/elections/ResultsBoard.jsx';
 import { Modal } from '../../components/ui/Modal.jsx';
+import {
+  StudentBreadcrumb, StudentKpiStrip, hexToRgba, initialsOf, useStudentBrand,
+} from '../../components/student/StudentPortalPrimitives.jsx';
 
 const ENDED_MESSAGE = 'Voting has officially ended. The election submission period is now closed. You can view the election results.';
 
-const initials = (name) => String(name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
+const pad2 = (n) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
 
-/** Short, readable countdown — a learner should know how much of the window is left. */
-function humanGap(ms) {
-  const total = Math.max(0, Math.floor(ms));
-  const days = Math.floor(total / 86_400_000);
-  const hours = Math.floor((total % 86_400_000) / 3_600_000);
-  const minutes = Math.floor((total % 3_600_000) / 60_000);
-  const seconds = Math.floor((total % 60_000) / 1000);
-  if (days) return `${days}d ${hours}h`;
-  if (hours) return `${hours}h ${minutes}m`;
-  if (minutes) return `${minutes}m ${seconds}s`;
-  return `${seconds}s`;
+function formatPeriodShort(startAt, endAt, locale) {
+  if (!startAt || !endAt) return '—';
+  const s = new Date(startAt);
+  const e = new Date(endAt);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return '—';
+  const sameYear = s.getFullYear() === e.getFullYear();
+  const sStr = s.toLocaleDateString(locale || undefined, { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
+  const eStr = e.toLocaleDateString(locale || undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return `${sStr} – ${eStr}`;
 }
 
-/**
- * The server sends `now` with the window. Keeping the difference between the server clock and the
- * browser clock means the countdown flips at the same instant the database opens or closes voting,
- * even on a learner's device with a wrong clock.
- */
+function splitClock(ms) {
+  const totalSecs = Math.max(0, Math.floor(ms / 1000));
+  return {
+    days: pad2(Math.floor(totalSecs / 86400)),
+    hours: pad2(Math.floor((totalSecs % 86400) / 3600)),
+    minutes: pad2(Math.floor((totalSecs % 3600) / 60)),
+    seconds: pad2(totalSecs % 60),
+  };
+}
+
+/** Sync live browser timer with server clock offset so schedule boundaries flip accurately. */
 function useClock(nowIso) {
   const [offset, setOffset] = useState(0);
   const [tick, setTick] = useState(Date.now());
@@ -58,7 +62,8 @@ function useClock(nowIso) {
 }
 
 export default function StudentElectionsPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { brandColor } = useStudentBrand();
   const view = useApi('/school/elections/current');
   const [selected, setSelected] = useState({});
   const [profile, setProfile] = useState(null);
@@ -74,7 +79,6 @@ export default function StudentElectionsPage() {
   const results = data.results || [];
   const now = useClock(election?.now);
 
-  /* A new election (or a refresh after voting) replaces the local "sealed" flag. */
   useEffect(() => {
     if (data.my_ballot) setSealed(data.my_ballot);
   }, [data.my_ballot]);
@@ -84,7 +88,6 @@ export default function StudentElectionsPage() {
     setSealed(null);
   }, [election?.id]);
 
-  /** Live counts move without a refresh, and a scheduled election flips to open on its own. */
   useEffect(() => {
     if (!election || !['active', 'scheduled'].includes(election.status)) return undefined;
     const timer = setInterval(() => view.refetch(), 30_000);
@@ -94,8 +97,6 @@ export default function StudentElectionsPage() {
 
   const isOpen = election?.status === 'active' && new Date(election.start_at) <= new Date(now) && new Date(election.end_at) > new Date(now);
   const hasVoted = Boolean(myBallot?.has_voted);
-  // The school's voter list is the last word on who may cast a ballot, so the screen follows it
-  // rather than letting a learner build a ballot the server will refuse.
   const onVoterList = data.eligibility ? data.eligibility.on_voter_list !== false : true;
   const canVote = Boolean(isOpen && !hasVoted && onVoterList);
   const ended = Boolean(election && (election.status === 'closed' || election.status === 'cancelled'
@@ -122,7 +123,6 @@ export default function StudentElectionsPage() {
       toast.success(receipt.message || t('elections.voteRecorded', { defaultValue: 'Your ballot is recorded.' }));
       view.refetch();
     } catch (error) {
-      // The backend rejects a late or duplicate ballot; say what it said rather than guess.
       setReviewOpen(false);
       toast.error(error.message || String(error));
       if (/already recorded|officially ended/i.test(String(error.message || ''))) view.refetch();
@@ -133,79 +133,201 @@ export default function StudentElectionsPage() {
 
   if (view.loading && !election) {
     return (
-      <>
-        <PageHeader title={t('elections.voteTitle', { defaultValue: 'Student council election' })} />
-        <Spinner />
-      </>
+      <div className="d-grid gap-3">
+        <StudentBreadcrumb current={t('elections.voteTitle', { defaultValue: 'Student Council Elections' })} />
+        <div className="bg-white rounded-4 border p-4 shadow-xs"><Spinner label={t('common.loading')} /></div>
+      </div>
     );
   }
   if (view.error) {
     return (
-      <>
-        <PageHeader title={t('elections.voteTitle', { defaultValue: 'Student council election' })} />
+      <div className="d-grid gap-3">
+        <StudentBreadcrumb current={t('elections.voteTitle', { defaultValue: 'Student Council Elections' })} />
         <ErrorState error={view.error} onRetry={view.reload} />
-      </>
+      </div>
     );
   }
   if (!election) {
     return (
-      <>
-        <PageHeader title={t('elections.voteTitle', { defaultValue: 'Student council election' })} />
-        <EmptyState
-          icon={Vote}
-          title={t('elections.noElectionLearner', { defaultValue: 'There is no election running' })}
-          hint={t('elections.noElectionLearnerHint', { defaultValue: 'When your school opens a student council election, the candidates and the ballot appear here.' })}
-        />
-      </>
+      <div className="d-grid gap-3">
+        <StudentBreadcrumb current={t('elections.voteTitle', { defaultValue: 'Student Council Elections' })} />
+        <div className="bg-white rounded-4 border p-4 p-lg-5 shadow-xs">
+          <EmptyState
+            icon={Vote}
+            title={t('elections.noElectionLearner', { defaultValue: 'There is no student council election running right now' })}
+            hint={t('elections.noElectionLearnerHint', { defaultValue: 'When your school opens a student council election, approved candidates and your secret ballot will appear here.' })}
+          />
+        </div>
+      </div>
     );
   }
 
-  const statusTone = election.status === 'active' ? 'ok' : election.status === 'paused' ? 'warn' : election.status === 'cancelled' ? 'danger' : 'info';
-  const untilOpen = new Date(election.start_at).getTime() - now;
-  const untilClose = new Date(election.end_at).getTime() - now;
+  const untilOpen = Math.max(0, new Date(election.start_at).getTime() - now);
+  const untilClose = Math.max(0, new Date(election.end_at).getTime() - now);
+  const timerSplit = splitClock(isOpen ? untilClose : untilOpen > 0 ? untilOpen : 0);
+
+  const kpis = [
+    {
+      label: t('elections.kpis.positions', { defaultValue: 'Seats / Positions' }),
+      value: positions.length,
+      sub: 'On ballot',
+      icon: Layers,
+      color: '#d97706',
+      tint: '#fff7ed',
+      iconBg: '#ffedd5',
+      spark: 'M0,24 C28,22 54,24 80,16 C106,10 124,13 140,9',
+    },
+    {
+      label: t('elections.runningCandidates', { defaultValue: 'Candidates' }),
+      value: candidates.length,
+      sub: 'Approved & visible',
+      icon: Users,
+      color: '#2563eb',
+      tint: '#eff6ff',
+      iconBg: '#dbeafe',
+      spark: 'M0,26 C26,22 52,18 78,20 C104,22 124,10 140,12',
+    },
+    {
+      label: t('elections.ballotState', { defaultValue: 'My Ballot Status' }),
+      value: hasVoted ? 'Sealed' : isOpen ? 'Open' : ended ? 'Closed' : 'Upcoming',
+      sub: hasVoted ? 'Vote recorded' : isOpen ? `${answered}/${positions.length} picked` : election.status,
+      icon: hasVoted ? CheckCircle2 : Vote,
+      color: hasVoted ? '#16a34a' : brandColor,
+      tint: hasVoted ? '#ecfdf5' : hexToRgba(brandColor, 0.08),
+      iconBg: hasVoted ? '#dcfce7' : hexToRgba(brandColor, 0.16),
+      spark: 'M0,29 C30,25 58,18 84,13 C110,8 126,6 140,5',
+    },
+    {
+      label: t('elections.voterEligibility', { defaultValue: 'Eligibility' }),
+      value: onVoterList ? 'Eligible' : 'Not Listed',
+      sub: 'Secret ballot',
+      icon: ShieldCheck,
+      color: onVoterList ? '#16a34a' : '#dc2626',
+      tint: onVoterList ? '#ecfdf5' : '#fef2f2',
+      iconBg: onVoterList ? '#dcfce7' : '#fee2e2',
+      spark: 'M0,28 C28,22 54,19 80,14 C106,10 124,8 140,6',
+    },
+  ];
 
   return (
-    <>
-      <PageHeader
-        title={election.title}
-        subtitle={election.description || t('elections.voteSubtitle', { defaultValue: 'One ballot, two seats, one vote for every eligible learner.' })}
-        actions={(
-          <button type="button" className="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1" onClick={view.reload}>
-            <RefreshCw size={14} /> {t('common.refresh', { defaultValue: 'Refresh' })}
-          </button>
-        )}
-      />
+    <div className="d-grid gap-3">
+      <StudentBreadcrumb current={t('elections.voteTitle', { defaultValue: 'Student Council Elections' })} />
 
-      <div className="card-soft p-3 mb-3">
-        <div className="d-flex flex-wrap gap-2 align-items-center mb-2">
-          <Badge tone={statusTone}>{election.status}</Badge>
-          {isOpen && <Badge tone="ok"><Clock3 size={11} /> {t('elections.closesIn', { defaultValue: 'closes in' })} {humanGap(untilClose)}</Badge>}
-          {!isOpen && !ended && untilOpen > 0 && (
-            <Badge tone="info"><Clock3 size={11} /> {t('elections.opensIn', { defaultValue: 'opens in' })} {humanGap(untilOpen)}</Badge>
-          )}
-          {hasVoted && <Badge tone="brand"><Lock size={11} /> {t('elections.yourVoteIn', { defaultValue: 'your ballot is sealed' })}</Badge>}
-          <span className="small text-muted ms-auto">
-            {t('elections.windowShort', {
-              defaultValue: '{{open}} → {{close}} ({{zone}})',
-              open: dateTime(election.start_at),
-              close: dateTime(election.end_at),
-              zone: election.timezone,
-            })}
-          </span>
-        </div>
-        <div className="small text-muted">
-          {t('elections.secretNote', { defaultValue: 'Your ballot is secret. The school records that you voted, and the tallies below come from all ballots together — nobody, including the administrators, can see who you chose.' })}
+      {/* ── BRANDED HERO BANNER WITH BALLOT ART & COUNTDOWN ──────────────── */}
+      <div
+        className="rounded-4 p-3 p-lg-4 text-white position-relative overflow-hidden shadow-sm"
+        style={{
+          background: `linear-gradient(120deg, ${brandColor} 0%, ${hexToRgba(brandColor, 0.85)} 62%, ${hexToRgba(brandColor, 0.72)} 100%)`,
+        }}
+      >
+        <div
+          aria-hidden="true"
+          className="position-absolute rounded-circle"
+          style={{ width: 260, height: 260, top: -90, right: -40, background: 'rgba(255,255,255,0.08)' }}
+        />
+
+        <div className="d-flex flex-wrap align-items-center justify-content-between gap-3 position-relative" style={{ zIndex: 2 }}>
+          <div className="d-flex align-items-center gap-3 min-width-0">
+            <div
+              className="rounded-4 d-none d-sm-flex align-items-center justify-content-center flex-shrink-0"
+              style={{ width: 72, height: 72, background: 'rgba(255,255,255,0.16)' }}
+            >
+              <svg width="48" height="48" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                <rect x="10" y="28" width="44" height="28" rx="6" fill="#ffffff" fillOpacity="0.92" />
+                <rect x="20" y="34" width="24" height="4" rx="2" fill={brandColor} fillOpacity="0.7" />
+                <rect x="23" y="10" width="18" height="24" rx="3" fill="#fde68a" stroke="#ffffff" strokeWidth="2" transform="rotate(-8 32 22)" />
+                <circle cx="32" cy="46" r="5" fill={brandColor} />
+                <path d="M29.8 46.2l1.6 1.5 3-3" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </div>
+            <div className="min-width-0">
+              <div className="d-flex flex-wrap align-items-center gap-2 mb-1">
+                <span className="badge rounded-pill bg-white bg-opacity-25 text-white fw-semibold px-2 py-1 text-uppercase" style={{ fontSize: 10.5 }}>
+                  {isOpen ? '● Voting Live' : election.status}
+                </span>
+                {hasVoted && (
+                  <span className="badge rounded-pill bg-success text-white fw-semibold px-2 py-1" style={{ fontSize: 10.5 }}>
+                    <Lock size={10} className="me-1" /> Ballot Sealed
+                  </span>
+                )}
+              </div>
+              <h1 className="h3 fw-bold mb-1 text-white">{election.title}</h1>
+              <div className="small text-white text-opacity-90">
+                {election.description || t('elections.voteSubtitle', { defaultValue: 'Choose one candidate per position — your vote stays strictly confidential.' })}
+              </div>
+            </div>
+          </div>
+
+          <div className="d-flex flex-wrap align-items-center gap-2 ms-auto">
+            <div
+              className="rounded-3 px-3 py-2 d-flex align-items-center gap-2"
+              style={{ background: 'rgba(255,255,255,0.16)', border: '1px solid rgba(255,255,255,0.22)' }}
+            >
+              <Calendar size={17} className="text-white" />
+              <div className="lh-sm">
+                <div className="text-white text-opacity-75" style={{ fontSize: 11 }}>Voting Window</div>
+                <div className="fw-semibold small text-white text-nowrap">
+                  {formatPeriodShort(election.start_at, election.end_at, i18n.language)}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-light rounded-3 px-3 py-2 fw-semibold d-inline-flex align-items-center gap-1 shadow-xs"
+              style={{ color: brandColor }}
+              onClick={view.reload}
+            >
+              <RefreshCw size={14} className={view.loading ? 'animate-spin' : ''} />
+              <span>{t('common.refresh', { defaultValue: 'Refresh' })}</span>
+            </button>
+          </div>
         </div>
       </div>
 
+      {/* KPI Cards */}
+      <StudentKpiStrip items={kpis} idPrefix="sel" />
+
+      {/* Live Countdown & Secret Ballot Notice */}
+      <div className="bg-white rounded-4 border p-3 p-lg-4 shadow-xs d-flex flex-wrap align-items-center justify-content-between gap-3">
+        <div className="d-flex align-items-start gap-2" style={{ maxWidth: 620 }}>
+          <span className="rounded-3 p-2 flex-shrink-0" style={{ background: hexToRgba(brandColor, 0.1), color: brandColor }}>
+            <ShieldCheck size={18} />
+          </span>
+          <div className="small text-muted">
+            <strong className="text-dark d-block">Secret Ballot Protection</strong>
+            {t('elections.secretNote', { defaultValue: 'Your ballot is anonymous. The school sees turnout counts only — nobody can ever see who you voted for.' })}
+          </div>
+        </div>
+
+        {(isOpen || (!isOpen && !ended && untilOpen > 0)) && (
+          <div className="d-flex align-items-center gap-2">
+            <span className="small fw-semibold text-muted me-1">
+              {isOpen ? 'Ends in:' : 'Opens in:'}
+            </span>
+            {[
+              [timerSplit.days, 'D'],
+              [timerSplit.hours, 'H'],
+              [timerSplit.minutes, 'M'],
+              [timerSplit.seconds, 'S'],
+            ].map(([val, unit]) => (
+              <div key={unit} className="rounded-3 border bg-light-subtle px-2 py-1 text-center" style={{ minWidth: 42 }}>
+                <span className="fw-bold text-dark tabular-nums">{val}</span>
+                <span className="text-muted ms-1" style={{ fontSize: 10.5 }}>{unit}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Status Alerts */}
       {election.status === 'paused' && (
-        <div className="alert alert-warning small d-flex gap-2 align-items-start">
+        <div className="alert alert-warning rounded-4 small d-flex gap-2 align-items-start mb-0">
           <ShieldCheck size={16} className="flex-shrink-0 mt-1" />
-          <div>{t('elections.pausedLearner', { defaultValue: 'Voting is paused by the school right now. The candidates are still shown — nothing you have read is lost, and the ballot reopens when they resume.' })}</div>
+          <div>{t('elections.pausedLearner', { defaultValue: 'Voting is paused temporarily by the school. Candidates remain visible and the ballot will reopen shortly.' })}</div>
         </div>
       )}
       {election.status === 'cancelled' && (
-        <div className="alert alert-danger small d-flex gap-2 align-items-start">
+        <div className="alert alert-danger rounded-4 small d-flex gap-2 align-items-start mb-0">
           <Ban size={16} className="flex-shrink-0 mt-1" />
           <div>
             <div className="fw-semibold">{t('elections.cancelledLearner', { defaultValue: 'This election was cancelled' })}</div>
@@ -213,119 +335,190 @@ export default function StudentElectionsPage() {
           </div>
         </div>
       )}
-
       {!isOpen && !ended && untilOpen > 0 && (
-        <div className="alert alert-info small d-flex gap-2 align-items-start">
+        <div className="alert alert-info rounded-4 small d-flex gap-2 align-items-start mb-0">
           <Clock3 size={16} className="flex-shrink-0 mt-1" />
           <div>
-            <div className="fw-semibold">
-              {t('elections.opensInTitle', { defaultValue: 'The ballot opens in {{gap}}', gap: humanGap(untilOpen) })}
-            </div>
-            <div>
-              {t('elections.notYetLearner', {
-                defaultValue: 'Read the candidates now. Choose your picks when the ballot opens at {{open}}, and this page unlocks on its own — you do not have to reload.',
-                open: dateTime(election.start_at),
-              })}
-            </div>
+            <div className="fw-semibold">Voting opens on {dateTime(election.start_at)}</div>
+            <div>Read candidate manifestos now; this page unlocks automatically when voting begins.</div>
           </div>
         </div>
       )}
-
       {!onVoterList && !hasVoted && (
-        <div className="alert alert-warning small d-flex gap-2 align-items-start">
+        <div className="alert alert-warning rounded-4 small d-flex gap-2 align-items-start mb-0">
           <Ban size={16} className="flex-shrink-0 mt-1" />
           <div>
-            <div className="fw-semibold">{t('elections.notOnRollTitle', { defaultValue: 'Your name is not on the voter list for this election' })}</div>
-            <div>{t('elections.notOnRoll', { defaultValue: 'The school can only accept a ballot from a learner whose enrolment is active in this school. Tell an administrator so your record can be checked — the candidates above stay readable to you either way.' })}</div>
+            <div className="fw-semibold">{t('elections.notOnRollTitle', { defaultValue: 'Your name is not on the voter roll for this election' })}</div>
+            <div>{t('elections.notOnRoll', { defaultValue: 'Contact your school administrator if your student enrolment needs to be updated.' })}</div>
           </div>
         </div>
       )}
 
-      <WinnersBanner results={results} visible={data.rankings_visible && election.status === 'closed' && election.results_published} t={t} />
+      {/* Sealed Confirmation Card */}
+      {hasVoted && (
+        <div className="bg-white rounded-4 border border-success-subtle p-4 text-center shadow-xs">
+          <div className="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle mb-2" style={{ width: 56, height: 56 }}>
+            <CheckCircle2 size={28} className="text-success" />
+          </div>
+          <div className="h5 fw-bold text-dark mb-1">{t('elections.thankYou', { defaultValue: 'Your ballot is sealed and recorded' })}</div>
+          <div className="small text-muted">
+            {t('elections.sealedAt', { defaultValue: 'Submitted {{at}}. Only aggregate totals are kept.', at: dateTime(myBallot?.submitted_at) })}
+          </div>
+        </div>
+      )}
+
+      <WinnersBanner results={results} visible={data.rankings_visible && election.status === 'closed' && election.results_published} brandColor={brandColor} t={t} />
 
       {ended && !(data.rankings_visible && results.length) && (
-        <div className="alert alert-secondary small d-flex gap-2 align-items-start">
+        <div className="alert alert-secondary rounded-4 small d-flex gap-2 align-items-start mb-0">
           <Flag size={16} className="flex-shrink-0 mt-1" />
-          <div>{election.status === 'cancelled' ? t('elections.cancelledBallot', { defaultValue: 'This election was cancelled, so no ballot can be accepted.' }) : t('elections.ended', { defaultValue: ENDED_MESSAGE })}</div>
+          <div>{election.status === 'cancelled' ? t('elections.cancelledBallot', { defaultValue: 'This election was cancelled.' }) : t('elections.ended', { defaultValue: ENDED_MESSAGE })}</div>
         </div>
       )}
 
-      {candidates.length === 0 && (
-        <EmptyState
-          icon={Megaphone}
-          title={t('elections.noCandidatesYet', { defaultValue: 'No candidate has been published yet' })}
-          hint={t('elections.noCandidatesYetHint', { defaultValue: 'Learners only see candidates the school has approved and published. Check back closer to the voting window.' })}
-        />
-      )}
-
-      {candidates.length > 0 && (
-        <>
-          <div className="d-flex justify-content-between align-items-center gap-2 mb-2 flex-wrap">
-            <div className="fw-semibold d-flex align-items-center gap-2">
-              <Users size={16} /> {t('elections.meetCandidates', { defaultValue: 'The candidates' })}
-            </div>
-            {canVote && (
-              <div className="small text-muted">
-                {t('elections.pickOneEach', { defaultValue: 'Choose one learner for each seat, then confirm.' })}
-              </div>
-            )}
-          </div>
-
+      {candidates.length === 0 ? (
+        <div className="bg-white rounded-4 border p-4 shadow-xs">
+          <EmptyState
+            icon={Megaphone}
+            title={t('elections.noCandidatesYet', { defaultValue: 'No candidates published yet' })}
+            hint={t('elections.noCandidatesYetHint', { defaultValue: 'Check back once approved candidates are published.' })}
+          />
+        </div>
+      ) : (
+        <div className="d-grid gap-3">
           {byPosition.map(({ position, rows }) => (
-            <div key={position.id} className="mb-4">
-              <div className="elections-position-heading">
-                {t('elections.positionCandidates', {
-                  defaultValue: '{{position}} candidates',
-                  position: position.position_name || t('elections.seatFallback', { defaultValue: 'this seat' }),
-                })}
+            <section key={position.id} className="bg-white rounded-4 border p-3 p-lg-4 shadow-xs">
+              <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 pb-3 mb-3 border-bottom">
+                <div className="d-flex align-items-center gap-2">
+                  <Trophy size={18} style={{ color: '#d97706' }} />
+                  <h2 className="h6 fw-bold mb-0 text-dark">{position.position_name}</h2>
+                </div>
+                <span className="badge rounded-pill bg-light text-dark border">
+                  {rows.length} candidate{rows.length === 1 ? '' : 's'}
+                </span>
               </div>
+
               {rows.length === 0 ? (
-                <div className="small text-muted mb-2">{t('elections.noStanding', { defaultValue: 'No one is standing for this seat yet.' })}</div>
+                <div className="small text-muted">{t('elections.noStanding', { defaultValue: 'No one is standing for this seat yet.' })}</div>
               ) : (
-                <div className="candidate-card-grid">
-                  {rows.map((row) => (
-                    <CandidateCard
-                      key={row.id}
-                      row={row}
-                      selectable={canVote}
-                      selected={selected[position.id] === row.id}
-                      onSelect={() => setSelected((current) => ({ ...current, [position.id]: row.id }))}
-                      onProfile={() => setProfile({ row, position })}
-                      votes={results.find((r) => r.position_id === position.id)?.candidates.find((c) => c.candidate_id === row.id) || null}
-                      showVotes={Boolean(data.rankings_visible)}
-                      t={t}
-                    />
-                  ))}
+                <div className="row g-3">
+                  {rows.map((row, idx) => {
+                    const isPicked = selected[position.id] === row.id;
+                    const voteStats = results.find((r) => r.position_id === position.id)?.candidates.find((c) => c.candidate_id === row.id) || null;
+                    return (
+                      <div key={row.id} className="col-12 col-md-6 col-xl-4">
+                        <div
+                          role={canVote ? 'button' : undefined}
+                          tabIndex={canVote ? 0 : -1}
+                          onKeyDown={(e) => { if (canVote && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setSelected((c) => ({ ...c, [position.id]: row.id })); } }}
+                          onClick={canVote ? () => setSelected((c) => ({ ...c, [position.id]: row.id })) : undefined}
+                          className="rounded-4 border p-3 h-100 d-flex flex-column justify-content-between bg-white"
+                          style={{
+                            borderColor: isPicked ? brandColor : undefined,
+                            boxShadow: isPicked ? `0 0 0 2px ${hexToRgba(brandColor, 0.22)}` : undefined,
+                            background: isPicked ? hexToRgba(brandColor, 0.03) : '#ffffff',
+                            cursor: canVote ? 'pointer' : 'default',
+                          }}
+                        >
+                          <div>
+                            <div className="d-flex align-items-start gap-3 mb-2">
+                              <div
+                                className="rounded-circle overflow-hidden d-flex align-items-center justify-content-center flex-shrink-0 border"
+                                style={{ width: 64, height: 64, background: hexToRgba(brandColor, 0.1), color: brandColor }}
+                              >
+                                {row.photograph_url ? (
+                                  <img src={row.photograph_url} alt={row.full_name} className="w-100 h-100 object-fit-cover" />
+                                ) : (
+                                  <span className="fw-bold fs-5">{initialsOf(row.full_name)}</span>
+                                )}
+                              </div>
+                              <div className="min-width-0 flex-grow-1">
+                                <div className="d-flex justify-content-between align-items-start gap-2">
+                                  <div className="fw-bold text-dark text-truncate">{row.full_name}</div>
+                                  <span className="badge rounded-pill text-bg-light border" style={{ fontSize: 10.5 }}>#{idx + 1}</span>
+                                </div>
+                                <div className="small text-muted">
+                                  {[row.class_name, row.gender].filter(Boolean).join(' · ') || 'Student Candidate'}
+                                </div>
+                                {row.campaign_title && (
+                                  <div className="small fst-italic fw-medium mt-1" style={{ color: brandColor }}>
+                                    “{row.campaign_title}”
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {row.introduction && (
+                              <p className="small text-muted mb-2" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                                {row.introduction}
+                              </p>
+                            )}
+
+                            {(row.manifestos || []).length > 0 && (
+                              <ul className="small text-muted ps-3 mb-2">
+                                {row.manifestos.slice(0, 2).map((pt, i) => <li key={i}>{pt}</li>)}
+                              </ul>
+                            )}
+
+                            {Boolean(data.rankings_visible) && voteStats && (
+                              <div className="rounded-3 bg-light-subtle border p-2 mb-2 small d-flex justify-content-between">
+                                <span className="fw-bold text-dark">{voteStats.votes} votes</span>
+                                <span className="fw-semibold" style={{ color: brandColor }}>{voteStats.percentage}%</span>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="d-flex align-items-center justify-content-between gap-2 pt-2 border-top">
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-light border rounded-3 fw-semibold d-inline-flex align-items-center gap-1"
+                              onClick={(e) => { e.stopPropagation(); setProfile({ row, position }); }}
+                            >
+                              <Eye size={13} style={{ color: brandColor }} />
+                              <span>{t('elections.viewFullProfile', { defaultValue: 'Manifesto & Bio' })}</span>
+                            </button>
+
+                            {canVote && (
+                              <span
+                                className={`badge rounded-pill px-3 py-2 fw-semibold ${isPicked ? 'text-white' : 'bg-light text-dark border'}`}
+                                style={isPicked ? { background: brandColor } : undefined}
+                              >
+                                {isPicked ? '✓ Selected' : 'Select'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
-            </div>
+            </section>
           ))}
-        </>
+        </div>
       )}
 
       {canVote && (
-        <div className="elections-ballot-bar">
-          <div className="min-width-0">
-            <div className="fw-semibold small">
+        <div
+          className="rounded-4 border p-3 p-lg-4 bg-white shadow-sm d-flex flex-wrap align-items-center justify-content-between gap-3 sticky-bottom"
+          style={{ borderColor: hexToRgba(brandColor, 0.35), zIndex: 10 }}
+        >
+          <div>
+            <div className="fw-bold text-dark">
               {t('elections.answeredSeats', { defaultValue: '{{done}} of {{total}} seats chosen', done: answered, total: positions.length })}
             </div>
-            <div className="small text-muted">{t('elections.oneVoteOnly', { defaultValue: 'Once confirmed, a ballot cannot be changed — each learner votes once.' })}</div>
+            <div className="small text-muted">{t('elections.oneVoteOnly', { defaultValue: 'Once confirmed, your ballot cannot be changed — every student votes once.' })}</div>
           </div>
-          <button type="button" className="btn btn-primary btn-sm d-inline-flex align-items-center gap-1" disabled={!complete} onClick={() => setReviewOpen(true)}>
-            <Vote size={14} /> {t('elections.reviewBallot', { defaultValue: 'Review my ballot' })}
+          <button
+            type="button"
+            className="btn text-white rounded-3 px-4 py-2 fw-semibold d-inline-flex align-items-center gap-2 shadow-xs"
+            style={{ background: complete ? brandColor : '#94a3b8' }}
+            disabled={!complete}
+            onClick={() => setReviewOpen(true)}
+          >
+            <Vote size={16} />
+            <span>{t('elections.reviewBallot', { defaultValue: 'Review & Cast My Ballot' })}</span>
           </button>
-        </div>
-      )}
-
-      {hasVoted && (
-        <div className="card-soft p-4 mb-3 text-center">
-          <div className="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle mb-2" style={{ width: 52, height: 52 }}>
-            <CheckCircle2 size={26} className="text-success" />
-          </div>
-          <div className="fw-semibold">{t('elections.thankYou', { defaultValue: 'Your ballot is recorded' })}</div>
-          <div className="small text-muted mt-1">
-            {t('elections.sealedAt', { defaultValue: 'Submitted {{at}}. It is sealed — the school keeps the count, not your choices.', at: dateTime(myBallot?.submitted_at) })}
-          </div>
         </div>
       )}
 
@@ -341,35 +534,41 @@ export default function StudentElectionsPage() {
       )}
 
       {!data.rankings_visible && !ended && (
-        <div className="alert alert-light border small d-flex gap-2 align-items-start">
-          <Eye size={15} className="flex-shrink-0 mt-1" />
-          <div>{t('elections.resultsLater', { defaultValue: 'Counts stay hidden from learners until the school publishes the results.' })}</div>
+        <div className="alert alert-light rounded-4 border small d-flex gap-2 align-items-center mb-0">
+          <Eye size={15} style={{ color: brandColor }} />
+          <span>{t('elections.resultsLater', { defaultValue: 'Live tallies remain hidden until the school publishes the official results.' })}</span>
         </div>
       )}
 
-      {profile && <ProfileModal state={profile} onClose={() => setProfile(null)} t={t} />}
+      {profile && <ProfileModal state={profile} brandColor={brandColor} onClose={() => setProfile(null)} t={t} />}
 
       {reviewOpen && (
-        <Modal open onClose={() => (busy ? null : setReviewOpen(false))} size="md" icon={ShieldCheck}
-          title={t('elections.reviewTitle', { defaultValue: 'Check your ballot before you confirm' })}
-          subtitle={t('elections.reviewHint', { defaultValue: 'This is the last look. A confirmed ballot is sealed and cannot be changed by you or by the school.' })}
+        <Modal
+          open
+          onClose={() => (busy ? null : setReviewOpen(false))}
+          size="md"
+          icon={ShieldCheck}
+          title={t('elections.reviewTitle', { defaultValue: 'Confirm your secret ballot' })}
+          subtitle={t('elections.reviewHint', { defaultValue: 'A confirmed ballot is sealed permanently and cannot be changed.' })}
           footer={(
             <>
               <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy} onClick={() => setReviewOpen(false)}>
                 <X size={14} className="me-1" /> {t('common.cancel')}
               </button>
-              <button type="button" className="btn btn-sm btn-primary d-inline-flex align-items-center gap-1" disabled={busy || !complete} onClick={cast}>
-                {busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} {t('elections.confirmBallot', { defaultValue: 'Confirm and cast my ballot' })}
+              <button type="button" className="btn btn-sm text-white d-inline-flex align-items-center gap-1" style={{ background: brandColor }} disabled={busy || !complete} onClick={cast}>
+                {busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                <span>{t('elections.confirmBallot', { defaultValue: 'Confirm and Cast Ballot' })}</span>
               </button>
             </>
-          )}>
+          )}
+        >
           {positions.map((position) => {
             const chosen = candidates.find((c) => c.id === selected[position.id]);
             return (
               <div key={position.id} className="d-flex justify-content-between align-items-start gap-3 py-2 border-bottom">
-                <div className="small text-muted">{position.position_name}</div>
+                <div className="small text-muted fw-semibold">{position.position_name}</div>
                 <div className="text-end">
-                  <div className="fw-semibold">{chosen?.full_name || '—'}</div>
+                  <div className="fw-bold text-dark">{chosen?.full_name || '—'}</div>
                   <div className="small text-muted">{chosen?.campaign_title || chosen?.class_name || ''}</div>
                 </div>
               </div>
@@ -377,98 +576,50 @@ export default function StudentElectionsPage() {
           })}
         </Modal>
       )}
-    </>
-  );
-}
-
-function CandidateCard({ row, selectable, selected, onSelect, onProfile, votes, showVotes, t }) {
-  const shortIntro = String(row.introduction || '').slice(0, 120);
-  return (
-    <div className={`candidate-card ${selected ? 'is-selected' : ''}`} role={selectable ? 'button' : undefined} tabIndex={selectable ? 0 : -1}
-      onKeyDown={(e) => { if (selectable && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onSelect(); } }}
-      onClick={selectable ? onSelect : undefined}>
-      <div className="d-flex gap-3 align-items-start">
-        <div className="avatar lg flex-shrink-0">
-          {row.photograph_url ? <img src={row.photograph_url} alt="" /> : initials(row.full_name)}
-        </div>
-        <div className="min-width-0 flex-grow-1">
-          <div className="fw-semibold text-truncate">{row.full_name}</div>
-          <div className="small text-muted">
-            {[row.class_name, row.gender].filter(Boolean).join(' · ') || t('elections.classUnknown', { defaultValue: 'class not recorded' })}
-          </div>
-        </div>
-        {selectable && (
-          <span className={`elections-radio ${selected ? 'is-on' : ''}`} aria-hidden="true">
-            {selected ? <CheckCircle2 size={18} /> : <CirclePlaceholder />}
-          </span>
-        )}
-      </div>
-
-      {row.campaign_title && (
-        <div className="elections-campaign-title mt-2">
-          <Megaphone size={13} /> {row.campaign_title}
-        </div>
-      )}
-      {shortIntro && <div className="small text-muted mt-2 elections-clamp">{shortIntro}{String(row.introduction || '').length > 120 ? '…' : ''}</div>}
-
-      {(row.manifestos || []).length > 0 && (
-        <ul className="elections-manifesto mt-2">
-          {row.manifestos.slice(0, 2).map((point, index) => <li key={index}>{point}</li>)}
-          {row.manifestos.length > 2 && <li className="text-muted">{t('elections.morePromises', { defaultValue: '+{{n}} more in the full profile', n: row.manifestos.length - 2 })}</li>}
-        </ul>
-      )}
-
-      {showVotes && votes && (
-        <div className="d-flex justify-content-between align-items-center mt-2 small">
-          <span className="fw-semibold tabular-nums">{votes.votes} {t('elections.votes', { defaultValue: 'votes' })}</span>
-          <span className="tabular-nums text-muted">{votes.percentage}%</span>
-        </div>
-      )}
-
-      <button type="button" className="btn btn-sm btn-outline-secondary w-100 mt-2 d-inline-flex align-items-center justify-content-center gap-1" onClick={(e) => { e.stopPropagation(); onProfile(); }}>
-        <Eye size={14} /> {t('elections.viewFullProfile', { defaultValue: 'View full profile' })}
-      </button>
     </div>
   );
 }
 
-function CirclePlaceholder() {
-  return <span className="elections-radio-empty" aria-hidden="true" />;
-}
-
-function ProfileModal({ state, onClose, t }) {
+function ProfileModal({ state, brandColor, onClose, t }) {
   const { row, position } = state;
   return (
-    <Modal open onClose={onClose} size="md" icon={Award} title={row.full_name} subtitle={`${position.position_name} · ${row.class_name || t('elections.classUnknown', { defaultValue: 'class not recorded' })}`}
-      footer={<button type="button" className="btn btn-sm btn-primary" onClick={onClose}>{t('common.close')}</button>}>
+    <Modal
+      open
+      onClose={onClose}
+      size="md"
+      icon={Award}
+      title={row.full_name}
+      subtitle={`${position.position_name} · ${row.class_name || 'Student Candidate'}`}
+      footer={<button type="button" className="btn btn-sm text-white" style={{ background: brandColor }} onClick={onClose}>{t('common.close')}</button>}
+    >
       <div className="d-flex gap-3 align-items-center mb-3">
-        <div className="avatar lg">{row.photograph_url ? <img src={row.photograph_url} alt="" /> : initials(row.full_name)}</div>
+        <div className="rounded-circle overflow-hidden d-flex align-items-center justify-content-center border flex-shrink-0" style={{ width: 68, height: 68, background: hexToRgba(brandColor, 0.1), color: brandColor }}>
+          {row.photograph_url ? <img src={row.photograph_url} alt="" className="w-100 h-100 object-fit-cover" /> : <span className="fw-bold fs-4">{initialsOf(row.full_name)}</span>}
+        </div>
         <div className="small text-muted">
           <div>{[row.class_name, row.gender].filter(Boolean).join(' · ')}</div>
-          {row.campaign_title && <div className="fw-semibold text-body mt-1">{row.campaign_title}</div>}
+          {row.campaign_title && <div className="fw-semibold fst-italic mt-1" style={{ color: brandColor }}>“{row.campaign_title}”</div>}
         </div>
       </div>
-
       {row.introduction && (
         <>
-          <div className="fw-semibold small mb-1">{t('elections.aboutCandidate', { defaultValue: 'About this candidate' })}</div>
-          <div className="small text-muted mb-3" style={{ whiteSpace: 'pre-line' }}>{row.introduction}</div>
+          <div className="fw-bold small text-uppercase text-muted mb-1">{t('elections.aboutCandidate', { defaultValue: 'About Candidate' })}</div>
+          <div className="small text-dark mb-3" style={{ whiteSpace: 'pre-line' }}>{row.introduction}</div>
         </>
       )}
-
-      <div className="fw-semibold small mb-1">{t('elections.manifesto', { defaultValue: 'Campaign promises' })}</div>
-      {(row.manifestos || []).length
-        ? (
-          <ol className="elections-manifesto-list">
-            {row.manifestos.map((point, index) => <li key={index}>{point}</li>)}
-          </ol>
-        )
-        : <div className="small text-muted">{t('elections.noManifesto', { defaultValue: 'This candidate has not published any points yet.' })}</div>}
+      <div className="fw-bold small text-uppercase text-muted mb-1">{t('elections.manifesto', { defaultValue: 'Campaign Promises' })}</div>
+      {(row.manifestos || []).length ? (
+        <ol className="small ps-3 mb-0 d-grid gap-1">
+          {row.manifestos.map((point, index) => <li key={index}>{point}</li>)}
+        </ol>
+      ) : (
+        <div className="small text-muted">{t('elections.noManifesto', { defaultValue: 'No campaign promises published yet.' })}</div>
+      )}
     </Modal>
   );
 }
 
-function WinnersBanner({ results, visible, t }) {
+function WinnersBanner({ results, visible, brandColor, t }) {
   if (!visible) return null;
   const winners = results.map((position) => {
     const leader = position.candidates.find((c) => c.status === 'winner');
@@ -477,38 +628,39 @@ function WinnersBanner({ results, visible, t }) {
   });
   if (!winners.some((w) => w.leader || w.tied.length)) return null;
   return (
-    <div className="card-soft p-3 mb-3">
-      <div className="fw-semibold d-flex align-items-center gap-2 mb-2"><Trophy size={16} /> {t('elections.electedOfficers', { defaultValue: 'The elected student council' })}</div>
+    <div className="bg-white rounded-4 border p-3 p-lg-4 shadow-xs">
+      <div className="fw-bold d-flex align-items-center gap-2 mb-3 text-dark">
+        <Trophy size={18} style={{ color: '#d97706' }} />
+        <span>{t('elections.electedOfficers', { defaultValue: 'Elected Student Council Officers' })}</span>
+      </div>
       <div className="row g-3">
         {winners.map(({ position, leader, tied }) => (
           <div className="col-12 col-md-6" key={position.position_id}>
             {leader ? (
-              <div className="elections-winner">
-                <div className="avatar lg flex-shrink-0">
-                  {leader.photograph_url ? <img src={leader.photograph_url} alt="" /> : initials(leader.full_name)}
+              <div className="rounded-4 border p-3 d-flex align-items-center gap-3" style={{ background: hexToRgba(brandColor, 0.05) }}>
+                <div className="rounded-circle overflow-hidden d-flex align-items-center justify-content-center border flex-shrink-0" style={{ width: 52, height: 52, background: '#fff', color: brandColor }}>
+                  {leader.photograph_url ? <img src={leader.photograph_url} alt="" className="w-100 h-100 object-fit-cover" /> : <span className="fw-bold">{initialsOf(leader.full_name)}</span>}
                 </div>
                 <div className="min-width-0">
                   <div className="small text-muted">{position.position_name}</div>
-                  <div className="fw-semibold">{leader.full_name}</div>
+                  <div className="fw-bold text-dark">{leader.full_name}</div>
                   <div className="small text-muted">
                     {leader.class_name ? `${leader.class_name} · ` : ''}
-                    {t('elections.winnerTally', { defaultValue: '{{votes}} votes ({{pct}}%)', votes: leader.votes, pct: leader.percentage })}
+                    {leader.votes} votes ({leader.percentage}%)
                   </div>
                 </div>
-                <Badge tone="ok" className="ms-auto"><Award size={11} /> {t('elections.electedFinal', { defaultValue: 'ELECTED' })}</Badge>
+                <Badge tone="ok" className="ms-auto"><Award size={11} /> ELECTED</Badge>
               </div>
             ) : tied.length ? (
-              <div className="elections-winner is-tied">
-                <div className="min-width-0">
+              <div className="rounded-4 border border-warning p-3 d-flex align-items-center justify-content-between gap-2 bg-warning-subtle">
+                <div>
                   <div className="small text-muted">{position.position_name}</div>
-                  <div className="fw-semibold">{t('elections.tieTitle', { defaultValue: 'No winner yet — the seats are tied' })}</div>
+                  <div className="fw-bold text-dark">Seat Tied</div>
                   <div className="small text-muted">{tied.map((c) => `${c.full_name} (${c.votes})`).join(' · ')}</div>
                 </div>
-                <Badge tone="warn" className="ms-auto">{t('elections.tied', { defaultValue: 'TIED' })}</Badge>
+                <Badge tone="warn">TIED</Badge>
               </div>
-            ) : (
-              <div className="small text-muted">{position.position_name}: {t('elections.noValidVotes', { defaultValue: 'no valid votes recorded' })}</div>
-            )}
+            ) : null}
           </div>
         ))}
       </div>

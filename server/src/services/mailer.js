@@ -30,7 +30,14 @@ export async function sendMail({ to, subject, html, template, variables = {} }) 
     html = html || rendered.body;
   }
   if (!env.emailProvider) {
-    console.log(`\n[email:disabled] to=${to} subject="${subject}"\n${html}\n`);
+    // Redact plaintext temporary passwords from console output so credentials are never dumped to logs.
+    let safeHtml = String(html || '')
+      .replace(/(First password:\s*)([^<\n\r]+)/gi, '$1[REDACTED]')
+      .replace(/(Password:\s*)([^<\n\r]+)/gi, '$1[REDACTED]');
+    if (variables?.password) {
+      safeHtml = safeHtml.split(String(variables.password)).join('[REDACTED]');
+    }
+    console.log(`\n[email:disabled] to=${to} subject="${subject}"\n${safeHtml}\n`);
     return { sent: false, reason: 'no_email_provider_configured' };
   }
   // Provider integration point (kept explicit — requires credentials).

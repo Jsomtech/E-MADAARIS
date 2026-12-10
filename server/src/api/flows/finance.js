@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { requireDb } from '../../config/supabase.js';
 import { ApiError } from '../../middleware/error.js';
-import { requirePermission } from '../../middleware/rbac.js';
+import { requireFeature, requirePermission } from '../../middleware/rbac.js';
 import { audit } from '../../services/audit.js';
 import { visibleStudentIds, isPortalOnly } from '../../services/scopes.js';
 import { assertSchoolRefs } from '../../services/tenantRefs.js';
@@ -10,6 +10,7 @@ import { monthlyFeeSchemaReady } from '../../services/schemaSupport.js';
 import { notify, notifyLater, alertUsers, householdsByStudent } from '../../services/notify.js';
 
 export const financeRouter = Router();
+financeRouter.use(requireFeature('finance'));
 
 /**
  * The accounts a money message about one learner should reach: the learner's own login and every
@@ -118,6 +119,7 @@ financeRouter.post('/payments', requirePermission('finance.create'), async (req,
       amount: z.coerce.number().positive(),
       payment_method: z.enum(['cash', 'mobile_money', 'bank', 'other']).default('cash'),
       provider_reference: z.string().trim().max(120).optional(),
+      paid_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       invoice_id: z.string().uuid().nullable().optional(),
       note: z.string().trim().max(500).optional(),
       allocations: z.array(z.object({ fee_assignment_id: z.string().uuid(), amount: money.positive() })).optional(),
@@ -173,6 +175,7 @@ financeRouter.post('/payments', requirePermission('finance.create'), async (req,
       school_id: schoolId, student_id: body.student_id, invoice_id: body.invoice_id || null,
       transaction_reference, amount: round(body.amount), currency: req.auth.school?.currency || 'SOS',
       payment_method: body.payment_method, provider_reference: body.provider_reference,
+      ...(body.paid_at ? { paid_at: `${body.paid_at}T12:00:00.000Z` } : {}),
       status: 'successful', note: body.note, received_by: req.auth.userId,
     }).select().single();
     if (pe) throw new ApiError(500, pe.message);
@@ -641,6 +644,7 @@ financeRouter.post('/monthly/collect', requirePermission('finance.create'), asyn
       amount: z.coerce.number().positive().optional(),
       payment_method: z.enum(['cash', 'mobile_money', 'bank', 'other']).default('cash'),
       provider_reference: z.string().trim().max(120).optional(),
+      paid_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       note: z.string().trim().max(500).optional(),
     }).parse(req.body);
 
@@ -685,6 +689,7 @@ financeRouter.post('/monthly/collect', requirePermission('finance.create'), asyn
         school_id: schoolId, student_id: studentId, transaction_reference,
         amount: value, currency, payment_method: body.payment_method,
         provider_reference: body.provider_reference || null,
+        ...(body.paid_at ? { paid_at: `${body.paid_at}T12:00:00.000Z` } : {}),
         note: body.note || null, status: 'successful', received_by: req.auth.userId,
         period_month: body.month,
       }).select().single();
@@ -817,5 +822,247 @@ financeRouter.post('/clearances/:id/verify', requirePermission('finance.approve'
     if (!data) throw new ApiError(404, 'Clearance not found');
     await audit(req, { module: 'finance', action: `clearance_${action}ed`, recordId: data.id });
     res.json({ data });
+  } catch (e) { next(e); }
+});
+
+// ── Dashboard analytics helpers (exported cleanly for unit tests) ──────────────
+export function computeFinanceDashboard({
+  yearTarget = new Date().getFullYear(),
+  currentMonth = thisMonth(),
+  students = [],
+  classes = [],
+  monthlyFees = [],
+  assignments = [],
+  payments = [],
+}) {
+  const validPayments = (payments || []).filter((p) => !p.reversed && p.status !== 'failed');
+  const totalStudents = students.length;
+  const studentClassMap = new Map(students.map((s) => [s.id, s.class_id]));
+  const classMap = new Map(classes.map((c) => [c.id, c.name]));
+
+  // Monthly register ledger cards (safe when monthlyFees is empty)
+  const monthlyTotals = monthlyFeeCardTotals({
+    year: yearTarget,
+    currentMonth,
+    students,
+    fees: monthlyFees,
+    payments: validPayments,
+  });
+
+  // One-off assignment ledger totals (invoice fees)
+  const assignExpected = round(assignments.reduce((s, a) => s + Math.max(0, Number(a.amount || 0) - Number(a.discount || 0)), 0));
+  const assignPaid = round(assignments.reduce((s, a) => s + Number(a.paid_amount || 0), 0));
+  const assignOutstanding = Math.max(0, round(assignExpected - assignPaid));
+
+  const collected = round(validPayments.reduce((s, p) => s + Number(p.amount || 0), 0));
+  const outstanding = round(monthlyTotals.pending + monthlyTotals.overdue + assignOutstanding);
+  const totalExpected = round(collected + outstanding);
+  const collectionRate = totalExpected > 0
+    ? Math.min(100, Math.round((collected / totalExpected) * 100))
+    : (collected > 0 ? 100 : 0);
+
+  // Per-student fee status counts (paid / pending / overdue)
+  const feeByClass = new Map(monthlyFees.map((f) => [f.class_id, round(f.amount)]));
+  const paidThisMonthByStu = new Map();
+  const openedMonths = new Set();
+  const paidAnyEarlierByStu = new Map();
+
+  for (const p of validPayments) {
+    const m = String(p.period_month || '');
+    if (m === currentMonth) {
+      paidThisMonthByStu.set(p.student_id, round((paidThisMonthByStu.get(p.student_id) || 0) + Number(p.amount || 0)));
+    } else if (m.startsWith(`${yearTarget}-`) && m < currentMonth) {
+      openedMonths.add(m);
+      paidAnyEarlierByStu.set(`${m}|${p.student_id}`, round((paidAnyEarlierByStu.get(`${m}|${p.student_id}`) || 0) + Number(p.amount || 0)));
+    }
+  }
+
+  const assignDueByStu = new Map();
+  for (const a of assignments) {
+    if (a.status === 'paid' || a.status === 'waived') continue;
+    const due = Math.max(0, round(Number(a.amount || 0) - Number(a.discount || 0) - Number(a.paid_amount || 0)));
+    if (due > 0) assignDueByStu.set(a.student_id, round((assignDueByStu.get(a.student_id) || 0) + due));
+  }
+
+  let paidStudents = 0;
+  let pendingStudents = 0;
+  let overdueStudents = 0;
+
+  for (const s of students) {
+    const fee = feeByClass.get(s.class_id);
+    const hasEarlierDebt = [...openedMonths].some((m) => (fee != null && (paidAnyEarlierByStu.get(`${m}|${s.id}`) || 0) < fee));
+    const currentMonthDebt = fee != null ? Math.max(0, round(fee - (paidThisMonthByStu.get(s.id) || 0))) : 0;
+    const assignDebt = assignDueByStu.get(s.id) || 0;
+
+    if (hasEarlierDebt) overdueStudents += 1;
+    else if (currentMonthDebt > 0 || assignDebt > 0) pendingStudents += 1;
+    else paidStudents += 1;
+  }
+
+  // Monthly collected vs expected bar/line series (last 6 months ending at currentMonth)
+  const [cy, cm] = String(currentMonth).split('-').map(Number);
+  const monthlySeries = [];
+  for (let offset = 5; offset >= 0; offset -= 1) {
+    const d = new Date(Date.UTC(cy || yearTarget, (cm || 1) - 1 - offset, 1));
+    const key = `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}`;
+    const label = d.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' });
+    const monthPayments = validPayments.filter((p) => String(p.period_month || p.paid_at || '').slice(0, 7) === key);
+    const col = round(monthPayments.reduce((acc, p) => acc + Number(p.amount || 0), 0));
+    const expectedMonth = round(students.reduce((acc, stu) => acc + (feeByClass.get(stu.class_id) || 0), 0));
+    monthlySeries.push({
+      key,
+      label,
+      collected: col,
+      outstanding: expectedMonth > 0 ? Math.max(0, round(expectedMonth - col)) : 0,
+    });
+  }
+
+  // Share by class
+  const byClassTotals = new Map();
+  for (const p of validPayments) {
+    const cid = p.students?.class_id || studentClassMap.get(p.student_id) || null;
+    const label = p.students?.classes?.name || (cid ? classMap.get(cid) : null) || 'General';
+    byClassTotals.set(label, round((byClassTotals.get(label) || 0) + Number(p.amount || 0)));
+  }
+  const byClass = [...byClassTotals.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([name, amount]) => ({
+      name,
+      amount,
+      percent: collected > 0 ? Math.round((amount / collected) * 100) : 0,
+    }));
+
+  return {
+    stats: {
+      totalStudents,
+      collected,
+      outstanding,
+      collectionRate,
+      paidStudents,
+      pendingStudents,
+      overdueStudents,
+    },
+    monthlySeries,
+    byClass,
+  };
+}
+
+// --- Unified Fee Management & Fee Record dashboard endpoint ---
+financeRouter.get('/dashboard', requirePermission('finance.view'), async (req, res, next) => {
+  try {
+    if (isPortalOnly(req.auth)) throw new ApiError(403, 'Not available in the student/parent portal');
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+    const hasMonthly = await monthlyFeeSchemaReady();
+
+    const now = new Date();
+    const yearNow = Number(req.query.year) || now.getFullYear();
+    const currentMonth = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
+
+    const [
+      studentsRes, classesRes, feesRes, assignsRes, paymentsRes,
+      catsRes, structsRes, yearRes,
+    ] = await Promise.all([
+      supabase.from('students')
+        .select('id, full_name, admission_number, photo_url, class_id, classes(id, name), sections(name)')
+        .eq('school_id', schoolId).eq('status', 'active').order('full_name').limit(5000),
+      supabase.from('classes').select('id, name, level').eq('school_id', schoolId).order('level', { ascending: true }),
+      hasMonthly
+        ? supabase.from('class_monthly_fees').select('id, class_id, amount, currency').eq('school_id', schoolId)
+        : Promise.resolve({ data: [] }),
+      supabase.from('student_fee_assignments')
+        .select('id, student_id, fee_structure_id, amount, discount, paid_amount, status, created_at, students(full_name, admission_number, classes(name)), fee_structures(id, due_date, academic_year_id, fee_categories(name))')
+        .eq('school_id', schoolId).order('created_at', { ascending: false }).limit(5000),
+      supabase.from('fee_payments')
+        .select('id, student_id, amount, currency, payment_method, provider_reference, transaction_reference, status, reversed, period_month, paid_at, note, students(id, full_name, admission_number, photo_url, class_id, classes(name))')
+        .eq('school_id', schoolId).order('paid_at', { ascending: false }).limit(5000),
+      supabase.from('fee_categories').select('id, name, description, is_examination_fee').eq('school_id', schoolId).order('name'),
+      supabase.from('fee_structures')
+        .select('id, category_id, academic_year_id, term_id, class_id, amount, due_date, is_active, fee_categories(name), classes(name), academic_years(name), terms(name)')
+        .eq('school_id', schoolId).order('created_at', { ascending: false }),
+      supabase.from('academic_years').select('id, name, start_date, end_date').eq('school_id', schoolId).eq('is_current', true).maybeSingle(),
+    ]);
+
+    const students = studentsRes.data || [];
+    const classes = classesRes.data || [];
+    const monthlyFees = feesRes.data || [];
+    const assignments = assignsRes.data || [];
+    const payments = paymentsRes.data || [];
+
+    const dash = computeFinanceDashboard({
+      yearTarget: yearNow,
+      currentMonth,
+      students,
+      classes,
+      monthlyFees,
+      assignments,
+      payments,
+    });
+
+    const currency = monthlyFees[0]?.currency || payments[0]?.currency || req.auth.school?.currency || 'SOS';
+    const nextDue = (structsRes.data || []).find((s) => s.due_date)?.due_date || null;
+
+    res.json({
+      data: {
+        ...dash,
+        currency,
+        currentMonth,
+        monthlyEnabled: hasMonthly,
+        settings: {
+          academicYear: yearRes.data?.name || 'Not Set',
+          academicYearId: yearRes.data?.id || null,
+          nextDueDate: nextDue || yearRes.data?.end_date || null,
+          paymentMethods: ['Mobile Money', 'Bank Transfer', 'Cash'],
+        },
+        recentPayments: payments.filter((p) => !p.reversed).slice(0, 50),
+        students,
+        classes,
+        monthlyFees,
+        feeCategories: catsRes.data || [],
+        feeStructures: structsRes.data || [],
+        assignments: assignments.slice(0, 500),
+      },
+    });
+  } catch (e) { next(e); }
+});
+
+// --- Apply a fee discount or waiver strictly within school_id ---
+financeRouter.post('/discounts', requirePermission('finance.edit', 'finance.approve'), async (req, res, next) => {
+  try {
+    const body = z.object({
+      assignment_id: z.string().uuid(),
+      discount: z.coerce.number().min(0).optional(),
+      waive: z.boolean().optional(),
+    }).parse(req.body || {});
+    const supabase = requireDb();
+    const schoolId = req.auth.schoolId;
+
+    const { data: assign, error: fErr } = await supabase.from('student_fee_assignments')
+      .select('*').eq('id', body.assignment_id).eq('school_id', schoolId).maybeSingle();
+    if (fErr) throw new ApiError(500, fErr.message);
+    if (!assign) throw new ApiError(404, 'Fee assignment not found in this school');
+
+    const maxDiscount = round(assign.amount);
+    const nextDiscount = body.waive ? maxDiscount : Math.min(maxDiscount, round(body.discount ?? assign.discount ?? 0));
+    const netDue = Math.max(0, round(assign.amount - nextDiscount));
+    const nextStatus = body.waive
+      ? 'waived'
+      : (Number(assign.paid_amount) >= netDue ? 'paid' : Number(assign.paid_amount) > 0 ? 'partial' : 'outstanding');
+
+    const { data: updated, error: uErr } = await supabase.from('student_fee_assignments')
+      .update({ discount: nextDiscount, status: nextStatus })
+      .eq('id', assign.id).eq('school_id', schoolId).select().single();
+    if (uErr) throw new ApiError(500, uErr.message);
+
+    const invId = await openInvoiceId(supabase, schoolId, assign.student_id);
+    if (invId) await recalcInvoice(supabase, invId);
+    await refreshExaminationClearances(supabase, schoolId, assign.student_id);
+
+    await audit(req, {
+      module: 'finance', action: body.waive ? 'fee_waived' : 'discount_applied', recordId: assign.id,
+      summary: `${body.waive ? 'Waived' : `Discount ${nextDiscount}`} for student ${assign.student_id}`,
+    });
+    res.json({ data: updated });
   } catch (e) { next(e); }
 });

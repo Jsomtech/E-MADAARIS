@@ -3,7 +3,7 @@ import {
   ClipboardList, FileCheck2, PenSquare, Award, Wallet, ReceiptText, TrendingDown, Library,
   ShieldAlert, Bus, FlaskConical, DoorOpen, Bell, Settings, CreditCard, Headphones, Activity,
   BarChart3, Building2, FileStack, UserCog, Megaphone, Home, Star, ClipboardSignature,
-  Trash2, DatabaseBackup, Palette, ArrowRightLeft, Vote,
+  Trash2, DatabaseBackup, Palette, ArrowRightLeft, Vote, Globe, Sliders,
 } from 'lucide-react';
 
 export const ICONS = {
@@ -17,7 +17,7 @@ export const ICONS = {
   roles: UserCog, announcements: Megaphone, home: Home, admissions: Star,
   exams: ClipboardSignature, usersCog: UserCog,
   trash: Trash2, backups: DatabaseBackup, content: Palette, transfers: ArrowRightLeft,
-  elections: Vote,
+  elections: Vote, globe: Globe, sliders: Sliders,
 };
 
 const m = (key, perm, icon) => ({ key, to: `/m/${key}`, perm, icon });
@@ -39,6 +39,7 @@ export const ROLE_CONFIG = {
         custom('payments', '/platform/payments', 'platform.billing.view', 'payments'),
       ] },
       { title: 'nav.system', items: [
+        custom('feature-visibility', '/platform/feature-visibility', 'platform.dashboard.view', 'sliders'),
         custom('platform-users', '/platform/users', 'platform.users.manage', 'users'),
         custom('analytics', '/platform/analytics', 'platform.analytics.view', 'analytics'),
         custom('tickets', '/platform/tickets', 'platform.tickets.manage', 'support'),
@@ -108,6 +109,7 @@ export const ROLE_CONFIG = {
         m('elections', 'elections.view', 'elections'),
       ] },
       { title: 'nav.system', items: [
+        custom('website', '/school/website', 'school.view', 'globe'),
         custom('profile', '/school/profile', 'school.view', 'school'),
         custom('settings', '/school/settings', 'school.view', 'settings'),
         custom('subscription', '/school/subscription', 'subscription.view', 'subscription'),
@@ -346,15 +348,51 @@ export function roleConfig(role) {
 }
 
 /** Navigation for a signed-in profile: every assigned role contributes, permission keys filter items. */
+export function sectionFlagKey(sectionKey) {
+  return `section_${sectionKey}`;
+}
+
+/** Every sidebar section that Super Admin can show or hide for a school. */
+export function sectionVisibilityCatalog() {
+  const sections = new Map();
+  for (const [roleKey, role] of Object.entries(ROLE_CONFIG)) {
+    if (roleKey === 'super_admin' || roleKey === 'platform_support') continue;
+    for (const group of role.groups || []) {
+      for (const item of group.items || []) {
+        if (item.key === 'feature-visibility') continue;
+        const existing = sections.get(item.key) || {
+          key: item.key,
+          flagKey: sectionFlagKey(item.key),
+          icon: item.icon || 'dashboard',
+          groups: new Set(),
+          roles: new Set(),
+        };
+        existing.groups.add(group.title || 'General');
+        existing.roles.add(role.label || roleKey);
+        sections.set(item.key, existing);
+      }
+    }
+  }
+  return [...sections.values()]
+    .map((section) => ({ ...section, groups: [...section.groups], roles: [...section.roles] }))
+    .sort((a, b) => a.key.localeCompare(b.key));
+}
+
 export function navigationFor(profile) {
   if (!profile) return { config: ROLE_CONFIG.staff, groups: [] };
   const role = profile.primaryRole;
   const config = roleConfig(role);
   const permissions = new Set(profile.permissions || []);
   const superAdmin = profile.primaryRole === 'super_admin';
+  const overrides = { ...(profile.school?.feature_overrides || {}), ...(profile.features || {}) };
   const groups = (config.groups || []).map((g) => ({
     ...g,
-    items: g.items.filter((item) => superAdmin || !item.perm || permissions.has(item.perm)),
+    items: g.items.filter((item) => {
+      // Keep a direct way back to Feature & Section Visibility; it cannot hide itself.
+      if (item.key === 'feature-visibility' && superAdmin) return true;
+      if (overrides[sectionFlagKey(item.key)] === false) return false;
+      return superAdmin || !item.perm || permissions.has(item.perm);
+    }),
   })).filter((g) => g.items.length);
   return { config, groups };
 }

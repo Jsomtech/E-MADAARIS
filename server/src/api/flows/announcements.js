@@ -8,7 +8,8 @@ import { recordDeletion } from '../../services/trash.js';
 import { alertUsers, audienceUserIds, notifyLater, notify } from '../../services/notify.js';
 import { taughtClassIds as composeTaughtClassIds } from '../../services/notifyCompose.js';
 import { isPortalOnly, portalClassIds } from '../../services/scopes.js';
-import { announcementOpsColumns, notificationOpsReady, timetableMgmtSchemaReady } from '../../services/schemaSupport.js';
+import { announcementOpsColumns, notificationOpsReady, publicAnnouncementColumns, timetableMgmtSchemaReady } from '../../services/schemaSupport.js';
+import { invalidateTenantCache } from '../../services/tenantDomains.js';
 import { assertSchoolRefs } from '../../services/tenantRefs.js';
 
 export const announcementsFlowRouter = Router();
@@ -31,6 +32,9 @@ export const createAnnouncementSchema = z.object({
   priority: z.enum(['low', 'normal', 'high', 'important', 'urgent']).default('normal'),
   scheduled_at: trimStr(64).optional(),
   status: z.enum(['draft', 'published', 'archived']).optional(),
+  is_public: z.boolean().optional(),
+  summary: trimStr(320).optional(),
+  image_url: trimStr(1000).optional(),
 });
 
 export const updateAnnouncementSchema = z.object({
@@ -41,6 +45,9 @@ export const updateAnnouncementSchema = z.object({
   priority: z.enum(['low', 'normal', 'high', 'important', 'urgent']).optional(),
   scheduled_at: trimStr(64).nullable().optional(),
   status: z.enum(['draft', 'published', 'archived']).optional(),
+  is_public: z.boolean().optional(),
+  summary: trimStr(320).nullable().optional(),
+  image_url: trimStr(1000).nullable().optional(),
 });
 
 export function normalizePriority(value) {
@@ -429,6 +436,8 @@ announcementsFlowRouter.post(
 
       const finalStatus = isFutureSchedule ? 'draft' : (body.status === 'draft' ? 'draft' : 'published');
       const finalAudience = body.audience === 'all_my_classes' ? 'class' : body.audience;
+      const hasPublicCols = await publicAnnouncementColumns().catch(() => false);
+      const allowPublic = schoolWide && finalAudience !== 'class' && body.is_public === true;
 
       const rowsToInsert = targetClassIds.map((clsId) => {
         const base = {
@@ -444,6 +453,11 @@ announcementsFlowRouter.post(
         if (hasOpsCols) {
           base.priority = priority;
           base.scheduled_at = isFutureSchedule ? parsedSched.toISOString() : null;
+        }
+        if (hasPublicCols) {
+          base.is_public = allowPublic;
+          if (body.summary) base.summary = body.summary;
+          if (body.image_url) base.image_url = body.image_url;
         }
         return base;
       });
@@ -511,6 +525,7 @@ announcementsFlowRouter.patch(
       }
 
       const hasOpsCols = await announcementOpsColumns();
+      const hasPublicCols = await publicAnnouncementColumns().catch(() => false);
       const patch = {};
       if (body.title !== undefined) patch.title = body.title;
       if (body.body !== undefined) patch.body = body.body;
@@ -520,6 +535,14 @@ announcementsFlowRouter.patch(
       }
       if (body.class_id !== undefined) patch.class_id = body.class_id;
       if (hasOpsCols && body.priority !== undefined) patch.priority = normalizePriority(body.priority);
+      if (hasPublicCols && fullManager) {
+        if (body.is_public !== undefined) {
+          const nextAud = patch.audience || existing.audience;
+          patch.is_public = nextAud !== 'class' && body.is_public === true;
+        }
+        if (body.summary !== undefined) patch.summary = body.summary;
+        if (body.image_url !== undefined) patch.image_url = body.image_url;
+      }
 
       if (body.scheduled_at !== undefined) {
         const parsed = body.scheduled_at ? new Date(body.scheduled_at) : null;

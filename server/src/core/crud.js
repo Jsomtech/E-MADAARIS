@@ -6,7 +6,7 @@ import { ApiError } from '../middleware/error.js';
 import { audit } from '../services/audit.js';
 import { recordDeletion } from '../services/trash.js';
 import { clearTableData } from '../services/schoolData.js';
-import { checkEntitlement, checkUsageLimit } from '../services/entitlement.js';
+import { checkEntitlement, checkUsageLimit, isFeatureEnabled } from '../services/entitlement.js';
 import { isPortalOnly } from '../services/scopes.js';
 import { assertSchoolRefs } from '../services/tenantRefs.js';
 
@@ -91,6 +91,10 @@ export function resourceRouter(def) {
   // LIST — server-side pagination + search + filters
   router.get('/', readGuard('view'), async (req, res, next) => {
     try {
+      if (def.feature) {
+        const feat = isFeatureEnabled(req.auth, def.feature);
+        if (!feat.ok) throw new ApiError(feat.status, feat.error);
+      }
       const page = Math.max(1, Number(req.query.page) || 1);
       const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 25));
       let q = scopedSelect(true);
@@ -119,6 +123,10 @@ export function resourceRouter(def) {
 
   router.get('/:id', readGuard('view'), async (req, res, next) => {
     try {
+      if (def.feature) {
+        const feat = isFeatureEnabled(req.auth, def.feature);
+        if (!feat.ok) throw new ApiError(feat.status, feat.error);
+      }
       let q = scopedSelect().eq('id', req.params.id);
       if (scope === 'school') q = q.eq('school_id', req.auth.schoolId);
       if (def.ownFilter) q = applyOwnFilter(q, await def.ownFilter(req));
@@ -156,6 +164,10 @@ export function resourceRouter(def) {
     // UPDATE
     router.patch('/:id', guard('edit'), async (req, res, next) => {
       try {
+        if (def.feature) {
+          const ent = await checkEntitlement(req.auth, def.feature);
+          if (!ent.ok) throw new ApiError(ent.status, ent.error);
+        }
         let payload = def.schema ? def.schema.partial().parse(req.body) : pick(req.body, writable);
         delete payload.school_id;
         if (def.beforeUpdate) payload = await def.beforeUpdate(payload, req) || payload;
@@ -175,6 +187,10 @@ export function resourceRouter(def) {
     // DELETE
     router.delete('/:id', guard('delete'), async (req, res, next) => {
       try {
+        if (def.feature) {
+          const ent = await checkEntitlement(req.auth, def.feature);
+          if (!ent.ok) throw new ApiError(ent.status, ent.error);
+        }
         const id = req.params.id;
         let q = db().from(def.table);
         if (def.softDelete) q = q.update({ [def.softDeleteColumn || 'status']: 'deleted' });

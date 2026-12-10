@@ -5428,3 +5428,432 @@ textarea.form-control { min-height: 70px; resize: vertical; }
   background: var(--surface-2);
   border-color: var(--line);
 }
+
+/* ── Multi-tenant Public School Website ─────────────────────────────────── */
+.school-site-shell {
+  background: #f8fafc;
+  color: #0f172a;
+}
+.school-top-strip {
+  background: var(--school-secondary, #130c2d);
+  color: rgba(255, 255, 255, 0.88);
+}
+.school-nav-link {
+  color: #334155;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.school-nav-link:hover {
+  background: rgba(91, 61, 245, 0.08);
+  color: var(--school-primary, #5b3df5);
+}
+.school-nav-link.active {
+  background: var(--school-primary, #5b3df5);
+  color: #fff;
+}
+.school-btn-primary {
+  background: var(--school-primary, #5b3df5);
+  border-color: var(--school-primary, #5b3df5);
+  color: #fff;
+}
+.school-btn-primary:hover {
+  filter: brightness(0.92);
+  color: #fff;
+}
+.school-hero {
+  background: linear-gradient(135deg, var(--school-secondary, #130c2d) 0%, var(--school-primary, #5b3df5) 100%);
+}
+.school-icon-badge {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--school-primary, #5b3df5) 12%, white);
+  color: var(--school-primary, #5b3df5);
+}
+.school-accent-text {
+  color: var(--school-primary, #5b3df5);
+}
+.school-cta-band,
+.school-site-footer {
+  background: linear-gradient(135deg, var(--school-secondary, #130c2d) 0%, var(--school-primary, #5b3df5) 100%);
+}
+.shadow-xs {
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+.spin {
+  animation: spinAnim 0.8s linear infinite;
+}
+@keyframes spinAnim {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* ── Mockup-Matched School Homepage Waves, Program Cards & Branded Login ── */
+.school-btn-secondary {
+  background: var(--school-secondary, #0a2b5c);
+  border-color: var(--school-secondary, #0a2b5c);
+  color: #fff;
+}
+.school-btn-secondary:hover {
+  filter: brightness(1.12);
+  color: #fff;
+}
+.school-btn-accent {
+  background: var(--school-accent, #38bdf8);
+  border-color: var(--school-accent, #38bdf8);
+  color: var(--school-accent-ink, #0f172a);
+}
+.school-btn-accent:hover {
+  filter: brightness(0.95);
+  color: var(--school-accent-ink, #0f172a);
+}
+.school-btn-glass {
+  background: rgba(15, 23, 42, 0.38);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  color: #fff;
+  backdrop-filter: blur(6px);
+}
+.school-btn-glass:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+.school-hero-wrap {
+  min-height: 460px;
+  background: linear-gradient(125deg, var(--school-secondary, #0a2b5c) 0%, var(--school-primary, #0f4ea3) 100%);
+}
+.school-hero-bg {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center right;
+  z-index: 0;
+}
+.school-hero-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    95deg,
+    color-mix(in srgb, var(--school-secondary, #0a2b5c) 92%, transparent) 0%,
+    color-mix(in srgb, var(--school-secondary, #0a2b5c) 76%, transparent) 46%,
+    color-mix(in srgb, var(--school-secondary, #0a2b5c) 18%, transparent) 100%
+  );
+}
+.school-hero-pill {
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  backdrop-filter: blur(6px);
+}
+.school-hero-wave {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  width: 100%;
+  height: 78px;
+  z-index: 3;
+  display: block;
+}
+@media (min-width: 992px) {
+  .border-lg-start {
+    border-left: 1px solid #e2e8f0;
+  }
+}
+.school-prog-blue { background: linear-gradient(160deg, #eff6ff 0%, #ffffff 100%); }
+.school-prog-green { background: linear-gradient(160deg, #ecfdf5 0%, #ffffff 100%); }
+.school-prog-purple { background: linear-gradient(160deg, #f5f3ff 0%, #ffffff 100%); }
+.school-prog-amber { background: linear-gradient(160deg, #fffbeb 0%, #ffffff 100%); }
+.school-cta-wave {
+  background: linear-gradient(135deg, var(--school-secondary, #0a2b5c) 0%, var(--school-primary, #0f4ea3) 100%);
+}
+.school-cta-top-curve {
+  position: absolute;
+  top: -1px;
+  left: 0;
+  right: 0;
+  width: 100%;
+  height: 48px;
+  z-index: 1;
+}
+.school-social-pill {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  transition: background-color 0.15s ease;
+}
+.school-social-pill:hover {
+  background: var(--school-accent, #38bdf8);
+  color: var(--school-accent-ink, #0f172a);
+}
+
+/* ── School Subdomain Branded Login Shell ───────────────────────────────── */
+.school-login-shell {
+  background: #f1f5f9;
+}
+.school-login-backdrop {
+  position: fixed;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+  filter: blur(8px);
+  transform: scale(1.06);
+  opacity: 0.25;
+  z-index: 0;
+}
+.school-login-wash {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(circle at top, rgba(255, 255, 255, 0.92) 0%, rgba(241, 245, 249, 0.86) 65%, rgba(226, 232, 240, 0.92) 100%);
+  z-index: 1;
+}
+.school-login-card {
+  border-radius: 20px;
+}
+.school-login-submit {
+  background: var(--school-primary, #0f4ea3) !important;
+  color: var(--school-primary-ink, #ffffff) !important;
+}
+.school-login-bottom-wave {
+  background: transparent;
+}
+.school-login-wave-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+}
+.school-portal-chip {
+  border: 1px solid transparent;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+.school-portal-chip:hover {
+  transform: translateY(-1px);
+}
+.school-portal-chip.active-chip {
+  border-color: var(--school-primary, #0f4ea3);
+}
+.chip-blue { background: #eff6ff; color: #1d4ed8; }
+.chip-green { background: #ecfdf5; color: #047857; }
+.chip-purple { background: #f5f3ff; color: #6d28d9; }
+.chip-slate { background: #f1f5f9; color: #0f172a; border-color: #e2e8f0; }
+.chip-muted { background: #f8fafc; color: #94a3b8; }
+
+/* ── School Administrator Dashboard Bento UI ──────────────────────────────── */
+.sa-hero {
+  background: linear-gradient(125deg, #f8faff 0%, #eaf1ff 100%);
+  min-height: 158px;
+}
+.sa-hero-photo {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center right;
+  opacity: 0.72;
+  z-index: 0;
+}
+.sa-hero-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(95deg, rgba(255, 255, 255, 0.96) 0%, rgba(248, 250, 255, 0.88) 44%, rgba(255, 255, 255, 0.08) 100%);
+}
+.sa-hero-corner-wave {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 340px;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+}
+.sa-btn-brand {
+  background: var(--school-primary, #0f4ea3);
+  border-color: var(--school-primary, #0f4ea3);
+  color: var(--school-primary-ink, #ffffff);
+}
+.sa-btn-brand:hover {
+  filter: brightness(0.92);
+  color: var(--school-primary-ink, #ffffff);
+}
+.sa-kpi-card {
+  min-height: 106px;
+}
+.sa-sparkline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 36px;
+  pointer-events: none;
+  z-index: 1;
+}
+.sa-activity-row {
+  transition: background-color 0.14s ease;
+}
+.sa-activity-row:hover {
+  background: #f8fafc;
+}
+.sa-quick-tile {
+  border: 1px solid rgba(15, 23, 42, 0.05);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+.sa-quick-tile:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+}
+
+/* ── Delivery Reports Dashboard ───────────────────────────────────────────── */
+.ndr-kpi-card {
+  min-height: 108px;
+}
+.ndr-sparkline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 36px;
+  pointer-events: none;
+  z-index: 1;
+}
+.ndr-recent-row {
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.ndr-recent-row:hover {
+  background: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+}
+
+/* ── Users & Invitations Directory ──────────────────────────────────────── */
+.usr-kpi-card {
+  min-height: 106px;
+}
+.usr-sparkline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 36px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* ── Admissions Triage & Inspector UI ───────────────────────────────────── */
+.adm-hero-photo {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center right;
+  opacity: 0.45;
+  z-index: 0;
+}
+.adm-hero-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(95deg, rgba(255, 255, 255, 0.98) 0%, rgba(248, 250, 255, 0.90) 48%, rgba(255, 255, 255, 0.12) 100%);
+}
+.adm-kpi-card {
+  min-height: 106px;
+}
+.adm-sparkline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 36px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* ── Student Portal Dynamic Tenant Theme Overrides (.stu-portal-theme) ─── */
+.stu-portal-theme .tas-hero,
+.stu-portal-theme .tnf-hero {
+  background: linear-gradient(115deg, var(--stu-brand-soft, rgba(37, 99, 235, 0.1)) 0%, rgba(255, 255, 255, 0.96) 100%);
+  border-color: var(--stu-brand-border, rgba(37, 99, 235, 0.22));
+}
+[data-theme='dark'] .stu-portal-theme .tas-hero,
+[data-theme='dark'] .stu-portal-theme .tnf-hero {
+  background: linear-gradient(120deg, var(--stu-brand-soft-strong, rgba(37, 99, 235, 0.22)) 0%, #161b2e 70%, #111625 100%);
+  border-color: var(--stu-brand-border, rgba(96, 165, 250, 0.28));
+}
+.stu-portal-theme .tas-hero-ico,
+.stu-portal-theme .tnf-hero-ico {
+  background: linear-gradient(135deg, var(--stu-brand, #2563eb), var(--stu-brand-soft-strong, #1d4ed8));
+  color: #ffffff;
+  box-shadow: 0 6px 16px var(--stu-brand-border, rgba(37, 99, 235, 0.22));
+}
+.stu-portal-theme .tas-head-ico,
+.stu-portal-theme .tas-contact-ico,
+.stu-portal-theme .tas-stat-ico,
+.stu-portal-theme .tas-link-muted,
+.stu-portal-theme .tnf-rel-lbl svg {
+  color: var(--stu-brand, #2563eb) !important;
+}
+.stu-portal-theme .tas-outline-btn,
+.stu-portal-theme .tas-view-all-btn,
+.stu-portal-theme .tnf-hero-ghost-btn {
+  background: var(--stu-brand-soft, rgba(37, 99, 235, 0.08));
+  border-color: var(--stu-brand-border, rgba(37, 99, 235, 0.22));
+  color: var(--stu-brand, #2563eb);
+}
+.stu-portal-theme .tas-outline-btn:hover,
+.stu-portal-theme .tas-view-all-btn:hover,
+.stu-portal-theme .tnf-hero-ghost-btn:hover {
+  background: var(--stu-brand-soft-strong, rgba(37, 99, 235, 0.16));
+  border-color: var(--stu-brand, #2563eb);
+  color: var(--stu-brand, #2563eb);
+}
+.stu-portal-theme .tas-avatar-fallback,
+.stu-portal-theme .tas-avatar-cam,
+.stu-portal-theme .tas-primary-btn,
+.stu-portal-theme .tas-switch.on {
+  background: var(--stu-brand, #2563eb);
+}
+.stu-portal-theme .tas-primary-btn {
+  box-shadow: 0 6px 14px var(--stu-brand-border, rgba(37, 99, 235, 0.24));
+}
+.stu-portal-theme .tas-sec-ico {
+  background: var(--stu-brand-soft, rgba(37, 99, 235, 0.08));
+  color: var(--stu-brand, #2563eb);
+}
+.stu-portal-theme .tas-input-eye:hover,
+.stu-portal-theme .tnf-mark-all-btn:hover:not(:disabled) {
+  border-color: var(--stu-brand, #2563eb);
+  color: var(--stu-brand, #2563eb);
+}
+.stu-portal-theme .tnf-kpi-card.is-focused {
+  border-color: var(--stu-brand, #2563eb);
+  box-shadow: 0 0 0 2px var(--stu-brand-soft, rgba(37, 99, 235, 0.14));
+}
+.stu-portal-theme .tnf-tab.active,
+.stu-portal-theme .tnf-page-btn.active {
+  background: var(--stu-brand, #2563eb);
+  border-color: var(--stu-brand, #2563eb);
+  color: #ffffff;
+  box-shadow: 0 4px 12px var(--stu-brand-border, rgba(37, 99, 235, 0.24));
+}
+.stu-portal-theme .tnf-filter-toggle.active,
+.stu-portal-theme .tnf-filter-toggle:hover {
+  background: var(--stu-brand-soft, rgba(37, 99, 235, 0.08));
+  border-color: var(--stu-brand-border, rgba(37, 99, 235, 0.22));
+  color: var(--stu-brand, #2563eb);
+}
+.stu-portal-theme .tnf-item-row.is-selected,
+.stu-portal-theme .tnf-detail-body {
+  background: var(--stu-brand-soft, rgba(37, 99, 235, 0.06));
+  border-color: var(--stu-brand-border, rgba(37, 99, 235, 0.18));
+}
+.stu-portal-theme .tnf-unread-dot.visible {
+  background: var(--stu-brand, #2563eb);
+}
+

@@ -646,9 +646,9 @@ notificationsOpsRouter.get('/analytics', requirePermission('notifications.export
     const schoolId = req.auth.schoolId;
 
     const [inboxRes, logRes, deviceRes, pendingRes] = await Promise.all([
-      supabase.from('notifications').select('category, priority, is_read, created_at, batch_id, recipient_user_id')
+      supabase.from('notifications').select('title, category, priority, is_read, created_at, batch_id, recipient_user_id')
         .eq('school_id', schoolId).gte('created_at', from).limit(ANALYTICS_SAMPLE),
-      supabase.from('notification_delivery_logs').select('channel, delivery_status, provider_code, batch_id')
+      supabase.from('notification_delivery_logs').select('channel, delivery_status, provider_code, batch_id, created_at')
         .eq('school_id', schoolId).gte('created_at', from).limit(ANALYTICS_SAMPLE),
       supabase.from('push_tokens').select('user_id').eq('user_type', 'school').eq('school_id', schoolId).limit(5000),
       supabase.from('scheduled_notifications').select('id', { count: 'exact', head: true })
@@ -661,13 +661,14 @@ notificationsOpsRouter.get('/analytics', requirePermission('notifications.export
     const byDay = new Map();
     const byCategory = new Map();
     const byPriority = new Map();
+    const byBatch = new Map();
     const batches = new Set();
     const reached = new Set();
     let read = 0;
     for (const row of rows) {
       if (row.is_read) read += 1;
       const day = String(row.created_at || '').slice(0, 10);
-      const daily = byDay.get(day) || { date: day, sent: 0, read: 0 };
+      const daily = byDay.get(day) || { date: day, sent: 0, read: 0, log_sent: 0, log_failed: 0 };
       daily.sent += 1;
       if (row.is_read) daily.read += 1;
       byDay.set(day, daily);
@@ -678,7 +679,25 @@ notificationsOpsRouter.get('/analytics', requirePermission('notifications.export
       const priority = byPriority.get(row.priority) || { priority: row.priority, sent: 0 };
       priority.sent += 1;
       byPriority.set(row.priority, priority);
-      if (row.batch_id) batches.add(row.batch_id);
+      if (row.batch_id) {
+        batches.add(row.batch_id);
+        const cur = byBatch.get(row.batch_id) || {
+          batch_id: row.batch_id,
+          title: row.title || 'School Notice',
+          category: row.category || 'general',
+          priority: row.priority || 'normal',
+          sent_at: row.created_at,
+          recipients: 0,
+          read: 0,
+          log_sent: 0,
+          log_failed: 0,
+          log_skipped: 0,
+        };
+        cur.recipients += 1;
+        if (row.is_read) cur.read += 1;
+        if (row.created_at && (!cur.sent_at || row.created_at < cur.sent_at)) cur.sent_at = row.created_at;
+        byBatch.set(row.batch_id, cur);
+      }
       reached.add(row.recipient_user_id);
     }
     const channels = {
@@ -686,10 +705,57 @@ notificationsOpsRouter.get('/analytics', requirePermission('notifications.export
       email: { sent: 0, failed: 0, skipped: 0 },
       in_app: { sent: 0, failed: 0, skipped: 0 },
     };
+    let logSentTotal = 0;
+    let logFailedTotal = 0;
     for (const log of logs) {
       const bucket = channels[log.channel];
       if (bucket && log.delivery_status in bucket) bucket[log.delivery_status] += 1;
+      if (log.delivery_status === 'sent') logSentTotal += 1;
+      if (log.delivery_status === 'failed') logFailedTotal += 1;
+      const day = String(log.created_at || '').slice(0, 10);
+      if (day) {
+        const dEntry = byDay.get(day) || { date: day, sent: 0, read: 0, log_sent: 0, log_failed: 0 };
+        if (log.delivery_status === 'sent') dEntry.log_sent += 1;
+        if (log.delivery_status === 'failed') dEntry.log_failed += 1;
+        byDay.set(day, dEntry);
+      }
+      if (log.batch_id && byBatch.has(log.batch_id)) {
+        const b = byBatch.get(log.batch_id);
+        if (log.delivery_status === 'sent') b.log_sent += 1;
+        else if (log.delivery_status === 'failed') b.log_failed += 1;
+        else if (log.delivery_status === 'skipped') b.log_skipped += 1;
+      }
     }
+
+    const totalAttempts = logSentTotal + logFailedTotal;
+    const deliveredTotal = totalAttempts > 0 ? logSentTotal : rows.length;
+    const failedTotal = logFailedTotal;
+    const totalMessages = totalAttempts > 0 ? totalAttempts : rows.length;
+    const deliveryRate = totalMessages > 0 ? Math.round((deliveredTotal / totalMessages) * 1000) / 10 : 0;
+
+    const dailySeries = [...byDay.values()]
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((d) => {
+        const att = d.log_sent + d.log_failed;
+        const okCount = att > 0 ? d.log_sent : d.sent;
+        const failCount = att > 0 ? d.log_failed : 0;
+        const denom = okCount + failCount;
+        const okPct = denom > 0 ? Math.round((okCount / denom) * 1000) / 10 : 0;
+        const failPct = denom > 0 ? Math.round((failCount / denom) * 1000) / 10 : 0;
+        return { ...d, delivered: okCount, failed: failCount, delivered_rate: okPct, failed_rate: failPct };
+      });
+
+    const reports = [...byBatch.values()]
+      .map((b) => {
+        const hasLogs = b.log_sent + b.log_failed > 0;
+        const delivered = hasLogs ? b.log_sent : b.recipients;
+        const failed = hasLogs ? b.log_failed : 0;
+        const denom = delivered + failed;
+        const delivery_rate = denom > 0 ? Math.round((delivered / denom) * 1000) / 10 : 0;
+        const status = failed === 0 ? 'delivered' : (delivered === 0 ? 'failed' : 'partial');
+        return { ...b, delivered, failed, delivery_rate, status };
+      })
+      .sort((a, b) => String(b.sent_at || '').localeCompare(String(a.sent_at || '')));
 
     res.json({
       data: {
@@ -701,11 +767,16 @@ notificationsOpsRouter.get('/analytics', requirePermission('notifications.export
           read_rate: rows.length ? Math.round((read / rows.length) * 100) / 100 : 0,
           sends: batches.size,
           recipients_reached: reached.size,
+          total_messages: totalMessages,
+          delivered: deliveredTotal,
+          failed: failedTotal,
+          delivery_rate: deliveryRate,
         },
-        by_day: [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date)),
+        by_day: dailySeries,
         by_category: [...byCategory.values()].sort((a, b) => b.sent - a.sent),
         by_priority: [...byPriority.values()],
         channels,
+        reports: reports.slice(0, 100),
         push_errors: tally(
           logs.filter((log) => log.channel === 'push' && log.delivery_status !== 'sent' && log.provider_code),
           (log) => log.provider_code,

@@ -15,13 +15,17 @@ import { Modal } from '../../components/ui/Modal.jsx';
 import { PageHeader, StatusBadge } from '../../components/ui/Basics.jsx';
 import { isTeacherOnlyAccount } from '../../components/timetable/teacherTimetable.js';
 import TeacherLessonsPage from '../school/TeacherLessonsPage.jsx';
+import StudentLessonsView from '../../components/student/StudentLessonsView.jsx';
 
 const TYPE_LABEL = { document: 'Document', presentation: 'Presentation', video: 'Video', note: 'Note' };
 
 export default function LessonsPage() {
-  const { profile, can } = useAuth();
+  const { profile, can, canAny, hasRole } = useAuth();
   if (isTeacherOnlyAccount(profile, can)) {
     return <TeacherLessonsPage LessonFormModal={LessonFormModal} />;
+  }
+  if (hasRole('student') && !canAny(['learning.create', 'learning.edit', 'learning.manage'])) {
+    return <StudentLessonsView />;
   }
   return <AdminLessonsPage />;
 }

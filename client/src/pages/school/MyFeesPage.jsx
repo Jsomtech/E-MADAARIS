@@ -2,17 +2,21 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Ban, GraduationCap, ReceiptText, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
+import { AlertTriangle, Ban, CheckCircle2, CreditCard, FileText, GraduationCap, Printer, ReceiptText, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
 import { useApi } from '../../hooks/useApi.js';
 import DataTable from '../../components/ui/DataTable.jsx';
 import { Badge, EmptyState, ErrorState, PageHeader, dateOnly, dateTime, money } from '../../components/ui/Basics.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { StudentBreadcrumb, StudentHeroBanner, StudentKpiStrip, hexToRgba, useStudentBrand } from '../../components/student/StudentPortalPrimitives.jsx';
 
 export default function MyFeesPage() {
   const { t } = useTranslation();
-  const { profile } = useAuth();
+  const { profile, hasRole } = useAuth();
+  const { brandColor } = useStudentBrand();
+  const isStudentMode = hasRole('student') && !hasRole('parent');
   const [searchParams] = useSearchParams();
   const [studentId, setStudentId] = useState('');
+  const [feeTab, setFeeTab] = useState('assignments');
 
   const mine = useApi('/school/me/students');
   const students = mine.data || [];
@@ -109,6 +113,177 @@ export default function MyFeesPage() {
   }
 
   const noStudents = !mine.loading && !mine.error && students.length === 0;
+  const expectedNum = Number(summary.expected || 0);
+  const paidNum = Number(summary.paid || 0);
+  const outstandingNum = Number(summary.outstanding || 0);
+  const paidPct = expectedNum > 0 ? Math.min(100, Math.round((paidNum / expectedNum) * 100)) : (outstandingNum === 0 ? 100 : 0);
+
+  if (isStudentMode) {
+    const kpis = [
+      {
+        label: t('sections.expected', { defaultValue: 'Total Billed' }),
+        value: money(expectedNum, currency),
+        sub: `${assignments.length} assignments`,
+        icon: Wallet,
+        color: '#2563eb',
+        tint: '#eff6ff',
+        iconBg: '#dbeafe',
+        spark: 'M0,26 C26,22 52,18 78,20 C104,22 124,10 140,12',
+      },
+      {
+        label: t('sections.paidTotal', { defaultValue: 'Total Paid' }),
+        value: money(paidNum, currency),
+        sub: `${payments.length} receipts`,
+        icon: CheckCircle2,
+        color: '#16a34a',
+        tint: '#ecfdf5',
+        iconBg: '#dcfce7',
+        spark: 'M0,28 C28,22 54,19 80,14 C106,10 124,8 140,6',
+      },
+      {
+        label: t('sections.outstanding', { defaultValue: 'Outstanding Balance' }),
+        value: money(outstandingNum, currency),
+        sub: outstandingNum === 0 ? 'All cleared' : 'Due at office',
+        icon: CreditCard,
+        color: outstandingNum > 0 ? '#dc2626' : '#16a34a',
+        tint: outstandingNum > 0 ? '#fef2f2' : '#ecfdf5',
+        iconBg: outstandingNum > 0 ? '#fee2e2' : '#dcfce7',
+        spark: 'M0,24 C28,22 54,24 80,16 C106,10 124,13 140,9',
+      },
+      {
+        label: t('sections.paymentProgress', { defaultValue: 'Fee Progress' }),
+        value: `${paidPct}%`,
+        sub: `${clearances.length} clearances`,
+        icon: ReceiptText,
+        color: brandColor,
+        tint: hexToRgba(brandColor, 0.08),
+        iconBg: hexToRgba(brandColor, 0.16),
+        spark: 'M0,29 C30,25 58,18 84,13 C110,8 126,6 140,5',
+      },
+    ];
+
+    const feeTabs = [
+      ['assignments', `Fee Breakdown (${assignments.length})`, Wallet],
+      ['invoices', `Invoices (${invoices.length})`, FileText],
+      ['payments', `Payment Receipts (${payments.length})`, ReceiptText],
+      ['clearances', `Exam Clearances (${clearances.length})`, ShieldCheck],
+    ];
+
+    return (
+      <div className="d-grid gap-3">
+        <StudentBreadcrumb current={t('modules.fees', { defaultValue: 'Fees & Clearances' })} />
+
+        <StudentHeroBanner
+          icon={Wallet}
+          title={t('sections.myFeesTitle', { defaultValue: 'My Fees & Clearances' })}
+          subtitle={t('sections.myFeesSubtitle', { defaultValue: 'Review your school fee breakdown, official receipts, outstanding balance, and examination clearances.' })}
+          badge={chosen?.admission_number ? `ID: ${chosen.admission_number}` : undefined}
+          chips={[
+            chosen?.full_name ? { label: chosen.full_name, icon: GraduationCap } : null,
+            chosen?.classes?.name ? { label: chosen.classes.name, icon: CheckCircle2, color: '#16a34a' } : null,
+          ].filter(Boolean)}
+          brandColor={brandColor}
+          actions={(
+            <div className="d-flex gap-2 no-print">
+              <button
+                type="button"
+                className="btn btn-sm btn-light border rounded-3 px-3 py-2 fw-semibold d-inline-flex align-items-center gap-1"
+                onClick={() => { mine.reload(); balance.reload(); }}
+              >
+                <RefreshCw size={14} className={balance.loading ? 'animate-spin' : ''} />
+                <span>{t('common.refresh', { defaultValue: 'Refresh' })}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm text-white rounded-3 px-3 py-2 fw-semibold d-inline-flex align-items-center gap-1"
+                style={{ background: brandColor }}
+                onClick={() => window.print()}
+              >
+                <Printer size={14} />
+                <span>{t('common.print', { defaultValue: 'Print Statement' })}</span>
+              </button>
+            </div>
+          )}
+        />
+
+        {mine.loading && !mine.data && <div className="bg-white rounded-4 border p-4 shadow-xs"><EmptyState icon={Wallet} title={t('common.loading')} /></div>}
+
+        {noStudents && (
+          <div className="bg-white rounded-4 border p-4 shadow-xs">
+            <EmptyState icon={GraduationCap} title={t('sections.noLinkedStudent', { defaultValue: 'No student profile is linked to this account yet' })}
+              hint={t('sections.noLinkedStudentHint', { defaultValue: 'Contact the school office to link your student account.' })} />
+          </div>
+        )}
+
+        {!noStudents && (
+          <>
+            <StudentKpiStrip items={kpis} loading={balance.loading && !balance.data} idPrefix="sf" />
+
+            {/* Fee Settlement Progress Strip */}
+            <div className="bg-white rounded-4 border p-3 shadow-xs">
+              <div className="d-flex justify-content-between align-items-center small mb-2">
+                <span className="fw-bold text-dark">Overall Fee Settlement</span>
+                <span className="fw-bold tabular-nums" style={{ color: brandColor }}>{paidPct}% Paid</span>
+              </div>
+              <div className="progress" style={{ height: 9, background: '#f1f5f9' }}>
+                <div className="progress-bar rounded-pill" style={{ width: `${paidPct}%`, background: outstandingNum === 0 ? '#16a34a' : brandColor }} />
+              </div>
+              <div className="small text-muted mt-2 d-flex align-items-center gap-2">
+                <ShieldCheck size={14} style={{ color: brandColor }} />
+                <span>{t('sections.readOnlyNote', { defaultValue: 'Payments are recorded by the school finance office. Contact your bursar if any receipt appears missing.' })}</span>
+              </div>
+            </div>
+
+            <ErrorStateWrapper error={balance.error} onRetry={balance.reload} />
+
+            {/* Pill Tabs */}
+            <div className="bg-white rounded-4 border p-2 shadow-xs d-flex flex-wrap gap-1 no-print">
+              {feeTabs.map(([key, lbl, Icon]) => {
+                const active = feeTab === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setFeeTab(key)}
+                    className={`btn btn-sm rounded-3 px-3 py-2 d-inline-flex align-items-center gap-2 fw-semibold ${active ? 'text-white' : 'btn-light border-0 bg-transparent text-dark'}`}
+                    style={active ? { background: brandColor } : undefined}
+                  >
+                    <Icon size={14} /> <span>{lbl}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {balance.data && (
+              <div className="bg-white rounded-4 border p-3 shadow-xs">
+                {feeTab === 'assignments' && (
+                  <DataTable columns={assignmentColumns} rows={assignments} loading={balance.loading} dense
+                    empty={t('sections.noAssignments', { defaultValue: 'No fees have been assigned yet' })} />
+                )}
+                {feeTab === 'invoices' && (
+                  <DataTable columns={invoiceColumns} rows={invoices} loading={balance.loading} dense
+                    empty={t('sections.noInvoices', { defaultValue: 'No invoices issued yet' })} />
+                )}
+                {feeTab === 'payments' && (
+                  <DataTable columns={paymentColumns} rows={payments} loading={balance.loading} dense
+                    empty={t('sections.noPayments', { defaultValue: 'No payment receipts recorded yet' })} />
+                )}
+                {feeTab === 'clearances' && (
+                  <>
+                    <DataTable columns={clearanceColumns} rows={clearances} loading={balance.loading} dense
+                      empty={t('sections.noClearances', { defaultValue: 'No examination clearances recorded' })} />
+                    <div className="small text-muted mt-2">
+                      {t('sections.clearanceStatusValues', { defaultValue: 'Students with an outstanding required examination fee may be blocked until settled.' })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
 
   return (
     <>

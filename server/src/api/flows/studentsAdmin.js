@@ -344,16 +344,15 @@ studentAdminRouter.get('/records', requirePermission('students.view'), async (re
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 25));
 
+    const academicYearId = req.query.academic_year_id ? UUID_Z.parse(req.query.academic_year_id) : null;
+    const classId = req.query.class_id ? UUID_Z.parse(req.query.class_id) : null;
+
     let q = supabase.from('students')
       .select('*, classes(id, name), sections(id, name), academic_years(id, name, is_current)', { count: 'exact' })
       .eq('school_id', schoolId);
 
-    if (req.query.academic_year_id) {
-      q = q.eq('academic_year_id', UUID_Z.parse(req.query.academic_year_id));
-    }
-    if (req.query.class_id) {
-      q = q.eq('class_id', UUID_Z.parse(req.query.class_id));
-    }
+    if (academicYearId) q = q.eq('academic_year_id', academicYearId);
+    if (classId) q = q.eq('class_id', classId);
     if (req.query.status && VALID_STATUSES.has(String(req.query.status))) {
       q = q.eq('status', String(req.query.status));
     }
@@ -378,6 +377,23 @@ studentAdminRouter.get('/records', requirePermission('students.view'), async (re
     const { data: rows, count, error } = await q.range((page - 1) * pageSize, page * pageSize - 1);
     if (error) throw new ApiError(500, error.message);
 
+    const countByStatus = (st = null) => {
+      let cq = supabase.from('students').select('id', { count: 'exact', head: true }).eq('school_id', schoolId);
+      if (academicYearId) cq = cq.eq('academic_year_id', academicYearId);
+      if (classId) cq = cq.eq('class_id', classId);
+      if (st) cq = cq.eq('status', st);
+      return cq;
+    };
+
+    const statusStatQueries = Promise.all([
+      countByStatus(null),
+      countByStatus('active'),
+      countByStatus('inactive'),
+      countByStatus('transferred'),
+      countByStatus('withdrawn'),
+      countByStatus('graduated'),
+    ]);
+
     const students = rows || [];
     const ids = students.map((s) => s.id);
     let guardianLinks = [];
@@ -392,6 +408,16 @@ studentAdminRouter.get('/records', requirePermission('students.view'), async (re
       guardianLinks = gRes.data || [];
       attendance = att;
     }
+
+    const [totalRes, activeRes, inactiveRes, transferredRes, withdrawnRes, graduatedRes] = await statusStatQueries;
+    const stats = {
+      total: totalRes?.count ?? (count ?? 0),
+      active: activeRes?.count ?? 0,
+      inactive: inactiveRes?.count ?? 0,
+      transferred: transferredRes?.count ?? 0,
+      withdrawn: withdrawnRes?.count ?? 0,
+      graduated: graduatedRes?.count ?? 0,
+    };
 
     const guardiansByStudent = new Map();
     for (const link of guardianLinks) {
@@ -421,7 +447,7 @@ studentAdminRouter.get('/records', requirePermission('students.view'), async (re
       };
     });
 
-    res.json({ data: enriched, total: count ?? enriched.length, page, pageSize });
+    res.json({ data: enriched, total: count ?? enriched.length, page, pageSize, stats });
   } catch (e) { next(e); }
 });
 

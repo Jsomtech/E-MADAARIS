@@ -247,3 +247,41 @@ export async function announcementOpsColumns() {
   }
   return true;
 }
+
+
+/**
+ * Migration 0033 adds multi-tenant subdomain columns on schools, school_website_configs,
+ * school_gallery_items, admission_applications, school_contact_messages, and tenant_health_events.
+ * Never caches false permanently so running the SQL migration enables all multi-tenant website
+ * features live without restarting.
+ */
+let multiTenantReady = null;
+
+export async function multiTenantSchemaReady() {
+  if (multiTenantReady === true) return true;
+  const checks = await Promise.all([
+    requireDb().from('schools').select('id, subdomain, short_name, maintenance_mode, feature_overrides').limit(1),
+    requireDb().from('school_website_configs').select('id, status').limit(1),
+    requireDb().from('school_gallery_items').select('id').limit(1),
+    requireDb().from('admission_applications').select('id, status').limit(1),
+    requireDb().from('school_contact_messages').select('id, status').limit(1),
+  ]);
+  const error = checks.find((c) => c.error)?.error;
+  if (!error) { multiTenantReady = true; return true; }
+  if (/could not find|does not exist|schema cache|unknown column|relation/i.test(error.message || '')) {
+    return false;
+  }
+  return true;
+}
+
+let publicAnnouncementCols = null;
+
+export async function publicAnnouncementColumns() {
+  if (publicAnnouncementCols === true) return true;
+  const { error } = await requireDb().from('announcements').select('id, is_public, summary, image_url').limit(1);
+  if (!error) { publicAnnouncementCols = true; return true; }
+  if (/could not find|does not exist|schema cache|unknown column/i.test(error.message || '')) {
+    return false;
+  }
+  return true;
+}

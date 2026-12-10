@@ -8,12 +8,16 @@ import { apiGet } from '../../api/client.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { EmptyState, PageHeader, Spinner } from '../../components/ui/Basics.jsx';
+import StudentReportCardView from '../../components/student/StudentReportCardView.jsx';
 
 const pct = (obtained, maximum) => (Number(maximum) > 0 ? Math.round((Number(obtained) / Number(maximum)) * 1000) / 10 : null);
 
 export default function ReportCardPage({ query = {} }) {
   const { t } = useTranslation();
   const { profile, can, hasRole } = useAuth();
+  if (hasRole('student') && !hasRole('parent')) {
+    return <StudentReportCardView query={query} />;
+  }
   const personal = hasRole('student') || hasRole('parent');
 
   const [examinationId, setExaminationId] = useState(query.examination_id || '');

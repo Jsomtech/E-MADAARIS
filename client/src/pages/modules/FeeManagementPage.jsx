@@ -1,79 +1,290 @@
-/**
- * Fee Management Page
- *
- * Shows the three key figures:
- * 1) Total Revenue
- * 2) Pending Fees
- * 3) Overdue Fees
- *
- * And a primary action to "Record Fee for Month":
- * - Select Month
- * - Select Class
- * - View all students in that class
- * - Filter by Not Paid / Paid / All
- * - Record fees individually or in batch
- */
-import { useEffect, useMemo, useState } from 'react';
+// Unified Fee Management & Fee Record Workspace: KPI sparklines, Overview charts (Collection Trend,
+// Fee by Class, Student Fee Status), Fee Record screen, Monthly Register, Fee Structure, Discounts & Reports.
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import {
-  AlertTriangle,
-  BadgeCheck,
-  CalendarCheck,
-  CalendarDays,
-  CircleDollarSign,
-  Clock,
-  Download,
-  GraduationCap,
-  RefreshCw,
-  Search,
-  Undo2,
-  Users,
-  Wallet,
-  X,
+  AlertCircle, BadgeCheck, BarChart3, CalendarCheck, CalendarDays,
+  CheckCircle2, CircleDollarSign, CreditCard, Download, FileSpreadsheet,
+  GraduationCap, Info, Layers, Loader2, MoreHorizontal, Percent, Plus,
+  RefreshCw, Search, Settings, Undo2, Users, Wallet, X,
 } from 'lucide-react';
-import { apiPost } from '../../api/client.js';
+import { apiDelete, apiPost, downloadFile } from '../../api/client.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useTenant } from '../../context/TenantContext.jsx';
 import {
-  EmptyState,
-  ErrorState,
-  PageHeader,
-  Spinner,
-  StatCard,
-  StatusBadge,
-  dateOnly,
-  money,
+  EmptyState, ErrorState, PageHeader, Spinner, StatCard, StatusBadge, dateOnly, money,
 } from '../../components/ui/Basics.jsx';
 import { Modal } from '../../components/ui/Modal.jsx';
+import FeeRecordView from './FeeRecordView.jsx';
 
 const METHODS = ['cash', 'mobile_money', 'bank', 'other'];
-const TABS = [
-  { key: 'unpaid', label: 'Not paid yet', tone: 'danger' },
-  { key: 'paid', label: 'Paid fees', tone: 'ok' },
-  { key: 'all', label: 'All students', tone: 'neutral' },
-];
+const MONTH_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+const DONUT_COLORS = ['#2563eb', '#16a34a', '#d97706', '#7c3aed', '#0891b2'];
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const monthNow = () => new Date().toISOString().slice(0, 7);
 const pad2 = (n) => String(n).padStart(2, '0');
-const MONTH_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-const isMonthKey = (value) => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(value || ''));
-const toMonthKey = (year, num) => `${String(year).padStart(4, '0')}-${pad2(num)}`;
-
-const MONTHLY_FILE = 'supabase/migrations/0021_monthly_fees.sql';
+const isMonthKey = (v) => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(v || ''));
+const toMonthKey = (y, m) => `${String(y).padStart(4, '0')}-${pad2(m)}`;
 const isMigrationGap = (error) => /0021_monthly_fees\.sql/.test(String(error?.message || ''));
+
+function initialsOf(name) {
+  return String(name || '?').trim().split(/\s+/).filter(Boolean).slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '').join('') || '?';
+}
+
+function formatMethod(m) {
+  switch (m) {
+    case 'mobile_money': return 'Mobile Money';
+    case 'bank': return 'Bank Transfer';
+    case 'cash': return 'Cash';
+    default: return String(m || 'Other').replace('_', ' ');
+  }
+}
+
+function Spark({ idPrefix, color, path }) {
+  const gradId = `${idPrefix}-${color.replace('#', '')}`;
+  return (
+    <svg className="adm-sparkline" viewBox="0 0 140 34" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.25" />
+          <stop offset="100%" stopColor={color} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d={`${path} L140,34 L0,34 Z`} fill={`url(#${gradId})`} />
+      <path d={path} fill="none" stroke={color} strokeWidth="2.1" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+// ── Responsive SVG Dual-Line Collection Trend Chart ────────────────────────────
+function CollectionLineChart({ series = [], currency }) {
+  if (!series.length) {
+    return <EmptyState title="No monthly data yet" />;
+  }
+  const w = 520;
+  const h = 190;
+  const padL = 48;
+  const padR = 16;
+  const padT = 14;
+  const padB = 28;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const maxVal = Math.max(
+    1,
+    ...series.flatMap((d) => [Number(d.collected || 0), Number(d.outstanding || 0)]),
+  );
+
+  const toX = (idx) => padL + (series.length <= 1 ? plotW / 2 : (idx / (series.length - 1)) * plotW);
+  const toY = (val) => padT + plotH - (Number(val || 0) / maxVal) * plotH;
+
+  const colPoints = series.map((d, i) => [toX(i), toY(d.collected)]);
+  const outPoints = series.map((d, i) => [toX(i), toY(d.outstanding)]);
+  const colPath = colPoints.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const outPath = outPoints.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const areaPath = `${colPath} L${colPoints[colPoints.length - 1][0].toFixed(1)},${(padT + plotH).toFixed(1)} L${colPoints[0][0].toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+
+  const yTicks = [0, 0.33, 0.66, 1].map((r) => ({
+    y: padT + plotH - r * plotH,
+    label: money(Math.round(maxVal * r), currency).replace(/\.\d+$/, ''),
+  }));
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="w-100" style={{ height: 210 }} role="img" aria-label="Fee collection overview chart">
+      <defs>
+        <linearGradient id="feeColGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#2563eb" stopOpacity="0.18" />
+          <stop offset="100%" stopColor="#2563eb" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      {yTicks.map((tk, i) => (
+        <g key={i}>
+          <line x1={padL} y1={tk.y} x2={w - padR} y2={tk.y} stroke="#e2e8f0" strokeDasharray="3 3" />
+          <text x={padL - 6} y={tk.y + 3} textAnchor="end" fontSize="9.5" fill="#64748b">{tk.label}</text>
+        </g>
+      ))}
+      <path d={areaPath} fill="url(#feeColGrad)" />
+      <path d={colPath} fill="none" stroke="#2563eb" strokeWidth="2.4" strokeLinecap="round" />
+      <path d={outPath} fill="none" stroke="#f59e0b" strokeWidth="2.1" strokeLinecap="round" />
+      {colPoints.map(([x, y], i) => (
+        <circle key={`c-${i}`} cx={x} cy={y} r="3.5" fill="#2563eb" stroke="#ffffff" strokeWidth="1.5" />
+      ))}
+      {outPoints.map(([x, y], i) => (
+        <circle key={`o-${i}`} cx={x} cy={y} r="3" fill="#f59e0b" stroke="#ffffff" strokeWidth="1.2" />
+      ))}
+      {series.map((d, i) => (
+        <text key={d.key} x={toX(i)} y={h - 6} textAnchor="middle" fontSize="10" fill="#64748b">{d.label}</text>
+      ))}
+    </svg>
+  );
+}
+
+// ── Crisp SVG Donut Chart for Fee by Class ─────────────────────────────────────
+function ClassDonut({ items = [], totalCollected, currency }) {
+  const total = items.reduce((s, x) => s + Number(x.amount || 0), 0);
+  if (!total) {
+    return (
+      <div className="text-center py-4 text-muted small">
+        No class payments recorded yet.
+      </div>
+    );
+  }
+  const r = 42;
+  const c = 2 * Math.PI * r;
+  let offset = 0;
+
+  return (
+    <div className="d-flex flex-column align-items-center gap-3">
+      <div className="position-relative" style={{ width: 122, height: 122 }}>
+        <svg viewBox="0 0 110 110" className="w-100 h-100" style={{ transform: 'rotate(-90deg)' }}>
+          {items.map((item, idx) => {
+            const frac = item.amount / total;
+            const dash = frac * c;
+            const seg = (
+              <circle
+                key={item.name}
+                cx="55"
+                cy="55"
+                r={r}
+                fill="none"
+                stroke={DONUT_COLORS[idx % DONUT_COLORS.length]}
+                strokeWidth="15"
+                strokeDasharray={`${dash} ${c}`}
+                strokeDashoffset={-offset}
+              />
+            );
+            offset += dash;
+            return seg;
+          })}
+        </svg>
+        <div className="position-absolute top-50 start-50 translate-middle text-center">
+          <div className="fw-bold small text-dark text-nowrap">{money(totalCollected, currency)}</div>
+          <div className="text-muted" style={{ fontSize: 10 }}>Collected</div>
+        </div>
+      </div>
+
+      <div className="w-100 d-grid gap-1 small">
+        {items.slice(0, 4).map((item, idx) => (
+          <div key={item.name} className="d-flex justify-content-between align-items-center">
+            <span className="d-inline-flex align-items-center gap-2 text-truncate" style={{ maxWidth: 130 }}>
+              <span className="rounded-circle flex-shrink-0" style={{ width: 8, height: 8, background: DONUT_COLORS[idx % DONUT_COLORS.length] }} />
+              <span className="text-truncate">{item.name}</span>
+            </span>
+            <span className="fw-semibold text-dark">{item.percent}%</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ── SVG Ring for Student Fee Status ────────────────────────────────────────────
+function StudentStatusRing({ paid = 0, pending = 0, overdue = 0 }) {
+  const total = paid + pending + overdue;
+  const pct = total > 0 ? Math.round((paid / total) * 100) : 0;
+  const r = 38;
+  const c = 2 * Math.PI * r;
+  const segments = [
+    { label: 'Paid', val: paid, color: '#16a34a' },
+    { label: 'Pending', val: pending, color: '#f59e0b' },
+    { label: 'Overdue', val: overdue, color: '#dc2626' },
+  ];
+  let offset = 0;
+
+  return (
+    <div className="d-flex align-items-center justify-content-between gap-3">
+      <div className="position-relative flex-shrink-0" style={{ width: 98, height: 98 }}>
+        <svg viewBox="0 0 96 96" className="w-100 h-100" style={{ transform: 'rotate(-90deg)' }}>
+          <circle cx="48" cy="48" r={r} fill="none" stroke="#f1f5f9" strokeWidth="11" />
+          {total > 0 ? segments.map((s) => {
+            if (!s.val) return null;
+            const dash = (s.val / total) * c;
+            const el = (
+              <circle
+                key={s.label}
+                cx="48"
+                cy="48"
+                r={r}
+                fill="none"
+                stroke={s.color}
+                strokeWidth="11"
+                strokeDasharray={`${dash} ${c}`}
+                strokeDashoffset={-offset}
+              />
+            );
+            offset += dash;
+            return el;
+          }) : null}
+        </svg>
+        <div className="position-absolute top-50 start-50 translate-middle text-center">
+          <div className="fw-bold text-dark lh-1" style={{ fontSize: 16 }}>{pct}%</div>
+          <div className="text-muted" style={{ fontSize: 10 }}>Paid</div>
+        </div>
+      </div>
+
+      <div className="flex-grow-1 d-grid gap-1 small">
+        {segments.map((s) => (
+          <div key={s.label} className="d-flex justify-content-between align-items-center">
+            <span className="d-inline-flex align-items-center gap-2 text-muted">
+              <span className="rounded-circle" style={{ width: 8, height: 8, background: s.color }} />
+              {s.label}
+            </span>
+            <span className="fw-bold text-dark tabular-nums">{s.val}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export default function FeeManagementPage({ query = {} }) {
   const { t, i18n } = useTranslation();
+  const navigate = useNavigate();
+  const { resource } = useParams();
   const { can, profile } = useAuth();
+  const { activeColors } = useTenant();
 
-  const [recordingOpen, setRecordingOpen] = useState(Boolean(query.class_id || query.month || query.record));
+  const brandColor = activeColors?.primaryColor || '#5b3df5';
+  const allowed = Boolean(can('finance.view'));
+  const canRecord = Boolean(can('finance.create'));
+  const canEdit = Boolean(can('finance.edit') || can('finance.approve'));
+  const canUndo = Boolean(can('finance.approve'));
+  const canExport = Boolean(can('finance.export') || can('reports.export') || can('finance.view'));
+
+  // Determine starting tab from route resource or query params cleanly
+  const initialTab = useMemo(() => {
+    if (query.record) return 'fee_record';
+    if (query.class_id || query.month) return 'pending';
+    if (resource === 'fee-categories' || resource === 'fee-structures') return 'structure';
+    if (resource === 'finance-payments') return 'payments';
+    if (resource === 'expenses') return 'reports';
+    return 'overview';
+  }, [query.record, query.class_id, query.month, resource]);
+
+  const [mainTab, setMainTab] = useState(initialTab);
+  const [recordStudentId, setRecordStudentId] = useState('');
+  const [setFeeModalOpen, setSetFeeModalOpen] = useState(false);
+
+  // Dashboard API
+  const dashboard = useApi(allowed ? '/finance/dashboard' : null, {}, allowed);
+  const dash = dashboard.data || {};
+  const stats = dash.stats || {
+    totalStudents: 0, collected: 0, outstanding: 0, collectionRate: 0,
+    paidStudents: 0, pendingStudents: 0, overdueStudents: 0,
+  };
+  const currency = dash.currency || profile?.school?.currency || 'SOS';
+  const recentPayments = dash.recentPayments || [];
+
+  // Preserved Monthly Register state (for Pending Fees tab)
   const [month, setMonth] = useState(isMonthKey(query.month) ? query.month : monthNow());
   const year = Number(month.slice(0, 4));
   const monthNum = Number(month.slice(5, 7));
   const [classId, setClassId] = useState(query.class_id || '');
-  const [tab, setTab] = useState('unpaid');
+  const [regTab, setRegTab] = useState('unpaid');
   const [search, setSearch] = useState('');
   const [picked, setPicked] = useState([]);
   const [feeDraft, setFeeDraft] = useState('');
@@ -87,26 +298,32 @@ export default function FeeManagementPage({ query = {} }) {
   const [undoReason, setUndoReason] = useState('');
   const [undoBusy, setUndoBusy] = useState(false);
 
-  const allowed = Boolean(can('finance.view'));
-  const canRecord = Boolean(can('finance.create'));
-  const canUndo = Boolean(can('finance.approve'));
+  // Payments list search state
+  const [payQuery, setPayQuery] = useState('');
+  const [methodFilter, setMethodFilter] = useState('');
 
-  // 1. Overview data: Total Revenue, Pending Fees, Overdue Fees
-  const overview = useApi(allowed ? '/finance/monthly/overview' : null, {}, allowed);
-  const overviewData = overview.data || {};
+  // History report year
+  const [reportYear, setReportYear] = useState(new Date().getFullYear());
+  const history = useApi(
+    allowed && mainTab === 'reports' ? '/finance/monthly/history' : null,
+    { year: reportYear },
+    allowed && mainTab === 'reports',
+  );
 
-  // 2. Class & student register data for selected month
   const register = useApi(
-    allowed && recordingOpen ? '/finance/monthly' : null,
+    allowed && mainTab === 'pending' ? '/finance/monthly' : null,
     { month, class_id: classId || undefined },
-    allowed && recordingOpen
+    allowed && mainTab === 'pending',
   );
   const registerData = register.data || {};
-  const classes = registerData.classes || [];
-  const rows = registerData.students || [];
-  const summary = registerData.summary || {};
-  const currency = overviewData.currency || summary.currency || profile?.school?.currency || 'SOS';
-  const fee = registerData.monthly_fee;
+  const classes = registerData.classes || dash.classes || [];
+  const regRows = registerData.students || [];
+  const regSummary = registerData.summary || {};
+  const classFee = registerData.monthly_fee;
+
+  useEffect(() => {
+    setPicked([]);
+  }, [month, classId, regTab]);
 
   const monthLabel = (value) => {
     if (!isMonthKey(value)) return value || '—';
@@ -122,41 +339,70 @@ export default function FeeManagementPage({ query = {} }) {
     return [...all].filter((y) => y >= 2000 && y <= 2100).sort((a, b) => b - a);
   }, [year]);
 
-  useEffect(() => {
-    setPicked([]);
-  }, [month, classId, tab]);
-
-  const visible = useMemo(() => {
+  const visibleReg = useMemo(() => {
     const term = search.trim().toLowerCase();
-    return rows.filter((r) => {
-      if (tab === 'unpaid' && r.status !== 'unpaid' && r.status !== 'partial') return false;
-      if (tab === 'paid' && r.status !== 'paid') return false;
+    return regRows.filter((r) => {
+      if (regTab === 'unpaid' && r.status !== 'unpaid' && r.status !== 'partial') return false;
+      if (regTab === 'paid' && r.status !== 'paid') return false;
       if (term && !`${r.full_name || ''} ${r.admission_number || ''}`.toLowerCase().includes(term)) return false;
       return true;
     });
-  }, [rows, tab, search]);
+  }, [regRows, regTab, search]);
 
-  const countOf = (key) => (key === 'all' ? rows.length : rows.filter((r) => (key === 'paid' ? r.status === 'paid' : r.status !== 'paid')).length);
+  const filteredPayments = useMemo(() => {
+    const q = payQuery.trim().toLowerCase();
+    return recentPayments.filter((p) => {
+      if (methodFilter && p.payment_method !== methodFilter) return false;
+      if (q) {
+        const hay = [
+          p.students?.full_name,
+          p.students?.admission_number,
+          p.students?.classes?.name,
+          p.transaction_reference,
+          p.provider_reference,
+        ].filter(Boolean).join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [recentPayments, payQuery, methodFilter]);
 
-  const reloadAll = () => {
-    overview.reload();
-    if (recordingOpen) register.reload();
+  const reloadAll = useCallback(() => {
+    dashboard.reload();
+    if (mainTab === 'pending') register.reload();
+    if (mainTab === 'reports') history.reload();
+  }, [dashboard, register, history, mainTab]);
+
+  const openFeeRecord = (studentId = '') => {
+    setRecordStudentId(studentId);
+    setMainTab('fee_record');
   };
 
-  const openPay = (student) => {
-    setPaying(student ? { kind: 'one', students: [student] } : { kind: 'many', students: rows.filter((r) => picked.includes(r.id)) });
-    setPayAmount('');
-    setPayMethod('cash');
-    setPayReference('');
+  const handleSaveClassFee = async () => {
+    const val = Number(feeDraft);
+    if (!classId || !Number.isFinite(val) || val < 0) {
+      toast.error('Enter a valid non-negative amount.');
+      return;
+    }
+    setFeeSaving(true);
+    try {
+      await apiPost('/finance/monthly/fee', { class_id: classId, amount: round2(val), currency });
+      toast.success('Monthly fee saved for this class.');
+      setFeeDraft('');
+      reloadAll();
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setFeeSaving(false);
+    }
   };
-  const closePay = () => setPaying(null);
 
-  const pay = async () => {
+  const handleBatchPay = async () => {
     if (!paying) return;
     const ids = paying.students.map((s) => s.id);
     if (!ids.length) return;
     if (paying.kind === 'one' && !(Number(payAmount) > 0) && paying.students[0].amount_due == null) {
-      toast.error(t('modules.feeAmountNeeded', { defaultValue: 'Set the monthly fee for this class, or type the amount being paid.' }));
+      toast.error('Set the monthly fee for this class, or enter the payment amount.');
       return;
     }
     setPayBusy(true);
@@ -170,600 +416,819 @@ export default function FeeManagementPage({ query = {} }) {
         ...(payReference.trim() ? { provider_reference: payReference.trim() } : {}),
       });
       const out = body.data || {};
-      const skippedNote = out.skipped ? ` · ${t('modules.alreadyRecordedCount', { defaultValue: '{{count}} already recorded', count: out.skipped })}` : '';
-      toast.success(
-        `${t('modules.feesRecorded', { defaultValue: 'Recorded for' })} ${out.recorded || 0} ${t('modules.learners', { defaultValue: 'learner(s)' })} · ${monthLabel(month)}${skippedNote}`
-      );
-      closePay();
-      register.reload();
-      overview.reload();
-    } catch (error) {
-      toast.error(error.message);
+      toast.success(`Recorded ${out.recorded || 0} student fee(s) for ${monthLabel(month)}.`);
+      setPaying(null);
+      reloadAll();
+    } catch (e) {
+      toast.error(e.message);
     } finally {
       setPayBusy(false);
     }
   };
 
-  const saveFee = async () => {
-    const value = Number(feeDraft);
-    if (!classId) return;
-    if (!Number.isFinite(value) || value < 0) {
-      toast.error(t('modules.feeAmountInvalid', { defaultValue: 'Enter the monthly fee as an amount of money.' }));
-      return;
-    }
-    setFeeSaving(true);
-    try {
-      await apiPost('/finance/monthly/fee', { class_id: classId, amount: round2(value), currency });
-      toast.success(t('modules.monthlyFeeSaved', { defaultValue: 'Monthly fee saved for this class' }));
-      setFeeDraft('');
-      register.reload();
-      overview.reload();
-    } catch (error) {
-      toast.error(error.message);
-    } finally {
-      setFeeSaving(false);
-    }
-  };
-
-  const undo = async () => {
-    if (!undoing?.payment) return;
+  const handleUndo = async () => {
+    const targetId = undoing?.payment?.id || undoing?.id;
+    if (!targetId) return;
     if (undoReason.trim().length < 3) {
-      toast.error(t('modules.reverseReasonNeeded', { defaultValue: 'Say why the payment is being removed.' }));
+      toast.error('Enter a reason (at least 3 characters) for removing this payment.');
       return;
     }
     setUndoBusy(true);
     try {
-      await apiPost(`/finance/payments/${undoing.payment.id}/reverse`, { reason: undoReason.trim() });
-      toast.success(t('modules.paymentRemoved', { defaultValue: 'Payment removed — the learner is back on the list to pay.' }));
+      await apiPost(`/finance/payments/${targetId}/reverse`, { reason: undoReason.trim() });
+      toast.success('Payment reversed.');
       setUndoing(null);
       setUndoReason('');
-      register.reload();
-      overview.reload();
-    } catch (error) {
-      toast.error(error.message);
+      reloadAll();
+    } catch (e) {
+      toast.error(e.message);
     } finally {
       setUndoBusy(false);
     }
   };
 
-  const exportCsv = () => {
-    const head = ['Name', 'Admission number', 'Section', 'Fee', 'Paid', 'Status', 'Reference', 'Paid on'];
-    const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const lines = [head.map(cell).join(',')];
-    for (const r of visible) {
-      lines.push([
-        r.full_name,
-        r.admission_number,
-        r.section,
-        r.amount_due ?? '',
-        r.paid_amount,
-        r.status,
-        r.payment?.transaction_reference || '',
-        r.payment?.paid_at || '',
-      ].map(cell).join(','));
-    }
-    const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `fees-${month}-${(registerData.class_name || 'class').replace(/[^A-Za-z0-9]+/g, '-').toLowerCase()}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+  const handleExportPayments = () => {
+    downloadFile('/reports/payments', 'fee-payments-export.csv').catch((e) => toast.error(e.message));
   };
 
-  const gapOrError = (error, reload) => (
-    isMigrationGap(error) ? (
-      <div className="card-soft p-4">
-        <div className="d-flex gap-3 align-items-start">
-          <div className="stat-icon tone-warn flex-shrink-0"><CalendarDays size={20} /></div>
-          <div className="min-width-0">
-            <div className="fw-semibold">{t('modules.monthlyMigrationTitle', { defaultValue: 'The monthly register is not switched on yet' })}</div>
-            <div className="small text-muted mt-1">
-              {t('modules.monthlyMigrationHint', {
-                defaultValue: 'Your school database is missing the table this screen reads. On the platform database, run {{file}} in the SQL editor once, then press Retry here.',
-                file: MONTHLY_FILE,
-              })}
-            </div>
-            <div className="small font-monospace text-muted mt-2">{MONTHLY_FILE}</div>
-            <button type="button" className="btn btn-sm btn-outline-primary mt-3" onClick={reload}>{t('common.retry', { defaultValue: 'Retry' })}</button>
-          </div>
+  if (!allowed) {
+    return (
+      <>
+        <PageHeader title={t('modules.fee-management', { defaultValue: 'Fee Management' })} />
+        <div className="alert alert-warning small">
+          {t('modules.noFinanceView', { defaultValue: 'Your role cannot read fee management (finance.view).' })}
         </div>
-      </div>
-    ) : (
-      <ErrorState error={error} onRetry={reload} />
-    )
-  );
+      </>
+    );
+  }
+
+  // Dedicated Screen 2: Fee Record screen
+  if (mainTab === 'fee_record') {
+    return (
+      <FeeRecordView
+        dashboardData={dash}
+        brandColor={brandColor}
+        currency={currency}
+        initialStudentId={recordStudentId}
+        onBack={() => setMainTab('payments')}
+        onViewAllPayments={() => setMainTab('payments')}
+        onRecorded={reloadAll}
+      />
+    );
+  }
+
+  const kpis = [
+    {
+      label: 'Total Students',
+      value: stats.totalStudents ?? 0,
+      sub: 'Active',
+      icon: Users,
+      tint: '#f0f7ff',
+      iconBg: '#dbeafe',
+      color: '#2563eb',
+      spark: 'M0,26 C25,22 50,15 75,18 C100,21 120,10 140,6',
+    },
+    {
+      label: 'Total Collected',
+      value: money(stats.collected ?? 0, currency),
+      sub: `${recentPayments.length} receipts`,
+      icon: Wallet,
+      tint: '#f0fdf4',
+      iconBg: '#dcfce7',
+      color: '#16a34a',
+      spark: 'M0,24 C25,22 50,18 75,12 C100,8 120,14 140,8',
+    },
+    {
+      label: 'Outstanding Balance',
+      value: money(stats.outstanding ?? 0, currency),
+      sub: `${(stats.pendingStudents ?? 0) + (stats.overdueStudents ?? 0)} owing`,
+      icon: CircleDollarSign,
+      tint: '#fffaf0',
+      iconBg: '#fef3c7',
+      color: '#d97706',
+      spark: 'M0,25 C30,24 55,16 82,19 C108,22 122,12 140,9',
+    },
+    {
+      label: 'Collection Rate',
+      value: `${stats.collectionRate ?? 0}%`,
+      sub: `${stats.paidStudents ?? 0} settled`,
+      icon: CalendarCheck,
+      tint: '#f5f3ff',
+      iconBg: '#ede9fe',
+      color: '#7c3aed',
+      spark: 'M0,24 C25,20 55,16 85,12 C110,9 125,8 140,6',
+    },
+  ];
+
+  const navTabs = [
+    { key: 'overview', label: 'Overview', icon: Layers },
+    { key: 'payments', label: 'Payments', icon: CreditCard },
+    { key: 'pending', label: 'Pending Fees', icon: AlertCircle },
+    { key: 'structure', label: 'Fee Structure', icon: Settings },
+    { key: 'discounts', label: 'Discounts', icon: Percent },
+    { key: 'reports', label: 'Reports', icon: BarChart3 },
+  ];
 
   return (
-    <>
-      <PageHeader
-        title={t('modules.fee-management', { defaultValue: 'Fee Management' })}
-        subtitle={t('modules.feeManagementHint', {
-          defaultValue: 'View total revenue, pending and overdue fees, and record fee payments for any month and class.',
-        })}
-        actions={(
-          <div className="d-flex align-items-center gap-2">
-            {recordingOpen && visible.length > 0 && (
-              <button type="button" className="btn btn-outline-secondary btn-sm d-flex align-items-center gap-1" onClick={exportCsv}>
-                <Download size={14} /> {t('common.export')}
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-outline-secondary btn-sm d-flex align-items-center gap-1"
-              onClick={reloadAll}
-              title={t('common.refresh')}
-            >
-              <RefreshCw size={14} /> {t('common.refresh')}
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm d-flex align-items-center gap-1 ${recordingOpen ? 'btn-outline-secondary' : 'btn-primary'}`}
-              onClick={() => setRecordingOpen((open) => !open)}
-            >
-              {recordingOpen ? <X size={14} /> : <CalendarCheck size={14} />}
-              {recordingOpen
-                ? t('common.close', { defaultValue: 'Close' })
-                : t('modules.recordFeeForMonth', { defaultValue: 'Record Fee for Month' })}
-            </button>
+    <div className="d-grid gap-3">
+      {/* ── TOP HEADER BAR matching Mockup 1 ── */}
+      <div className="d-flex flex-wrap align-items-center justify-content-between gap-3 bg-white rounded-4 border p-3 p-lg-4 shadow-xs">
+        <div className="d-flex align-items-center gap-3">
+          <span
+            className="rounded-circle d-inline-flex align-items-center justify-content-center text-white shadow-sm flex-shrink-0"
+            style={{ width: 50, height: 50, background: brandColor }}
+          >
+            <CreditCard size={22} />
+          </span>
+          <div>
+            <h1 className="h4 fw-bold mb-0 text-dark">Fee Management</h1>
+            <div className="small text-muted">Manage fees, collect payments and track student balances</div>
           </div>
-        )}
-      />
-
-      {!allowed && (
-        <div className="alert alert-warning small">
-          {t('modules.noFinanceView', { defaultValue: 'Your role cannot read fee management (finance.view), so there is nothing to show.' })}
         </div>
-      )}
 
-      {allowed && (
-        <>
-          {/* Top Stat Cards: Total Revenue, Pending Fees, Overdue Fees */}
-          {overview.error ? (
-            gapOrError(overview.error, overview.reload)
-          ) : (
-            <div className="row g-3 mb-4">
-              <div className="col-12 col-md-4">
-                <StatCard
-                  label={t('modules.totalRevenue', { defaultValue: 'Total Revenue' })}
-                  value={overview.loading && !overview.data ? '…' : money(overviewData.revenue ?? 0, currency)}
-                  icon={CircleDollarSign}
-                  tone="brand"
-                  hint={t('modules.totalRevenueHint', { defaultValue: 'Total fees collected to date' })}
-                />
-              </div>
-              <div className="col-12 col-md-4">
-                <StatCard
-                  label={t('modules.pendingFees', { defaultValue: 'Pending Fees' })}
-                  value={overview.loading && !overview.data ? '…' : money(overviewData.pending ?? 0, currency)}
-                  icon={Clock}
-                  tone={(overviewData.pending ?? 0) > 0 ? 'warn' : 'ok'}
-                  hint={t('modules.pendingFeesHint', { defaultValue: 'Owed for the current month' })}
-                />
-              </div>
-              <div className="col-12 col-md-4">
-                <StatCard
-                  label={t('modules.overdueFees', { defaultValue: 'Overdue Fees' })}
-                  value={overview.loading && !overview.data ? '…' : money(overviewData.overdue ?? 0, currency)}
-                  icon={AlertTriangle}
-                  tone={(overviewData.overdue ?? 0) > 0 ? 'danger' : 'ok'}
-                  hint={t('modules.overdueFeesHint', { defaultValue: 'Unpaid from earlier months' })}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Primary Action Button Banner (when recorder is not expanded) */}
-          {!recordingOpen && (
-            <div className="card-soft p-5 text-center my-3">
-              <div className="stat-icon tone-brand mx-auto mb-3" style={{ width: 56, height: 56 }}>
-                <CalendarCheck size={28} />
-              </div>
-              <h4 className="fw-bold mb-2">{t('modules.feeManagementTitle', { defaultValue: 'Record Monthly Fees' })}</h4>
-              <p className="text-muted small mx-auto mb-4" style={{ maxWidth: 520 }}>
-                {t('modules.recordFeePrompt', {
-                  defaultValue: 'Select the month and class to view learners, see who has paid or not paid, and record fee payments.',
-                })}
-              </p>
+        <div className="d-flex flex-wrap align-items-center gap-2">
+          {canRecord ? (
+            <>
               <button
                 type="button"
-                className="btn btn-primary btn-lg d-inline-flex align-items-center gap-2 shadow-sm px-4"
-                onClick={() => setRecordingOpen(true)}
+                className="btn btn-sm text-white rounded-3 px-3 py-2 fw-semibold d-inline-flex align-items-center gap-1 shadow-xs"
+                style={{ background: brandColor, borderColor: brandColor }}
+                onClick={() => openFeeRecord()}
               >
-                <CalendarCheck size={20} />
-                <span>{t('modules.recordFeeForMonth', { defaultValue: 'Record Fee for Month' })}</span>
+                <Plus size={15} /> Record Payment
               </button>
-            </div>
-          )}
+              <button
+                type="button"
+                className="btn btn-sm btn-light border rounded-3 px-3 py-2 fw-semibold d-inline-flex align-items-center gap-1"
+                onClick={() => setSetFeeModalOpen(true)}
+              >
+                <CircleDollarSign size={14} /> Set Fees
+              </button>
+            </>
+          ) : null}
 
-          {/* Expanded Recording Workspace: Select Month, Select Class, Student Register & Filters */}
-          {recordingOpen && (
-            <div className="card-soft p-3 mb-4 border border-primary-subtle">
-              <div className="d-flex align-items-center justify-content-between pb-3 mb-3 border-bottom">
-                <div className="d-flex align-items-center gap-2">
-                  <div className="stat-icon tone-brand flex-shrink-0"><CalendarCheck size={18} /></div>
-                  <div>
-                    <div className="fw-semibold">{t('modules.recordFeeForMonth', { defaultValue: 'Record Fee for Month' })}</div>
-                    <div className="small text-muted">{monthLabel(month)}{classId ? ` · ${registerData.class_name || ''}` : ''}</div>
+          <button
+            type="button"
+            className="btn btn-sm btn-light border rounded-3 px-3 py-2 fw-semibold d-inline-flex align-items-center gap-1"
+            onClick={() => setMainTab('reports')}
+          >
+            <BarChart3 size={14} /> View Reports
+          </button>
+
+          {canExport ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-light border rounded-3 px-3 py-2 fw-semibold d-inline-flex align-items-center gap-1"
+              onClick={handleExportPayments}
+            >
+              <Download size={14} /> Export
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {/* ── ROW 1: 4 PASTEL SPARKLINE KPI CARDS ── */}
+      <div className="row g-3">
+        {kpis.map((k) => {
+          const Icon = k.icon;
+          return (
+            <div key={k.label} className="col-6 col-xl-3">
+              <div className="adm-kpi-card rounded-4 border p-3 h-100 position-relative overflow-hidden" style={{ background: k.tint }}>
+                <div className="d-flex align-items-start justify-content-between gap-2 position-relative" style={{ zIndex: 2 }}>
+                  <div className="d-flex align-items-center gap-2 gap-sm-3 min-width-0">
+                    <span
+                      className="rounded-3 d-inline-flex align-items-center justify-content-center flex-shrink-0"
+                      style={{ width: 42, height: 42, background: k.iconBg, color: k.color }}
+                    >
+                      <Icon size={20} />
+                    </span>
+                    <div className="min-width-0">
+                      <div className="fw-bold fs-5 lh-sm text-dark tabular-nums text-truncate">{dashboard.loading && !dashboard.data ? '…' : k.value}</div>
+                      <div className="small text-muted">{k.label}</div>
+                    </div>
+                  </div>
+                  <span className="badge bg-white text-muted border fw-medium d-none d-sm-inline-block" style={{ fontSize: 10.5 }}>
+                    {k.sub}
+                  </span>
+                </div>
+                <Spark idPrefix="fm" color={k.color} path={k.spark} />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* ── ROW 2: PILL TAB BAR matching Mockup 1 ── */}
+      <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 bg-white p-2 rounded-4 border shadow-xs">
+        <div className="d-flex flex-wrap gap-1">
+          {navTabs.map((tb) => {
+            const active = mainTab === tb.key;
+            const Icon = tb.icon;
+            return (
+              <button
+                key={tb.key}
+                type="button"
+                onClick={() => setMainTab(tb.key)}
+                className={`btn btn-sm rounded-3 px-3 py-2 d-inline-flex align-items-center gap-2 fw-semibold ${
+                  active ? 'text-white' : 'btn-light bg-transparent text-dark border-0'
+                }`}
+                style={active ? { background: brandColor } : undefined}
+              >
+                <Icon size={14} /> <span>{tb.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button type="button" className="btn btn-sm btn-light border rounded-3 px-2" onClick={reloadAll} title="Refresh">
+          <RefreshCw size={14} className={dashboard.loading ? 'animate-spin' : ''} />
+        </button>
+      </div>
+
+      {dashboard.error ? <ErrorState error={dashboard.error} onRetry={reloadAll} /> : null}
+
+      {/* ═══════════════════════ TAB: OVERVIEW ═══════════════════════ */}
+      {mainTab === 'overview' ? (
+        <div className="d-grid gap-3">
+          {/* Middle Row: Collection Chart (6) + Fee by Class Donut (3) + Fee Settings (3) */}
+          <div className="row g-3 align-items-stretch">
+            <div className="col-12 col-xl-6">
+              <div className="card-soft rounded-4 p-3 p-lg-4 bg-white h-100 d-flex flex-column justify-content-between">
+                <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                  <div className="fw-bold text-dark d-flex align-items-center gap-2">
+                    <BarChart3 size={16} style={{ color: brandColor }} />
+                    <span>Fee Collection Overview</span>
+                  </div>
+                  <div className="d-flex align-items-center gap-3 small">
+                    <span className="d-inline-flex align-items-center gap-1"><span className="rounded-circle" style={{ width: 8, height: 8, background: '#2563eb' }} /> Collected</span>
+                    <span className="d-inline-flex align-items-center gap-1"><span className="rounded-circle" style={{ width: 8, height: 8, background: '#f59e0b' }} /> Outstanding</span>
                   </div>
                 </div>
+                <CollectionLineChart series={dash.monthlySeries || []} currency={currency} />
+              </div>
+            </div>
+
+            <div className="col-12 col-md-6 col-xl-3">
+              <div className="card-soft rounded-4 p-3 p-lg-4 bg-white h-100">
+                <div className="fw-bold text-dark mb-3">Fee by Class</div>
+                <ClassDonut items={dash.byClass || []} totalCollected={stats.collected ?? 0} currency={currency} />
+              </div>
+            </div>
+
+            <div className="col-12 col-md-6 col-xl-3">
+              <div className="card-soft rounded-4 overflow-hidden bg-white h-100 d-flex flex-column p-0">
+                <div className="px-3 py-3 text-white fw-bold d-flex align-items-center gap-2" style={{ background: brandColor }}>
+                  <Settings size={16} /> <span>Fee Settings</span>
+                </div>
+                <div className="p-3 small d-grid gap-2 flex-grow-1">
+                  <div className="d-flex justify-content-between align-items-center">
+                    <span className="text-muted">Academic Year</span>
+                    <span className="fw-semibold text-dark">{dash.settings?.academicYear || 'Not Set'}</span>
+                  </div>
+                  <div className="d-flex justify-content-between align-items-center">
+                    <span className="text-muted">Currency</span>
+                    <span className="fw-semibold text-dark">{currency}</span>
+                  </div>
+                  <div className="d-flex justify-content-between align-items-center">
+                    <span className="text-muted">Next Due Date</span>
+                    <span className="fw-semibold text-dark">{dash.settings?.nextDueDate ? dateOnly(dash.settings.nextDueDate) : 'End of month'}</span>
+                  </div>
+                  <div className="d-flex justify-content-between align-items-center">
+                    <span className="text-muted">Methods</span>
+                    <span className="fw-semibold text-dark">Bank, Mobile, Cash</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-light border rounded-3 py-2 fw-semibold mt-auto"
+                    onClick={() => navigate('/school/settings')}
+                  >
+                    <Settings size={13} className="me-1" /> Manage Settings
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Row: Recent Payments (8) + Student Fee Status (4) */}
+          <div className="row g-3 align-items-stretch">
+            <div className="col-12 col-xl-8">
+              <div className="card-soft rounded-4 p-3 p-lg-4 bg-white h-100">
+                <div className="d-flex justify-content-between align-items-center pb-2 mb-2 border-bottom">
+                  <div className="fw-bold text-dark d-flex align-items-center gap-2">
+                    <CreditCard size={16} style={{ color: brandColor }} />
+                    <span>Recent Payments</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-link btn-sm text-decoration-none fw-semibold p-0"
+                    style={{ color: brandColor }}
+                    onClick={() => setMainTab('payments')}
+                  >
+                    View All →
+                  </button>
+                </div>
+
+                {!recentPayments.length ? (
+                  <EmptyState title="No recent fee payments recorded yet" />
+                ) : (
+                  <div className="table-responsive">
+                    <table className="table table-hover align-middle mb-0 small">
+                      <thead className="table-light text-muted">
+                        <tr>
+                          <th style={{ width: 34 }}>#</th>
+                          <th>Student</th>
+                          <th>Class</th>
+                          <th>Amount</th>
+                          <th>Payment Method</th>
+                          <th>Date</th>
+                          <th>Status</th>
+                          <th className="text-end" />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {recentPayments.slice(0, 6).map((p, i) => (
+                          <tr key={p.id}>
+                            <td className="text-muted tabular-nums">{i + 1}</td>
+                            <td>
+                              <div className="d-flex align-items-center gap-2">
+                                <span className="avatar flex-shrink-0" style={{ width: 30, height: 30, fontSize: 11 }}>
+                                  {initialsOf(p.students?.full_name)}
+                                </span>
+                                <span className="fw-semibold text-dark">{p.students?.full_name || 'Student'}</span>
+                              </div>
+                            </td>
+                            <td>{p.students?.classes?.name || '—'}</td>
+                            <td className="fw-bold tabular-nums">{money(p.amount, p.currency || currency)}</td>
+                            <td>{formatMethod(p.payment_method)}</td>
+                            <td className="text-nowrap text-muted">{dateOnly(p.paid_at)}</td>
+                            <td>
+                              <span className="badge rounded-pill px-2 py-1 fw-semibold" style={{ background: '#dcfce7', color: '#15803d' }}>
+                                Completed
+                              </span>
+                            </td>
+                            <td className="text-end">
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-light border rounded-pill px-2 py-0"
+                                onClick={() => openFeeRecord(p.student_id)}
+                                title="Record / inspect student fee"
+                              >
+                                <MoreHorizontal size={13} />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="col-12 col-xl-4">
+              <div className="card-soft rounded-4 p-3 p-lg-4 bg-white h-100 d-flex flex-column justify-content-between gap-3">
+                <div className="d-flex justify-content-between align-items-center">
+                  <div className="fw-bold text-dark">Student Fee Status</div>
+                  <button
+                    type="button"
+                    className="btn btn-link btn-sm text-decoration-none fw-semibold p-0"
+                    style={{ color: brandColor }}
+                    onClick={() => setMainTab('pending')}
+                  >
+                    View Details →
+                  </button>
+                </div>
+
+                <StudentStatusRing
+                  paid={stats.paidStudents ?? 0}
+                  pending={stats.pendingStudents ?? 0}
+                  overdue={stats.overdueStudents ?? 0}
+                />
+
+                <div
+                  className="rounded-3 p-3 d-flex align-items-start gap-2 small"
+                  style={{ background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8' }}
+                >
+                  <Info size={16} className="flex-shrink-0 mt-1" />
+                  <div>
+                    <div>
+                      {(stats.pendingStudents ?? 0) + (stats.overdueStudents ?? 0)} student(s) currently have pending or overdue balances.
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-link btn-sm p-0 fw-semibold text-decoration-none mt-1"
+                      style={{ color: '#1d4ed8' }}
+                      onClick={() => navigate('/school/send-notice')}
+                    >
+                      Send Reminder →
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* ═══════════════════════ TAB: PAYMENTS LEDGER ═══════════════════════ */}
+      {mainTab === 'payments' ? (
+        <div className="card-soft rounded-4 p-3 p-lg-4 bg-white d-grid gap-3">
+          <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 pb-2 border-bottom">
+            <div className="fw-bold text-dark">All Fee Payments ({filteredPayments.length})</div>
+            <div className="d-flex flex-wrap align-items-center gap-2">
+              <div className="input-group input-group-sm" style={{ width: 220 }}>
+                <span className="input-group-text bg-white text-muted"><Search size={13} /></span>
+                <input
+                  className="form-control"
+                  placeholder="Search student or receipt..."
+                  value={payQuery}
+                  onChange={(e) => setPayQuery(e.target.value)}
+                />
+              </div>
+              <select className="form-select form-select-sm" style={{ width: 145 }} value={methodFilter} onChange={(e) => setMethodFilter(e.target.value)}>
+                <option value="">All Methods</option>
+                {METHODS.map((m) => <option key={m} value={m}>{formatMethod(m)}</option>)}
+              </select>
+              {canRecord ? (
                 <button
                   type="button"
-                  className="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1"
-                  onClick={() => setRecordingOpen(false)}
+                  className="btn btn-sm text-white fw-semibold rounded-3 px-3"
+                  style={{ background: brandColor, borderColor: brandColor }}
+                  onClick={() => openFeeRecord()}
                 >
-                  <X size={14} /> {t('common.close', { defaultValue: 'Close' })}
+                  <Plus size={14} className="me-1" /> Open Fee Record
                 </button>
-              </div>
+              ) : null}
+            </div>
+          </div>
 
-              {/* Selector Bar: Month and Class */}
-              <div className="row g-3 align-items-end mb-3">
-                <div className="col-12 col-md-5">
-                  <label className="form-label small fw-semibold d-flex align-items-center gap-1" htmlFor="fee-month">
-                    <CalendarDays size={14} /> {t('modules.monthToRecord', { defaultValue: 'Month being recorded' })}
-                  </label>
+          {!filteredPayments.length ? (
+            <EmptyState title="No recorded payments match your search" />
+          ) : (
+            <div className="table-responsive">
+              <table className="table table-hover align-middle mb-0 small">
+                <thead className="table-light text-muted">
+                  <tr>
+                    <th>Date</th>
+                    <th>Reference</th>
+                    <th>Student</th>
+                    <th>Class</th>
+                    <th>Period / Note</th>
+                    <th>Method</th>
+                    <th className="text-end">Amount</th>
+                    <th className="text-end">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredPayments.map((p) => (
+                    <tr key={p.id}>
+                      <td className="text-nowrap">{dateOnly(p.paid_at)}</td>
+                      <td className="font-monospace small">{p.transaction_reference}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-link btn-sm p-0 text-decoration-none fw-semibold text-dark"
+                          onClick={() => openFeeRecord(p.student_id)}
+                        >
+                          {p.students?.full_name || 'Student'}
+                        </button>
+                      </td>
+                      <td>{p.students?.classes?.name || '—'}</td>
+                      <td className="text-muted">{p.period_month || p.note || 'General fee'}</td>
+                      <td>{formatMethod(p.payment_method)}</td>
+                      <td className="text-end fw-bold tabular-nums">{money(p.amount, p.currency || currency)}</td>
+                      <td className="text-end">
+                        {canUndo ? (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-link text-danger p-0 text-decoration-none"
+                            onClick={() => { setUndoing(p); setUndoReason(''); }}
+                          >
+                            <Undo2 size={13} /> Undo
+                          </button>
+                        ) : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {/* ═══════════════════════ TAB: PENDING FEES (MONTHLY REGISTER) ═══════════════════════ */}
+      {mainTab === 'pending' ? (
+        <div className="card-soft rounded-4 p-3 p-lg-4 bg-white d-grid gap-3">
+          {register.error ? (
+            isMigrationGap(register.error) ? (
+              <div className="alert alert-warning small mb-0">
+                The monthly fee register table (`supabase/migrations/0021_monthly_fees.sql`) has not been migrated yet.
+              </div>
+            ) : (
+              <ErrorState error={register.error} onRetry={register.reload} />
+            )
+          ) : (
+            <>
+              <div className="row g-3 align-items-end">
+                <div className="col-12 col-md-4">
+                  <label className="form-label small fw-semibold"><CalendarDays size={14} className="me-1" /> Month</label>
                   <div className="d-flex gap-2">
-                    <select
-                      id="fee-month"
-                      className="form-select"
-                      value={monthNum}
-                      onChange={(e) => setMonth(toMonthKey(year, Number(e.target.value)))}
-                    >
+                    <select className="form-select form-select-sm" value={monthNum} onChange={(e) => setMonth(toMonthKey(year, Number(e.target.value)))}>
                       {MONTH_NUMBERS.map((n) => (
-                        <option key={n} value={n}>
-                          {t(`months.${n}`, { defaultValue: new Date(2026, n - 1, 1).toLocaleDateString(i18n.language, { month: 'long' }) })}
-                        </option>
+                        <option key={n} value={n}>{new Date(2026, n - 1, 1).toLocaleDateString(i18n.language, { month: 'long' })}</option>
                       ))}
                     </select>
-                    <select
-                      className="form-select"
-                      style={{ maxWidth: 130 }}
-                      value={year}
-                      aria-label={t('modules.year', { defaultValue: 'Year' })}
-                      onChange={(e) => setMonth(toMonthKey(Number(e.target.value), monthNum))}
-                    >
+                    <select className="form-select form-select-sm" style={{ maxWidth: 110 }} value={year} onChange={(e) => setMonth(toMonthKey(Number(e.target.value), monthNum))}>
                       {yearOptions.map((y) => <option key={y} value={y}>{y}</option>)}
                     </select>
                   </div>
                 </div>
 
                 <div className="col-12 col-md-4">
-                  <label className="form-label small fw-semibold d-flex align-items-center gap-1" htmlFor="fee-class">
-                    <GraduationCap size={14} /> {t('modules.classToRecord', { defaultValue: 'Class' })}
-                  </label>
-                  <select
-                    id="fee-class"
-                    className="form-select"
-                    value={classId}
-                    disabled={!classes.length}
-                    onChange={(e) => setClassId(e.target.value)}
-                  >
-                    <option value="">
-                      {classes.length ? t('modules.chooseClass', { defaultValue: 'Choose a class' }) : t('modules.noClassesYet', { defaultValue: 'No classes in the school yet' })}
-                    </option>
+                  <label className="form-label small fw-semibold"><GraduationCap size={14} className="me-1" /> Class</label>
+                  <select className="form-select form-select-sm" value={classId} onChange={(e) => setClassId(e.target.value)}>
+                    <option value="">Choose a class...</option>
                     {classes.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name}{c.monthly_fee != null ? ` · ${money(c.monthly_fee, c.currency || currency)}` : ` · ${t('modules.feeNotSet', { defaultValue: 'no monthly fee set' })}`}
+                        {c.name}{c.monthly_fee != null ? ` · ${money(c.monthly_fee, c.currency || currency)}` : ''}
                       </option>
                     ))}
                   </select>
                 </div>
 
-                <div className="col-12 col-md-3">
-                  <div className="text-muted small fw-semibold d-flex align-items-center gap-1">
-                    <CircleDollarSign size={14} /> {t('modules.classMonthlyFee', { defaultValue: 'Monthly fee' })}
+                <div className="col-12 col-md-4 d-flex flex-wrap align-items-center justify-content-between gap-2">
+                  <div>
+                    <div className="small text-muted">Class Monthly Fee</div>
+                    <div className="fw-bold tabular-nums">{classFee != null ? money(classFee, currency) : 'Not set'}</div>
                   </div>
-                  {!classId ? (
-                    <div className="small text-muted">—</div>
-                  ) : fee == null ? (
-                    <div className="small text-danger">{t('modules.feeMissingShort', { defaultValue: 'No fee set for this class yet' })}</div>
-                  ) : (
-                    <div className="fs-5 fw-semibold tabular-nums text-primary">{money(fee, currency)}</div>
-                  )}
+                  {canRecord ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm text-white fw-semibold rounded-3"
+                      style={{ background: brandColor, borderColor: brandColor }}
+                      onClick={() => openFeeRecord()}
+                    >
+                      <Plus size={14} className="me-1" /> Fee Record
+                    </button>
+                  ) : null}
                 </div>
               </div>
 
-              {/* Set/Update Monthly Fee for selected class */}
-              {classId && (
-                <div className="d-flex flex-wrap align-items-center gap-2 mb-3 pt-2 border-top">
-                  <span className="small text-muted">{t('modules.changeFeeLabel', { defaultValue: 'Change monthly fee for this class' })}:</span>
+              {classId && canRecord ? (
+                <div className="d-flex flex-wrap align-items-center gap-2 pt-2 border-top small">
+                  <span className="text-muted">Update monthly fee for this class:</span>
                   <input
                     type="number"
                     min="0"
                     step="any"
-                    inputMode="decimal"
                     className="form-control form-control-sm"
-                    style={{ maxWidth: 160 }}
-                    placeholder={fee == null ? '0.00' : String(fee)}
+                    style={{ maxWidth: 140 }}
+                    placeholder={classFee == null ? '0.00' : String(classFee)}
                     value={feeDraft}
-                    aria-label={t('modules.monthlyFee', { defaultValue: 'Monthly fee' })}
                     onChange={(e) => setFeeDraft(e.target.value)}
                   />
-                  <button
-                    type="button"
-                    className="btn btn-outline-primary btn-sm"
-                    onClick={saveFee}
-                    disabled={feeSaving || !canRecord || !feeDraft}
-                  >
-                    {feeSaving ? '…' : t('common.save')}
+                  <button type="button" className="btn btn-sm btn-outline-primary" disabled={feeSaving || !feeDraft} onClick={handleSaveClassFee}>
+                    {feeSaving ? 'Saving…' : 'Save'}
                   </button>
-                  {!canRecord && (
-                    <span className="small text-muted">{t('modules.needFinanceCreate', { defaultValue: 'Your role can read fees but not change them.' })}</span>
-                  )}
                 </div>
-              )}
+              ) : null}
 
-              {/* Register Table & Filters */}
-              {register.error ? (
-                gapOrError(register.error, register.reload)
-              ) : !classId ? (
-                <div className="bg-white rounded p-4 text-center border">
-                  <EmptyState
-                    icon={Users}
-                    title={t('modules.pickClassFirst', { defaultValue: 'Choose a class' })}
-                    hint={t('modules.pickClassFirstHint', { defaultValue: 'Pick a month and class to view students, see paid and unpaid fees, and record payments.' })}
-                  />
-                </div>
+              {!classId ? (
+                <EmptyState icon={Users} title="Pick a class above to manage its monthly fee checklist" />
               ) : register.loading && !register.data ? (
-                <div className="p-4 text-center"><Spinner label={t('common.loading')} /></div>
+                <Spinner />
               ) : (
                 <>
-                  {!registerData.fee_configured && (
-                    <div className="alert alert-warning small mb-3">
-                      {t('modules.feeMissingHint', {
-                        defaultValue: 'This class has no monthly fee yet. Set the fee above, or type an amount each time you record a payment.',
-                      })}
-                    </div>
-                  )}
-
-                  {/* Class mini-summary */}
-                  <div className="row g-2 mb-3">
-                    <div className="col-6 col-lg-3">
-                      <StatCard label={t('modules.learnersInClass', { defaultValue: 'Learners' })} value={summary.students ?? 0} icon={Users} />
-                    </div>
-                    <div className="col-6 col-lg-3">
-                      <StatCard
-                        label={t('modules.notPaidYet', { defaultValue: 'Not paid yet' })}
-                        value={(summary.unpaid ?? 0) + (summary.partial ?? 0)}
-                        icon={Wallet}
-                        tone={((summary.unpaid ?? 0) + (summary.partial ?? 0)) > 0 ? 'danger' : 'ok'}
-                      />
-                    </div>
-                    <div className="col-6 col-lg-3">
-                      <StatCard
-                        label={t('modules.paidThisMonth', { defaultValue: 'Paid' })}
-                        value={summary.paid ?? 0}
-                        icon={BadgeCheck}
-                        tone="ok"
-                      />
-                    </div>
-                    <div className="col-6 col-lg-3">
-                      <StatCard
-                        label={t('modules.collectedThisMonth', { defaultValue: 'Collected' })}
-                        value={money(summary.collected, currency)}
-                        tone="brand"
-                        hint={summary.expected != null ? `${t('modules.expected', { defaultValue: 'Expected' })} ${money(summary.expected, currency)}` : undefined}
-                      />
-                    </div>
+                  <div className="row g-2">
+                    <div className="col-6 col-lg-3"><StatCard label="Learners" value={regSummary.students ?? 0} icon={Users} /></div>
+                    <div className="col-6 col-lg-3"><StatCard label="Unpaid" value={(regSummary.unpaid ?? 0) + (regSummary.partial ?? 0)} icon={Wallet} tone="danger" /></div>
+                    <div className="col-6 col-lg-3"><StatCard label="Paid" value={regSummary.paid ?? 0} icon={BadgeCheck} tone="ok" /></div>
+                    <div className="col-6 col-lg-3"><StatCard label="Collected" value={money(regSummary.collected, currency)} tone="brand" /></div>
                   </div>
 
-                  {/* Filter Pills: Not Paid / Paid / All + Search */}
-                  <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
-                    <div className="nav nav-pills gap-1">
-                      {TABS.map((item) => (
+                  <div className="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <div className="btn-group btn-group-sm">
+                      {[
+                        { key: 'unpaid', label: 'Unpaid' },
+                        { key: 'paid', label: 'Paid' },
+                        { key: 'all', label: 'All' },
+                      ].map((tItem) => (
                         <button
-                          key={item.key}
+                          key={tItem.key}
                           type="button"
-                          className={`nav-link btn-sm ${tab === item.key ? 'active' : ''}`}
-                          onClick={() => setTab(item.key)}
+                          onClick={() => setRegTab(tItem.key)}
+                          className={`btn ${regTab === tItem.key ? 'text-white' : 'btn-light border'}`}
+                          style={regTab === tItem.key ? { background: brandColor, borderColor: brandColor } : undefined}
                         >
-                          {t(`modules.tab.${item.key}`, { defaultValue: item.label })}
-                          <span className={`badge ms-2 ${tab === item.key ? 'text-bg-light' : 'text-bg-secondary'}`}>
-                            {countOf(item.key)}
-                          </span>
+                          {tItem.label}
                         </button>
                       ))}
                     </div>
 
-                    <div className="position-relative" style={{ minWidth: 220, maxWidth: 300 }}>
-                      <input
-                        className="form-control form-control-sm ps-4"
-                        value={search}
-                        placeholder={t('modules.searchInClass', { defaultValue: 'Find a student...' })}
-                        onChange={(e) => setSearch(e.target.value)}
-                        aria-label={t('common.search')}
-                      />
-                      <Search size={14} className="position-absolute top-50 start-0 translate-middle-y ms-2 text-muted" />
+                    <div className="input-group input-group-sm" style={{ maxWidth: 240 }}>
+                      <span className="input-group-text bg-white text-muted"><Search size={13} /></span>
+                      <input className="form-control" placeholder="Find learner..." value={search} onChange={(e) => setSearch(e.target.value)} />
                     </div>
                   </div>
 
-                  {/* Batch Selection Action Bar */}
-                  {tab === 'unpaid' && canRecord && visible.length > 0 && (
-                    <div className="d-flex flex-wrap align-items-center gap-2 mb-2 p-2 bg-light rounded border">
-                      <span className="small text-muted me-1">{t('modules.selectManyHint', { defaultValue: 'Tick students to record fees in one batch:' })}</span>
-                      <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setPicked(visible.map((r) => r.id))}>
-                        {t('modules.selectAll', { defaultValue: 'Select all' })}
-                      </button>
-                      <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setPicked([])}>
-                        {t('modules.clearSelection', { defaultValue: 'Clear' })}
-                      </button>
-                      {picked.length > 0 && (
-                        <button type="button" className="btn btn-primary btn-sm d-flex align-items-center gap-1 ms-auto" onClick={() => openPay(null)}>
-                          <BadgeCheck size={14} /> {t('modules.recordSelected', { defaultValue: 'Record {{count}} student(s)', count: picked.length })}
+                  {regTab === 'unpaid' && canRecord && visibleReg.length > 0 ? (
+                    <div className="d-flex flex-wrap align-items-center gap-2 p-2 bg-light rounded-3 border small">
+                      <button type="button" className="btn btn-sm btn-light border" onClick={() => setPicked(visibleReg.map((r) => r.id))}>Select all</button>
+                      <button type="button" className="btn btn-sm btn-light border" onClick={() => setPicked([])}>Clear</button>
+                      {picked.length > 0 ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm text-white fw-semibold ms-auto"
+                          style={{ background: brandColor }}
+                          onClick={() => {
+                            setPaying({ kind: 'many', students: regRows.filter((r) => picked.includes(r.id)) });
+                            setPayAmount('');
+                            setPayMethod('cash');
+                            setPayReference('');
+                          }}
+                        >
+                          Record {picked.length} Selected
                         </button>
-                      )}
+                      ) : null}
                     </div>
-                  )}
+                  ) : null}
 
-                  {/* Student Table */}
-                  <div className="card-soft overflow-hidden border">
-                    <div className="table-responsive">
-                      <table className="table table-sm align-middle mb-0">
-                        <thead className="table-light">
-                          <tr>
-                            {tab === 'unpaid' && canRecord && <th style={{ width: 38 }} aria-label={t('modules.select')} />}
-                            <th>{t('transfers.fullName', { defaultValue: 'Student' })}</th>
-                            <th>{t('transfers.section', { defaultValue: 'Section' })}</th>
-                            <th className="text-end">{t('modules.feeThisMonth', { defaultValue: 'Fee' })}</th>
-                            <th className="text-end">{t('modules.paidShort', { defaultValue: 'Paid' })}</th>
-                            <th>{t('common.status')}</th>
-                            <th className="text-end">{t('modules.action', { defaultValue: 'Action / Receipt' })}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {visible.map((r) => (
-                            <tr key={r.id}>
-                              {tab === 'unpaid' && canRecord && (
-                                <td>
-                                  <input
-                                    className="form-check-input"
-                                    type="checkbox"
-                                    checked={picked.includes(r.id)}
-                                    onChange={() => setPicked((prev) => (prev.includes(r.id) ? prev.filter((x) => x !== r.id) : [...prev, r.id]))}
-                                    aria-label={`${t('modules.select')} ${r.full_name || ''}`}
-                                  />
-                                </td>
-                              )}
-                              <td className="small">
-                                <div className="fw-semibold">{r.full_name || '—'}</div>
-                                <div className="text-muted">{r.admission_number || ''}</div>
-                              </td>
-                              <td className="small text-muted">{r.section || '—'}</td>
-                              <td className="text-end tabular-nums small">{r.amount_due == null ? '—' : money(r.amount_due, currency)}</td>
-                              <td className="text-end tabular-nums small fw-semibold">{money(r.paid_amount, currency)}</td>
-                              <td><StatusBadge value={r.status} /></td>
-                              <td className="text-end small">
-                                {r.payment ? (
-                                  <span className="text-muted">
-                                    <span className="font-monospace">{r.payment.transaction_reference}</span> · {dateOnly(r.payment.paid_at)}
-                                    {canUndo && (
-                                      <button
-                                        type="button"
-                                        className="btn btn-link btn-sm text-danger p-0 ms-2 border-0"
-                                        onClick={() => { setUndoing(r); setUndoReason(''); }}
-                                        title={t('modules.undo', { defaultValue: 'Undo payment' })}
-                                      >
-                                        <Undo2 size={13} /> {t('modules.undo', { defaultValue: 'Undo' })}
-                                      </button>
-                                    )}
-                                  </span>
-                                ) : (
-                                  canRecord && (
-                                    <button
-                                      type="button"
-                                      className="btn btn-outline-primary btn-sm"
-                                      onClick={() => openPay(r)}
-                                      disabled={!classId}
-                                    >
-                                      {t('modules.recordFee', { defaultValue: 'Record fee' })}
-                                    </button>
-                                  )
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                          {!visible.length && (
-                            <tr>
-                              <td colSpan={tab === 'unpaid' && canRecord ? 7 : 6} className="py-4">
-                                <EmptyState
-                                  title={
-                                    tab === 'unpaid'
-                                      ? t('modules.everyonePaid', { defaultValue: 'Everyone in this class has paid for {{month}}', month: monthLabel(month) })
-                                      : tab === 'paid'
-                                        ? t('modules.nonePaidYet', { defaultValue: 'No payment has been recorded for {{month}} yet', month: monthLabel(month) })
-                                        : search
-                                          ? t('modules.noLearnerMatch', { defaultValue: 'No student matches that name' })
-                                          : t('modules.noActiveLearners', { defaultValue: 'This class has no active students.' })
-                                  }
-                                  hint={!rows.length ? t('modules.noActiveLearnersHint', { defaultValue: 'Add active students under Students first.' }) : undefined}
+                  <div className="table-responsive">
+                    <table className="table table-sm align-middle mb-0 small">
+                      <thead className="table-light">
+                        <tr>
+                          {regTab === 'unpaid' && canRecord ? <th style={{ width: 34 }} /> : null}
+                          <th>Student</th>
+                          <th>Section</th>
+                          <th className="text-end">Fee</th>
+                          <th className="text-end">Paid</th>
+                          <th>Status</th>
+                          <th className="text-end">Action / Receipt</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleReg.map((r) => (
+                          <tr key={r.id}>
+                            {regTab === 'unpaid' && canRecord ? (
+                              <td>
+                                <input
+                                  type="checkbox"
+                                  className="form-check-input"
+                                  checked={picked.includes(r.id)}
+                                  onChange={() => setPicked((p) => (p.includes(r.id) ? p.filter((x) => x !== r.id) : [...p, r.id]))}
                                 />
                               </td>
-                            </tr>
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
+                            ) : null}
+                            <td>
+                              <div className="fw-semibold">{r.full_name}</div>
+                              <div className="text-muted" style={{ fontSize: 11 }}>{r.admission_number || ''}</div>
+                            </td>
+                            <td className="text-muted">{r.section || '—'}</td>
+                            <td className="text-end tabular-nums">{r.amount_due == null ? '—' : money(r.amount_due, currency)}</td>
+                            <td className="text-end tabular-nums fw-semibold">{money(r.paid_amount, currency)}</td>
+                            <td><StatusBadge value={r.status} /></td>
+                            <td className="text-end">
+                              {r.payment ? (
+                                <span className="text-muted">
+                                  <span className="font-monospace">{r.payment.transaction_reference}</span> · {dateOnly(r.payment.paid_at)}
+                                  {canUndo ? (
+                                    <button type="button" className="btn btn-link btn-sm text-danger p-0 ms-2" onClick={() => { setUndoing(r); setUndoReason(''); }}>
+                                      Undo
+                                    </button>
+                                  ) : null}
+                                </span>
+                              ) : (
+                                canRecord ? (
+                                  <button type="button" className="btn btn-sm btn-outline-primary py-0 px-2" onClick={() => openFeeRecord(r.id)}>
+                                    Record fee
+                                  </button>
+                                ) : null
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 </>
               )}
+            </>
+          )}
+        </div>
+      ) : null}
+
+      {/* ═══════════════════════ TAB: FEE STRUCTURE ═══════════════════════ */}
+      {mainTab === 'structure' ? (
+        <FeeStructurePanel
+          classes={classes}
+          monthlyFees={dash.monthlyFees || []}
+          categories={dash.feeCategories || []}
+          structures={dash.feeStructures || []}
+          currency={currency}
+          brandColor={brandColor}
+          canCreate={canRecord}
+          onChanged={reloadAll}
+        />
+      ) : null}
+
+      {/* ═══════════════════════ TAB: DISCOUNTS ═══════════════════════ */}
+      {mainTab === 'discounts' ? (
+        <DiscountsPanel
+          assignments={dash.assignments || []}
+          currency={currency}
+          brandColor={brandColor}
+          canEdit={canEdit}
+          onChanged={reloadAll}
+        />
+      ) : null}
+
+      {/* ═══════════════════════ TAB: REPORTS ═══════════════════════ */}
+      {mainTab === 'reports' ? (
+        <div className="card-soft rounded-4 p-3 p-lg-4 bg-white d-grid gap-3">
+          <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 pb-2 border-bottom">
+            <div className="fw-bold text-dark d-flex align-items-center gap-2">
+              <FileSpreadsheet size={16} style={{ color: brandColor }} />
+              <span>Yearly Monthly Fee Income History ({reportYear})</span>
+            </div>
+            <div className="d-flex gap-2">
+              <select className="form-select form-select-sm" style={{ width: 100 }} value={reportYear} onChange={(e) => setReportYear(Number(e.target.value))}>
+                {(history.data?.years || yearOptions).map((y) => <option key={y} value={y}>{y}</option>)}
+              </select>
+              {canExport ? (
+                <button type="button" className="btn btn-sm btn-light border fw-semibold" onClick={handleExportPayments}>
+                  <Download size={13} className="me-1" /> Export CSV
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {history.loading && !history.data ? <Spinner /> : history.error ? (
+            <ErrorState error={history.error} onRetry={history.reload} />
+          ) : (
+            <div className="table-responsive">
+              <table className="table table-sm align-middle mb-0 small">
+                <thead className="table-light">
+                  <tr>
+                    <th>Month</th>
+                    <th className="text-end">Payments</th>
+                    <th className="text-end">Learners</th>
+                    <th className="text-end">Collected</th>
+                    <th className="text-end">Expected</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(history.data?.months || []).map((m) => (
+                    <tr key={m.month}>
+                      <td className="fw-semibold">{monthLabel(m.month)}</td>
+                      <td className="text-end tabular-nums">{m.payments}</td>
+                      <td className="text-end tabular-nums">{m.learners}</td>
+                      <td className="text-end tabular-nums fw-bold">{money(m.collected, history.data?.currency || currency)}</td>
+                      <td className="text-end tabular-nums text-muted">{m.expected != null ? money(m.expected, history.data?.currency || currency) : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
-        </>
-      )}
+        </div>
+      ) : null}
 
-      {/* Record Fee Payment Modal */}
+      {/* Batch Payment Modal */}
       <Modal
         open={Boolean(paying)}
         size="sm"
         icon={CircleDollarSign}
-        title={paying?.kind === 'many'
-          ? t('modules.recordManyTitle', { defaultValue: 'Record {{count}} students', count: paying?.students.length || 0 })
-          : t('modules.recordOneTitle', { defaultValue: 'Record a fee payment' })}
-        subtitle={`${monthLabel(month)} · ${registerData.class_name || ''}`}
-        onClose={closePay}
+        title={`Record ${paying?.students?.length || 0} Learner(s)`}
+        subtitle={`${monthLabel(month)}`}
+        onClose={() => setPaying(null)}
         footer={(
           <>
-            <button type="button" className="btn btn-outline-secondary" onClick={closePay}>{t('common.cancel')}</button>
-            <button type="button" className="btn btn-primary" onClick={pay} disabled={payBusy}>
-              {payBusy ? '…' : t('modules.confirmRecord', { defaultValue: 'Confirm and issue receipt' })}
+            <button type="button" className="btn btn-outline-secondary" onClick={() => setPaying(null)}>Cancel</button>
+            <button type="button" className="btn text-white fw-semibold" style={{ background: brandColor }} disabled={payBusy} onClick={handleBatchPay}>
+              {payBusy ? 'Recording…' : 'Confirm Batch Receipt'}
             </button>
           </>
         )}
       >
-        {paying?.kind === 'one' && (
-          <div className="mb-3 small p-2 bg-light rounded border">
-            <div className="fw-semibold">{paying.students[0].full_name}</div>
-            <div className="text-muted">
-              {t('modules.owesLabel', { defaultValue: 'Still owed this month' })}:{' '}
-              <span className="fw-semibold text-danger tabular-nums">
-                {money(paying.students[0].amount_due == null ? 0 : Math.max(0, paying.students[0].amount_due - paying.students[0].paid_amount), currency)}
-              </span>
-            </div>
+        <div className="d-grid gap-2 small">
+          <div className="p-2 rounded-3 bg-light border" style={{ maxHeight: 100, overflowY: 'auto' }}>
+            {(paying?.students || []).map((s) => s.full_name).join(', ')}
           </div>
-        )}
-        {paying?.kind === 'many' && (
-          <div className="alert alert-light border small mb-3" style={{ maxHeight: 120, overflowY: 'auto' }}>
-            <div className="fw-semibold mb-1">{t('modules.selectedStudents', { defaultValue: 'Selected students:' })}</div>
-            {paying.students.map((s) => s.full_name).join(', ')}
+          <div>
+            <label className="form-label fw-semibold">Amount (Optional — defaults to remaining balance)</label>
+            <input type="number" step="any" className="form-control form-control-sm" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} />
           </div>
-        )}
-        <div className="row g-2">
-          <div className="col-12">
-            <label className="form-label small fw-semibold" htmlFor="fee-amount">{t('modules.amountPaid', { defaultValue: 'Amount paid' })}</label>
-            <input
-              id="fee-amount"
-              type="number"
-              min="0"
-              step="any"
-              inputMode="decimal"
-              className="form-control"
-              value={payAmount}
-              placeholder={fee == null ? '0.00' : t('modules.fullFeePlaceholder', { defaultValue: 'Leave blank for the full monthly fee ({{fee}})', fee: money(fee, currency) })}
-              onChange={(e) => setPayAmount(e.target.value)}
-            />
-            <div className="form-text small">{t('modules.amountBlankNote', { defaultValue: 'Blank means the fee that is still owing, per student.' })}</div>
-          </div>
-          <div className="col-12">
-            <label className="form-label small fw-semibold" htmlFor="fee-method">{t('modules.paymentMethod', { defaultValue: 'Payment method' })}</label>
-            <select id="fee-method" className="form-select" value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>
-              {METHODS.map((m) => <option key={m} value={m}>{t(`paymentMethods.${m}`, { defaultValue: m.replace('_', ' ') })}</option>)}
+          <div>
+            <label className="form-label fw-semibold">Payment Method</label>
+            <select className="form-select form-select-sm" value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>
+              {METHODS.map((m) => <option key={m} value={m}>{formatMethod(m)}</option>)}
             </select>
           </div>
-          <div className="col-12">
-            <label className="form-label small fw-semibold" htmlFor="fee-ref">{t('modules.providerReference', { defaultValue: 'Reference (optional)' })}</label>
-            <input
-              id="fee-ref"
-              className="form-control"
-              value={payReference}
-              onChange={(e) => setPayReference(e.target.value)}
-              placeholder={t('modules.providerReferencePlaceholder', { defaultValue: 'Mobile money / bank slip no.' })}
-            />
+          <div>
+            <label className="form-label fw-semibold">Reference (Optional)</label>
+            <input className="form-control form-control-sm" value={payReference} onChange={(e) => setPayReference(e.target.value)} />
           </div>
-        </div>
-        <div className="small text-muted mt-3">
-          {t('modules.receiptNote', { defaultValue: 'Each student gets a receipt number, and the payment is stamped with {{month}}.', month: monthLabel(month) })}
         </div>
       </Modal>
 
@@ -772,31 +1237,389 @@ export default function FeeManagementPage({ query = {} }) {
         open={Boolean(undoing)}
         size="sm"
         icon={Undo2}
-        title={t('modules.undoTitle', { defaultValue: 'Remove this payment' })}
-        subtitle={undoing ? `${undoing.full_name} · ${undoing.payment?.transaction_reference || ''}` : ''}
+        title="Reverse Payment"
+        subtitle={undoing ? `${undoing.full_name || undoing.students?.full_name || ''}` : ''}
         onClose={() => setUndoing(null)}
         footer={(
           <>
-            <button type="button" className="btn btn-outline-secondary" onClick={() => setUndoing(null)}>{t('common.cancel')}</button>
-            <button type="button" className="btn btn-danger" onClick={undo} disabled={undoBusy}>
-              {undoBusy ? '…' : t('modules.confirmUndo', { defaultValue: 'Remove payment' })}
+            <button type="button" className="btn btn-outline-secondary" onClick={() => setUndoing(null)}>Cancel</button>
+            <button type="button" className="btn btn-danger" disabled={undoBusy} onClick={handleUndo}>
+              {undoBusy ? 'Reversing…' : 'Remove Payment'}
             </button>
           </>
         )}
       >
-        <div className="small text-muted mb-2">
-          {t('modules.undoHint', { defaultValue: 'The student goes back to the list of learners who still have to pay for {{month}}.', month: monthLabel(month) })}
-        </div>
-        <label className="form-label small fw-semibold" htmlFor="undo-reason">{t('modules.reason', { defaultValue: 'Why?' })}</label>
-        <input
-          id="undo-reason"
-          className="form-control"
-          value={undoReason}
-          onChange={(e) => setUndoReason(e.target.value)}
-          placeholder={t('modules.undoReasonPlaceholder', { defaultValue: 'Paid twice / wrong learner / cash returned' })}
-        />
+        <label className="form-label small fw-semibold">Reason *</label>
+        <input className="form-control" value={undoReason} onChange={(e) => setUndoReason(e.target.value)} placeholder="e.g. Duplicate entry / refund" />
       </Modal>
-    </>
+
+      {/* Quick Set Monthly Class Fee Modal */}
+      <QuickSetFeeModal
+        open={setFeeModalOpen}
+        classes={classes}
+        monthlyFees={dash.monthlyFees || []}
+        currency={currency}
+        brandColor={brandColor}
+        onClose={() => setSetFeeModalOpen(false)}
+        onSaved={() => { setSetFeeModalOpen(false); reloadAll(); }}
+      />
+    </div>
   );
 }
 
+// ── Quick Set Monthly Class Fee Modal ─────────────────────────────────────────
+function QuickSetFeeModal({ open, classes, monthlyFees, currency, brandColor, onClose, onSaved }) {
+  const [selectedClass, setSelectedClass] = useState('');
+  const [amount, setAmount] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const cid = classes[0]?.id || '';
+    setSelectedClass(cid);
+    const existing = monthlyFees.find((f) => f.class_id === cid);
+    setAmount(existing?.amount != null ? String(existing.amount) : '');
+  }, [open, classes, monthlyFees]);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!selectedClass || !(Number(amount) >= 0)) return;
+    setBusy(true);
+    try {
+      await apiPost('/finance/monthly/fee', { class_id: selectedClass, amount: round2(amount), currency });
+      toast.success('Class monthly fee saved.');
+      onSaved();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      size="sm"
+      icon={CircleDollarSign}
+      title="Set Class Monthly Fee"
+      subtitle="Define the recurring monthly tuition rate for a class."
+      onClose={onClose}
+      footer={(
+        <>
+          <button type="button" className="btn btn-outline-secondary" onClick={onClose}>Cancel</button>
+          <button type="submit" form="quick-fee-form" className="btn text-white fw-semibold" style={{ background: brandColor }} disabled={busy || !selectedClass}>
+            {busy ? <Loader2 size={14} className="animate-spin me-1" /> : null} Save Fee
+          </button>
+        </>
+      )}
+    >
+      <form id="quick-fee-form" className="d-grid gap-3 small" onSubmit={submit}>
+        <div>
+          <label className="form-label fw-semibold">Class *</label>
+          <select
+            className="form-select"
+            value={selectedClass}
+            onChange={(e) => {
+              const cid = e.target.value;
+              setSelectedClass(cid);
+              const existing = monthlyFees.find((f) => f.class_id === cid);
+              setAmount(existing?.amount != null ? String(existing.amount) : '');
+            }}
+          >
+            {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="form-label fw-semibold">Monthly Tuition Amount ({currency}) *</label>
+          <input type="number" min="0" step="any" className="form-control" required value={amount} onChange={(e) => setAmount(e.target.value)} />
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+// ── Fee Structure & Class Assignment Panel ────────────────────────────────────
+function FeeStructurePanel({ classes, monthlyFees, categories, structures, currency, brandColor, canCreate, onChanged }) {
+  const [catName, setCatName] = useState('');
+  const [structCat, setStructCat] = useState('');
+  const [structClass, setStructClass] = useState('');
+  const [structAmt, setStructAmt] = useState('');
+  const [structDue, setStructDue] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const feeByClass = new Map(monthlyFees.map((f) => [f.class_id, f]));
+
+  const createCategory = async (e) => {
+    e.preventDefault();
+    if (!catName.trim()) return;
+    setBusy(true);
+    try {
+      await apiPost('/fee-categories', { name: catName.trim() });
+      setCatName('');
+      toast.success('Fee category created.');
+      onChanged();
+    } catch (err) { toast.error(err.message); } finally { setBusy(false); }
+  };
+
+  const createStructure = async (e) => {
+    e.preventDefault();
+    if (!structCat || !(Number(structAmt) > 0)) return;
+    setBusy(true);
+    try {
+      await apiPost('/fee-structures', {
+        category_id: structCat,
+        class_id: structClass || undefined,
+        amount: round2(structAmt),
+        due_date: structDue || undefined,
+        is_active: true,
+      });
+      setStructAmt('');
+      setStructDue('');
+      toast.success('Fee structure added.');
+      onChanged();
+    } catch (err) { toast.error(err.message); } finally { setBusy(false); }
+  };
+
+  const applyToClass = async (s) => {
+    if (!s.class_id) {
+      toast.info('This fee structure has no specific class linked.');
+      return;
+    }
+    try {
+      const { data } = await apiPost('/finance/assign-fees', { fee_structure_id: s.id, class_id: s.class_id });
+      toast.success(`Assigned fee to ${data.assigned} students.`);
+      onChanged();
+    } catch (err) { toast.error(err.message); }
+  };
+
+  return (
+    <div className="row g-3 align-items-start">
+      <div className="col-12 col-xl-5">
+        <div className="card-soft rounded-4 p-3 p-lg-4 bg-white d-grid gap-3">
+          <div className="fw-bold text-dark">Monthly Class Tuition Rates</div>
+          {!classes.length ? (
+            <EmptyState title="No classes defined yet" />
+          ) : (
+            <div className="table-responsive">
+              <table className="table table-sm align-middle mb-0 small">
+                <thead className="table-light">
+                  <tr>
+                    <th>Class</th>
+                    <th className="text-end">Monthly Fee</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {classes.map((c) => {
+                    const f = feeByClass.get(c.id);
+                    return (
+                      <tr key={c.id}>
+                        <td className="fw-semibold">{c.name}</td>
+                        <td className="text-end tabular-nums fw-bold">{f ? money(f.amount, f.currency || currency) : <span className="text-muted">Not set</span>}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {canCreate ? (
+            <form className="border-top pt-3 d-grid gap-2 small" onSubmit={createCategory}>
+              <div className="fw-bold text-dark">Add Fee Category</div>
+              <div className="input-group input-group-sm">
+                <input className="form-control" placeholder="e.g. Tuition Fee, Exam Fee" value={catName} onChange={(e) => setCatName(e.target.value)} />
+                <button type="submit" className="btn text-white fw-semibold" style={{ background: brandColor }} disabled={busy}>Add</button>
+              </div>
+            </form>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="col-12 col-xl-7">
+        <div className="card-soft rounded-4 p-3 p-lg-4 bg-white d-grid gap-3">
+          <div className="fw-bold text-dark">Fee Structures & Class Billing</div>
+
+          {canCreate ? (
+            <form className="row g-2 p-2 rounded-3 bg-light border align-items-end small" onSubmit={createStructure}>
+              <div className="col-sm-3">
+                <label className="form-label fw-semibold mb-1">Category *</label>
+                <select className="form-select form-select-sm" value={structCat} onChange={(e) => setStructCat(e.target.value)} required>
+                  <option value="">Select...</option>
+                  {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </div>
+              <div className="col-sm-3">
+                <label className="form-label fw-semibold mb-1">Class</label>
+                <select className="form-select form-select-sm" value={structClass} onChange={(e) => setStructClass(e.target.value)}>
+                  <option value="">All / Optional</option>
+                  {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </div>
+              <div className="col-sm-2">
+                <label className="form-label fw-semibold mb-1">Amount *</label>
+                <input type="number" step="any" min="0.01" className="form-control form-control-sm" value={structAmt} onChange={(e) => setStructAmt(e.target.value)} required />
+              </div>
+              <div className="col-sm-2">
+                <label className="form-label fw-semibold mb-1">Due Date</label>
+                <input type="date" className="form-control form-control-sm" value={structDue} onChange={(e) => setStructDue(e.target.value)} />
+              </div>
+              <div className="col-sm-2">
+                <button type="submit" className="btn btn-sm text-white fw-semibold w-100" style={{ background: brandColor }} disabled={busy}>Create</button>
+              </div>
+            </form>
+          ) : null}
+
+          {!structures.length ? (
+            <EmptyState title="No fee structures created yet" />
+          ) : (
+            <div className="table-responsive">
+              <table className="table table-sm align-middle mb-0 small">
+                <thead className="table-light">
+                  <tr>
+                    <th>Category</th>
+                    <th>Class</th>
+                    <th className="text-end">Amount</th>
+                    <th>Due Date</th>
+                    <th className="text-end">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {structures.map((s) => (
+                    <tr key={s.id}>
+                      <td className="fw-semibold">{s.fee_categories?.name || 'Fee'}</td>
+                      <td>{s.classes?.name || 'All classes'}</td>
+                      <td className="text-end fw-bold tabular-nums">{money(s.amount, currency)}</td>
+                      <td>{dateOnly(s.due_date)}</td>
+                      <td className="text-end">
+                        {canCreate ? (
+                          <div className="d-inline-flex gap-1">
+                            {s.class_id ? (
+                              <button type="button" className="btn btn-sm btn-outline-primary py-0 px-2" onClick={() => applyToClass(s)}>
+                                Bill Class
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-danger py-0 px-2"
+                              onClick={() => apiDelete(`/fee-structures/${s.id}`).then(onChanged).catch((e) => toast.error(e.message))}
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+                        ) : null}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Discounts & Waivers Panel ─────────────────────────────────────────────────
+function DiscountsPanel({ assignments, currency, brandColor, canEdit, onChanged }) {
+  const [editing, setEditing] = useState(null);
+  const [discountVal, setDiscountVal] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const openRows = useMemo(
+    () => assignments.filter((a) => a.status !== 'paid'),
+    [assignments],
+  );
+
+  const applyDiscount = async (waive = false) => {
+    if (!editing) return;
+    setBusy(true);
+    try {
+      await apiPost('/finance/discounts', {
+        assignment_id: editing.id,
+        ...(waive ? { waive: true } : { discount: round2(discountVal) }),
+      });
+      toast.success(waive ? 'Fee waived.' : 'Discount updated.');
+      setEditing(null);
+      onChanged();
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="card-soft rounded-4 p-3 p-lg-4 bg-white d-grid gap-3">
+      <div className="fw-bold text-dark">Student Fee Discounts & Waivers ({openRows.length})</div>
+      {!openRows.length ? (
+        <EmptyState title="No open student fee assignments eligible for discounts" />
+      ) : (
+        <div className="table-responsive">
+          <table className="table table-sm align-middle mb-0 small">
+            <thead className="table-light">
+              <tr>
+                <th>Student</th>
+                <th>Class</th>
+                <th>Fee Item</th>
+                <th className="text-end">Amount</th>
+                <th className="text-end">Discount</th>
+                <th className="text-end">Net Due</th>
+                <th>Status</th>
+                <th className="text-end">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {openRows.slice(0, 100).map((a) => {
+                const net = Math.max(0, round2(a.amount - (a.discount || 0) - (a.paid_amount || 0)));
+                return (
+                  <tr key={a.id}>
+                    <td className="fw-semibold">{a.students?.full_name || 'Student'}</td>
+                    <td>{a.students?.classes?.name || '—'}</td>
+                    <td>{a.fee_structures?.fee_categories?.name || 'Fee'}</td>
+                    <td className="text-end tabular-nums">{money(a.amount, currency)}</td>
+                    <td className="text-end tabular-nums text-success">{money(a.discount || 0, currency)}</td>
+                    <td className="text-end tabular-nums fw-bold">{money(net, currency)}</td>
+                    <td><StatusBadge value={a.status} /></td>
+                    <td className="text-end">
+                      {canEdit && a.status !== 'waived' ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-primary py-0 px-2"
+                          onClick={() => { setEditing(a); setDiscountVal(String(a.discount || 0)); }}
+                        >
+                          Adjust
+                        </button>
+                      ) : '—'}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Modal
+        open={Boolean(editing)}
+        size="sm"
+        icon={Percent}
+        title="Apply Fee Discount"
+        subtitle={editing?.students?.full_name || ''}
+        onClose={() => setEditing(null)}
+        footer={(
+          <>
+            <button type="button" className="btn btn-outline-secondary" onClick={() => setEditing(null)}>Cancel</button>
+            <button type="button" className="btn btn-outline-danger" disabled={busy} onClick={() => applyDiscount(true)}>Waive Full Fee</button>
+            <button type="button" className="btn text-white fw-semibold" style={{ background: brandColor }} disabled={busy} onClick={() => applyDiscount(false)}>
+              Save Discount
+            </button>
+          </>
+        )}
+      >
+        <label className="form-label small fw-semibold">Discount Amount ({currency})</label>
+        <input type="number" min="0" step="any" className="form-control" value={discountVal} onChange={(e) => setDiscountVal(e.target.value)} />
+      </Modal>
+    </div>
+  );
+}

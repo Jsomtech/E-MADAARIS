@@ -16,6 +16,7 @@ import TransfersPage from './TransfersPage.jsx';
 import StudentElectionsPage from './StudentElectionsPage.jsx';
 import NoticeComposerPage from './NoticeComposerPage.jsx';
 import NotificationReportPage from './NotificationReportPage.jsx';
+import WebsiteManagementPage from './WebsiteManagementPage.jsx';
 import SubjectsManagementPage from '../modules/SubjectsManagementPage.jsx';
 
 /** Keys are the segment in /school/:section. */
@@ -39,4 +40,5 @@ export const SCHOOL_SECTIONS = {
   subjects: SubjectsManagementPage,
   timetable: TimetablePage,
   transfers: TransfersPage,
+  website: WebsiteManagementPage,
 };

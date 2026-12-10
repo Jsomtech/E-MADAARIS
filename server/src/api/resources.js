@@ -440,7 +440,7 @@ export function mountResources(api) {
     staffOnly: true,
   });
   R('financial-approvals', {
-    table: 'financial_approvals', perm: 'finance', filter: ['entity_type', 'status', 'entity_id'],
+    table: 'financial_approvals', perm: 'finance', feature: 'fees', filter: ['entity_type', 'status', 'entity_id'],
     fields: ['entity_type', 'entity_id', 'action', 'status', 'reason'],
     schema: z.object({ entity_type: s(32), entity_id: uuid, action: s(32), status: z.enum(['pending', 'approved', 'rejected']).optional(), reason: trimStr(500).optional() }),
     staffOnly: true,
@@ -622,7 +622,7 @@ export function mountResources(api) {
   // ── Records written by the business flows, listed/edited here ─
   // examinations: creation goes through POST /examinations (examRouter) so scopes stay atomic.
   R('examinations', {
-    table: 'examinations', perm: 'examinations', readonly: true,
+    table: 'examinations', perm: 'examinations', feature: 'examinations', readonly: true,
     select: '*, examination_types(name), academic_years(name), terms(name)',
     search: ['name'], filter: ['status', 'examination_type_id', 'academic_year_id', 'term_id'],
     // Drafts and archived exams stay internal; portals only ever see work that has been released.
@@ -669,7 +669,7 @@ export function mountResources(api) {
     ownFilter: ownStudentLinks,
   });
   R('fee-payments', {
-    table: 'fee_payments', perm: 'finance', readonly: true,
+    table: 'fee_payments', perm: 'finance', feature: 'fees', readonly: true,
     select: '*, students(id, full_name, admission_number), fee_invoices(invoice_number), receipts(receipt_number)',
     search: ['transaction_reference', 'provider_reference'],
     filter: ['student_id', 'invoice_id', 'status', 'payment_method', 'reversed'],
@@ -683,7 +683,7 @@ export function mountResources(api) {
     ownFilter: ownStudentLinks,
   });
   R('fee-invoices', {
-    table: 'fee_invoices', perm: 'finance',
+    table: 'fee_invoices', perm: 'finance', feature: 'fees',
     select: '*, students(id, full_name, admission_number), terms(name)',
     search: ['invoice_number'], filter: ['student_id', 'status', 'term_id'],
     fields: ['student_id', 'term_id', 'subtotal', 'discount', 'total', 'balance', 'currency', 'due_date', 'status'],
@@ -697,7 +697,7 @@ export function mountResources(api) {
     ownFilter: ownStudentLinks,
   });
   R('student-fee-assignments', {
-    table: 'student_fee_assignments', perm: 'finance',
+    table: 'student_fee_assignments', perm: 'finance', feature: 'fees',
     select: '*, students(id, full_name, admission_number, class_id), fee_structures(id, amount, due_date, category_id, fee_categories(name, is_examination_fee))',
     search: [],
     filter: ['student_id', 'fee_structure_id', 'status'],
@@ -710,13 +710,13 @@ export function mountResources(api) {
     ownFilter: ownStudentLinks,
   });
   R('receipts', {
-    table: 'receipts', perm: 'finance', readonly: true,
+    table: 'receipts', perm: 'finance', feature: 'fees', readonly: true,
     select: '*, students(id, full_name, admission_number), fee_payments(transaction_reference, payment_method, paid_at, status)',
     search: ['receipt_number'], filter: ['student_id', 'payment_id'],
     ownFilter: ownStudentLinks,
   });
   R('examination-clearances', {
-    table: 'examination_clearances', perm: 'finance', readonly: true,
+    table: 'examination_clearances', perm: 'finance', feature: 'fees', readonly: true,
     select: '*, students(id, full_name, admission_number), examinations(name, status)',
     search: [], filter: ['student_id', 'examination_id', 'status'],
     ownFilter: ownStudentLinks,
@@ -735,23 +735,24 @@ export function mountResources(api) {
       remarks: trimStr(500).optional(),
     }),
     refs: { book_id: 'library_books', student_id: 'students', school_user_id: 'school_users' },
-    afterCreate: async (row) => {
-      if (['borrowed', 'overdue'].includes(row.status)) await adjustCopies(row.book_id, -1);
+    afterCreate: async (row, req) => {
+      if (['borrowed', 'overdue'].includes(row.status)) await adjustCopies(row.book_id, -1, req.auth.schoolId);
     },
     beforeUpdate: async (p, req) => {
       if (!p.status) return p;
-      const { data: prev } = await db().from('library_transactions').select('book_id, status').eq('id', req.params.id).maybeSingle();
+      const { data: prev } = await db().from('library_transactions').select('book_id, status')
+        .eq('id', req.params.id).eq('school_id', req.auth.schoolId).maybeSingle();
       if (!prev) return p;
       const wasOut = ['borrowed', 'overdue'].includes(prev.status);
       const isOut = ['borrowed', 'overdue'].includes(p.status);
-      if (wasOut && !isOut) await adjustCopies(prev.book_id, 1);
-      if (!wasOut && isOut) await adjustCopies(prev.book_id, -1);
+      if (wasOut && !isOut) await adjustCopies(prev.book_id, 1, req.auth.schoolId);
+      if (!wasOut && isOut) await adjustCopies(prev.book_id, -1, req.auth.schoolId);
       if (p.status === 'returned' && !p.returned_at) p.returned_at = new Date().toISOString();
       return p;
     },
   });
   R('certificates', {
-    table: 'certificates', perm: 'certificates', readonly: true,
+    table: 'certificates', perm: 'certificates', feature: 'certificates', readonly: true,
     select: '*, students(id, full_name, admission_number), certificate_templates(name)',
     search: ['reference_number'], filter: ['student_id', 'certificate_type', 'status'],
     ownFilter: ownStudentLinks,
@@ -796,11 +797,15 @@ export function mountResources(api) {
 }
 
 /** Keep library_books.available_copies in step with active loans. */
-async function adjustCopies(bookId, delta) {
-  const { data: book } = await db().from('library_books').select('id, available_copies, total_copies').eq('id', bookId).maybeSingle();
+async function adjustCopies(bookId, delta, schoolId = null) {
+  let q = db().from('library_books').select('id, available_copies, total_copies').eq('id', bookId);
+  if (schoolId) q = q.eq('school_id', schoolId);
+  const { data: book } = await q.maybeSingle();
   if (!book) return;
   const next = Math.max(0, Math.min(Number(book.total_copies), Number(book.available_copies) + delta));
-  await db().from('library_books').update({ available_copies: next }).eq('id', book.id);
+  let uq = db().from('library_books').update({ available_copies: next }).eq('id', book.id);
+  if (schoolId) uq = uq.eq('school_id', schoolId);
+  await uq;
 }
 
 /** The announcement body as a lock-screen line: long notices are read on the page, not in the inbox. */

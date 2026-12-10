@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { requireDb } from '../../config/supabase.js';
 import { ApiError } from '../../middleware/error.js';
-import { requirePermission } from '../../middleware/rbac.js';
+import { requireFeature, requirePermission } from '../../middleware/rbac.js';
 import { audit } from '../../services/audit.js';
 import { teacherClassIds, visibleStudentIds } from '../../services/scopes.js';
 import {
@@ -10,6 +10,7 @@ import {
 } from '../../services/notify.js';
 
 export const attendanceRouter = Router();
+attendanceRouter.use(requireFeature('attendance'));
 
 const STATUS = z.enum(['present', 'absent', 'late', 'excused']);
 

@@ -12,9 +12,37 @@ import { readSiteContent } from '../services/siteContent.js';
 import { readConfirmToken } from '../services/accountEmails.js';
 import { provisionStudentAccount, studentInitialPassword } from '../services/studentAccounts.js';
 import { getIssuedCredential } from '../services/credentialVault.js';
+import { checkTenantOperationalState } from '../middleware/rbac.js';
 
 export const authRouter = Router();
 export const publicRouter = Router();
+
+/**
+ * Enforces strict school membership on school subdomains while keeping existing
+ * root platform authentication working seamlessly for Super Admins and school users.
+ */
+export async function validateLoginAgainstTenant(req, ctx) {
+  if (req.tenant?.mode === 'unknown' || req.tenant?.mode === 'reserved') {
+    throw new ApiError(403, 'Unknown or unavailable school domain.');
+  }
+  if (req.tenant?.mode === 'school' && req.tenant.school?.id) {
+    if (ctx.type !== 'school' || ctx.schoolId !== req.tenant.school.id) {
+      await audit({ auth: ctx, ip: req.ip, headers: req.headers }, {
+        module: 'auth',
+        action: 'cross_tenant_denied',
+        status: 'failure',
+        summary: `Cross-tenant sign-in blocked for host ${req.tenant.host}`,
+      }).catch(() => {});
+      throw new ApiError(403, 'This account does not belong to this school. Sign in at your own school portal.');
+    }
+  }
+  if (ctx.type === 'school') {
+    const blocked = checkTenantOperationalState(ctx);
+    if (blocked) {
+      throw new ApiError(blocked.status, blocked.error, blocked.details);
+    }
+  }
+}
 
 // ── Public: published pricing plans (landing page) ──────────────
 publicRouter.get('/plans', async (req, res, next) => {
@@ -65,6 +93,7 @@ authRouter.post('/login', async (req, res, next) => {
     const user = data.user;
     const ctx = await loadAuthContext(user);
     if (!ctx) throw new ApiError(403, 'This account is not activated yet. Use the invitation link sent to your email, or contact your school administrator.');
+    await validateLoginAgainstTenant(req, ctx);
     const verifiedTotp = (user.factors || []).find((f) => f.factor_type === 'totp' && f.status === 'verified');
     if (verifiedTotp) {
       const chalRes = await fetch(`${env.supabaseUrl}/auth/v1/factors/${verifiedTotp.id}/challenge`, {
@@ -100,9 +129,13 @@ authRouter.post('/student-login', async (req, res, next) => {
     const supabase = requireDb();
 
     const wanted = [...new Set([student_id, student_id.toUpperCase(), student_id.toLowerCase()])];
-    const { data: students } = await supabase.from('students')
+    let stuQuery = supabase.from('students')
       .select('id, school_id, admission_number, first_name, middle_name, last_name, full_name, user_id, status')
       .in('admission_number', wanted).limit(5);
+    if (req.tenant?.mode === 'school' && req.tenant.school?.id) {
+      stuQuery = stuQuery.eq('school_id', req.tenant.school.id);
+    }
+    const { data: students } = await stuQuery;
     // Lazy-provision active students whose login identity hasn't been created yet
     // when they sign in with their initial student-ID password.
     for (const s of students || []) {
@@ -173,6 +206,7 @@ authRouter.post('/student-login', async (req, res, next) => {
 
     const ctx = await loadAuthContext(session.user);
     if (!ctx) throw new ApiError(403, 'This student account is not active. Contact your school administrator.');
+    await validateLoginAgainstTenant(req, ctx);
     const verifiedTotp = (session.user.factors || []).find((f) => f.factor_type === 'totp' && f.status === 'verified');
     if (verifiedTotp) {
       const chalRes = await fetch(`${env.supabaseUrl}/auth/v1/factors/${verifiedTotp.id}/challenge`, {
@@ -220,6 +254,7 @@ authRouter.post('/mfa/verify-login', async (req, res, next) => {
     }
     const ctx = await loadAuthContext(verified.user);
     if (!ctx) throw new ApiError(403, 'Account is not active.');
+    await validateLoginAgainstTenant(req, ctx);
     await audit({ auth: ctx, ip: req.ip, headers: req.headers }, { module: 'auth', action: 'login', summary: 'Signed in (2FA verified)' });
     res.json({
       data: {
@@ -409,6 +444,7 @@ function publicProfile(auth) {
     roles: auth.roles,
     primaryRole: auth.type === 'school' ? derivePrimaryRole(auth) : (auth.isSuperAdmin ? 'super_admin' : 'platform_support'),
     permissions: [...auth.permissions],
+    features: auth.features || {},
     dashboardRoute,
     school: auth.school || null,
     subscription: auth.subscription ? {

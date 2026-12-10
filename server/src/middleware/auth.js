@@ -1,12 +1,17 @@
 import { db, requireDb } from '../config/supabase.js';
+import { computeEffectiveFeatures, fetchSchoolSafe, schoolCanonicalOrigin } from '../services/tenantDomains.js';
 
 /**
  * Verifies the Supabase JWT and loads the trusted authorization context.
  * Never trusts role/school data from the request body or browser.
- * Attaches req.auth = { userId, authUserId, email, fullName, type, schoolId, school, roles, permissions:Set, platformPermissions:Set, subscription }
+ * Enforces strict tenant domain matching when requests arrive on a school subdomain.
  */
 export async function authenticate(req, res, next) {
   try {
+    if (req.tenant?.mode === 'unknown' || req.tenant?.mode === 'reserved') {
+      return res.status(403).json({ error: 'Unknown or unavailable school domain' });
+    }
+
     const header = req.headers.authorization || '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : null;
     if (!token) return res.status(401).json({ error: 'Authentication required' });
@@ -19,6 +24,15 @@ export async function authenticate(req, res, next) {
 
     const ctx = await loadAuthContext(user);
     if (!ctx) return res.status(403).json({ error: 'No active account found for this identity' });
+
+    if (req.tenant?.mode === 'school' && req.tenant.school?.id) {
+      if (ctx.type !== 'school' || ctx.schoolId !== req.tenant.school.id) {
+        return res.status(403).json({
+          error: 'Access denied: this account does not belong to the requested school domain.',
+        });
+      }
+    }
+
     req.auth = ctx;
     req.token = token;
     next();
@@ -80,14 +94,15 @@ export async function loadAuthContext(user) {
     return null;
   }
 
-  const { data: school } = await supabase
-    .from('schools')
-    .select('id, school_name, logo_url, status, school_type, email, phone, country, region, city, address')
-    .eq('id', su.school_id).maybeSingle();
+  const { data: school } = await fetchSchoolSafe(supabase, 'id', su.school_id);
   if (!school) return null;
 
-  const { data: roleLinks } = await supabase
-    .from('school_user_roles').select('role_id').eq('user_id', su.id);
+  const [{ data: roleLinks }, { data: domains }, { data: settingsRow }] = await Promise.all([
+    supabase.from('school_user_roles').select('role_id').eq('user_id', su.id),
+    supabase.from('school_domains').select('domain, is_primary, verification_status')
+      .eq('school_id', su.school_id).order('is_primary', { ascending: false }).limit(20),
+    supabase.from('school_settings').select('limits_override').eq('school_id', su.school_id).maybeSingle(),
+  ]);
   const roleIds = (roleLinks || []).map((l) => l.role_id);
   let roleNames = [];
   let perms = [];
@@ -121,6 +136,13 @@ export async function loadAuthContext(user) {
     }
   }
 
+  const enrichedSchool = {
+    ...school,
+    limits_override: settingsRow?.limits_override || {},
+    canonicalOrigin: schoolCanonicalOrigin(school, domains || []),
+  };
+  const features = computeEffectiveFeatures(subscription, enrichedSchool);
+
   return {
     type: 'school',
     userId: su.id,
@@ -134,7 +156,10 @@ export async function loadAuthContext(user) {
     roles: roleNames,
     permissions: new Set(perms),
     schoolId: su.school_id,
-    school,
+    school: enrichedSchool,
+    domains: domains || [],
+    settings: settingsRow || null,
     subscription,
+    features,
   };
 }

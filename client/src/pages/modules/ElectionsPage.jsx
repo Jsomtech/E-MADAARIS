@@ -1,35 +1,39 @@
 /**
  * Student Council Elections — the election officer's console.
  *
- * One election at a time: schedule it, take candidate applications against real learner records,
- * approve and publish them, then watch turnout and the tally while the clock runs the window. The
- * ballot itself is somewhere else (the learner's own screen); this page is only ever shown counts,
- * which is what keeps the secret ballot secret even from the administrator sitting at this desk.
+ * One election at a time: schedule it, register candidates against real learner records,
+ * approve and publish them, watch live turnout & countdowns, close it and publish results.
+ * The ballot itself lives in the Student Portal; staff consoles only ever see aggregate counts
+ * and anonymized participation stats so the secret ballot remains secret.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'react-toastify';
 import {
-  BarChart3, Ban, CheckCircle2, ClipboardList, Download, FileSpreadsheet, FileText, Flag,
-  ImagePlus, Loader2, Lock, Megaphone, Pause, Play, RefreshCw, Search, ShieldCheck, SquareUser,
-  Timer, Trophy, Undo2, Unlock, Users, Vote, X,
+  Activity, ArrowRight, Ban, BarChart3, Calendar, CheckCircle2, ClipboardList, Clock,
+  Download, Edit3, Eye, FileSpreadsheet, FileText, Filter, Flag, History, Layers,
+  Loader2, Lock, Megaphone, Pause, Play, Plus, RefreshCw, Search, Settings,
+  ShieldCheck, SlidersHorizontal, SquareUser, Timer, Trash2, Trophy, Unlock,
+  UserPlus, Users, Vote, X,
 } from 'lucide-react';
-import { apiDelete, apiPatch, apiPost, apiPut, apiUpload, downloadFile } from '../../api/client.js';
+import { apiDelete, apiPatch, apiPost, downloadFile } from '../../api/client.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useTenant } from '../../context/TenantContext.jsx';
 import {
   Badge, EmptyState, ErrorState, PageHeader, Spinner, StatCard, StatusBadge, dateTime,
 } from '../../components/ui/Basics.jsx';
 import { BarView, ChartCard, DoughnutView } from '../../components/ui/Charts.jsx';
 import ResultsBoard from '../../components/elections/ResultsBoard.jsx';
+import CandidateRegistrationView from '../../components/elections/CandidateRegistrationView.jsx';
 import { Modal, ConfirmDialog } from '../../components/ui/Modal.jsx';
 
 const ELECTION_FILE = 'supabase/migrations/0022_elections.sql';
 const isMigrationGap = (error) => /0022_elections\.sql/.test(String(error?.message || ''));
 
-const TABS = ['overview', 'candidates', 'schedule', 'live', 'participation', 'reports', 'history', 'audit'];
+const TABS = ['candidates', 'live', 'results', 'schedule', 'participation', 'reports', 'history', 'audit'];
 const TIMEZONES = ['Africa/Mogadishu', 'Africa/Nairobi', 'Africa/Djibouti', 'Africa/Khartoum', 'Europe/London', 'UTC', 'Asia/Dubai'];
-const POSITION_LABEL = { president: 'Student Council President', vice_president: 'Student Council Vice President' };
+const PROGRESS_PALETTE = ['#2563eb', '#16a34a', '#7c3aed', '#10b981', '#0891b2', '#d97706'];
 
 const toLocalInput = (value) => {
   if (!value) return '';
@@ -39,12 +43,83 @@ const toLocalInput = (value) => {
 };
 const fromLocalInput = (value) => (value ? new Date(value).toISOString() : '');
 const initials = (name) => String(name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
+const pad2 = (n) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
+
+function hexToRgba(hex, alpha = 1) {
+  const clean = String(hex || '#5b3df5').replace('#', '').trim();
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.padEnd(6, '5').slice(0, 6);
+  const int = Number.parseInt(full, 16);
+  if (Number.isNaN(int)) return `rgba(91, 61, 245, ${alpha})`;
+  return `rgba(${(int >> 16) & 255}, ${(int >> 8) & 255}, ${int & 255}, ${alpha})`;
+}
+
+function formatPeriodShort(startAt, endAt, locale) {
+  if (!startAt || !endAt) return '—';
+  const s = new Date(startAt);
+  const e = new Date(endAt);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return '—';
+  const sameYear = s.getFullYear() === e.getFullYear();
+  const sStr = s.toLocaleDateString(locale || undefined, { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
+  const eStr = e.toLocaleDateString(locale || undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return `${sStr} – ${eStr}`;
+}
+
+function relativeTimeLabel(iso) {
+  if (!iso) return '—';
+  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (diffSec < 60) return `${diffSec} sec ago`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} min ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} hr ago`;
+  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function Spark({ idPrefix, color, path }) {
+  const gradId = `${idPrefix}-${color.replace('#', '')}`;
+  return (
+    <svg className="adm-sparkline" viewBox="0 0 140 34" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.25" />
+          <stop offset="100%" stopColor={color} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d={`${path} L140,34 L0,34 Z`} fill={`url(#${gradId})`} />
+      <path d={path} fill="none" stroke={color} strokeWidth="2.1" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function VotingProgressRing({ percentage = 0, brandColor }) {
+  const pct = Math.max(0, Math.min(100, Math.round(Number(percentage) || 0)));
+  const r = 34;
+  const c = 2 * Math.PI * r;
+  const dash = (pct / 100) * c;
+  return (
+    <svg width="88" height="88" viewBox="0 0 88 88" className="flex-shrink-0" role="img" aria-label={`${pct}% turnout`}>
+      <circle cx="44" cy="44" r={r} fill="none" stroke="#e2e8f0" strokeWidth="9" />
+      <circle
+        cx="44"
+        cy="44"
+        r={r}
+        fill="none"
+        stroke={brandColor}
+        strokeWidth="9"
+        strokeLinecap="round"
+        strokeDasharray={`${dash} ${c - dash}`}
+        transform="rotate(-90 44 44)"
+      />
+      <text x="44" y="48" textAnchor="middle" fontSize="15" fontWeight="700" fill="#0f172a">
+        {pct}%
+      </text>
+    </svg>
+  );
+}
 
 /** A missing migration is a setup step, not a crash: name the file and offer Retry. */
 function GapNotice({ error, onRetry, t }) {
   if (!isMigrationGap(error)) return <ErrorState error={error} onRetry={onRetry} />;
   return (
-    <div className="card-soft p-4">
+    <div className="card-soft p-4 rounded-4">
       <div className="d-flex gap-3 align-items-start">
         <div className="stat-icon tone-warn flex-shrink-0"><ShieldCheck size={20} /></div>
         <div className="min-width-0">
@@ -65,10 +140,10 @@ function GapNotice({ error, onRetry, t }) {
 
 function Section({ title, subtitle, actions, children, className }) {
   return (
-    <div className={`card-soft p-3 mb-3 ${className || ''}`}>
-      <div className="d-flex justify-content-between align-items-start gap-2 mb-2 flex-wrap">
+    <div className={`bg-white rounded-4 border p-3 p-lg-4 shadow-xs mb-3 ${className || ''}`}>
+      <div className="d-flex justify-content-between align-items-start gap-2 mb-3 flex-wrap">
         <div className="min-width-0">
-          <div className="fw-semibold">{title}</div>
+          <div className="fw-bold text-dark">{title}</div>
           {subtitle && <div className="small text-muted">{subtitle}</div>}
         </div>
         {actions}
@@ -79,14 +154,18 @@ function Section({ title, subtitle, actions, children, className }) {
 }
 
 export default function ElectionsPage({ query = {} }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { can } = useAuth();
+  const { activeColors } = useTenant();
+  const brandColor = activeColors?.primaryColor || '#5b3df5';
 
-  const [tab, setTab] = useState(TABS.includes(query.tab) ? query.tab : 'overview');
+  const initialTab = query.tab === 'overview' ? 'candidates' : (TABS.includes(query.tab) ? query.tab : 'candidates');
+  const [tab, setTab] = useState(initialTab);
   const [selectedId, setSelectedId] = useState(query.election_id || '');
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [candidateModal, setCandidateModal] = useState(null);
+  const [regView, setRegView] = useState(null); // null | { mode: 'create' | 'edit', row? }
+  const [profileCandidate, setProfileCandidate] = useState(null);
   const [decision, setDecision] = useState(null);
   const [confirming, setConfirming] = useState(null);
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -104,30 +183,57 @@ export default function ElectionsPage({ query = {} }) {
   const overview = useApi(allowed && currentId ? `/school/elections/${currentId}/overview` : null, null, allowed && Boolean(currentId));
   const candidates = useApi(allowed && currentId ? `/school/elections/${currentId}/candidates` : null, null, allowed && Boolean(currentId));
   const participation = useApi(allowed && currentId ? `/school/elections/${currentId}/participation` : null, null, allowed && Boolean(currentId));
-  const auditTrail = useApi(allowed && currentId && tab === 'audit' ? `/school/elections/${currentId}/audit` : null, null, allowed && Boolean(currentId) && tab === 'audit');
+  const auditTrail = useApi(allowed && currentId ? `/school/elections/${currentId}/audit` : null, null, allowed && Boolean(currentId));
 
   const election = overview.data?.election || elections.find((e) => e.id === currentId) || null;
   const stats = overview.data?.stats || {};
-  const positions = overview.data?.positions || [];
+  const positions = overview.data?.positions || candidates.data?.positions || [];
+  const candidateRows = candidates.data?.candidates || [];
   const scoreboard = overview.data?.results || [];
   const turnout = participation.data || overview.data?.turnout || {};
+  const auditEntries = auditTrail.data?.entries || [];
 
   const canManage = Boolean(can('elections.manage'));
   const canCreate = Boolean(can('elections.create'));
+  const canEdit = Boolean(can('elections.edit'));
   const canApprove = Boolean(can('elections.approve'));
   const canPublish = Boolean(can('elections.publish'));
   const canExport = Boolean(can('elections.export'));
   const locked = Boolean(election?.opened_at) || ['active', 'paused', 'closed', 'cancelled'].includes(election?.status);
 
-  /** The window runs itself, but the officer's screen should not need a manual refresh. */
+  /** Sync live ticking countdown against server clock. */
+  const serverDeltaMs = useMemo(() => {
+    if (!election?.now) return 0;
+    const parsed = new Date(election.now).getTime();
+    return Number.isNaN(parsed) ? 0 : parsed - Date.now();
+  }, [election?.now]);
+
+  const [nowTick, setNowTick] = useState(Date.now());
+  useEffect(() => {
+    if (!election || !['active', 'scheduled'].includes(election.status)) return undefined;
+    const iv = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(iv);
+  }, [election?.id, election?.status]);
+
+  /** Background 15s data refresh so vote tallies and turnout update live without manual reload. */
   useEffect(() => {
     if (!election || (election.status !== 'active' && election.status !== 'scheduled')) return undefined;
-    const timer = setInterval(() => { overview.refetch(); participation.refetch(); }, 15_000);
+    const timer = setInterval(() => {
+      overview.refetch();
+      participation.refetch();
+      auditTrail.refetch();
+    }, 15_000);
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [election?.id, election?.status]);
 
-  const reloadAll = () => { list.reload(); overview.reload(); candidates.reload(); participation.reload(); };
+  const reloadAll = () => {
+    list.reload();
+    overview.reload();
+    candidates.reload();
+    participation.reload();
+    auditTrail.reload();
+  };
 
   const call = async (fn, message) => {
     setBusy(true);
@@ -150,6 +256,41 @@ export default function ElectionsPage({ query = {} }) {
     t('elections.windowUpdated', { defaultValue: 'The voting window was updated.' }),
   );
 
+  /** Lookup live votes/rank/percentage per candidate from scoreboard. */
+  const candidateMetricsById = useMemo(() => {
+    const map = new Map();
+    for (const seat of scoreboard) {
+      for (const item of seat.candidates || []) {
+        map.set(item.candidate_id, {
+          votes: Number(item.votes || 0),
+          percentage: Number(item.percentage || 0),
+          ranking: item.ranking || null,
+          result_status: item.status || null,
+          total_seat_votes: Number(seat.total_valid_votes || 0),
+        });
+      }
+    }
+    return map;
+  }, [scoreboard]);
+
+  /** Sort candidates in display order: rank/votes descending when votes exist, otherwise creation order. */
+  const enrichedCandidates = useMemo(() => {
+    const posMap = new Map(positions.map((p) => [p.id, p]));
+    return candidateRows.map((c, idx) => {
+      const m = candidateMetricsById.get(c.id) || { votes: 0, percentage: 0, ranking: null, result_status: null };
+      const pos = posMap.get(c.position_id);
+      return {
+        ...c,
+        position_name: pos?.position_name || 'Candidate',
+        position_key: pos?.position_key || '',
+        votes: m.votes,
+        percentage: m.percentage,
+        ranking: m.ranking || (idx + 1),
+        result_status: m.result_status,
+      };
+    });
+  }, [candidateRows, positions, candidateMetricsById]);
+
   if (!allowed) {
     return (
       <>
@@ -163,30 +304,212 @@ export default function ElectionsPage({ query = {} }) {
 
   const firstError = list.error || overview.error;
 
+  // Dedicated Candidate Registration / Edit screen
+  if (regView && election) {
+    return (
+      <CandidateRegistrationView
+        mode={regView.mode}
+        row={regView.row}
+        election={election}
+        positions={positions}
+        totalCandidates={candidateRows.length}
+        nextRankNumber={regView.mode === 'edit' ? (regView.row?.ranking || 1) : (candidateRows.length + 1)}
+        locked={locked}
+        onBack={() => setRegView(null)}
+        onViewCandidates={() => { setRegView(null); setTab('candidates'); }}
+        onSaved={() => {
+          setRegView(null);
+          setTab('candidates');
+          reloadAll();
+        }}
+        t={t}
+        locale={i18n.language}
+      />
+    );
+  }
+
+  const kpis = [
+    {
+      label: t('elections.kpis.totalStudents', { defaultValue: 'Total Students' }),
+      value: Number(stats.registered_learners || 0).toLocaleString(),
+      sub: `${candidateRows.length} ${t('elections.running', { defaultValue: 'candidates' })}`,
+      icon: Users,
+      color: '#2563eb',
+      tint: '#eff6ff',
+      iconBg: '#dbeafe',
+      spark: 'M0,26 C24,25 46,16 70,19 C96,22 118,8 140,12',
+    },
+    {
+      label: t('elections.kpis.eligibleVoters', { defaultValue: 'Eligible Voters' }),
+      value: Number(stats.eligible_voters || 0).toLocaleString(),
+      sub: stats.registered_learners
+        ? `${Math.round(((stats.eligible_voters || 0) / Math.max(1, stats.registered_learners)) * 100)}% active`
+        : 'ready',
+      icon: ShieldCheck,
+      color: '#16a34a',
+      tint: '#ecfdf5',
+      iconBg: '#dcfce7',
+      spark: 'M0,28 C28,22 52,20 78,15 C104,11 122,9 140,7',
+    },
+    {
+      label: t('elections.kpis.votesCast', { defaultValue: 'Votes Cast' }),
+      value: Number(stats.votes_cast ?? turnout.voted ?? 0).toLocaleString(),
+      sub: `${stats.participation_percentage ?? turnout.percentage ?? 0}% turnout`,
+      icon: Vote,
+      color: brandColor,
+      tint: hexToRgba(brandColor, 0.08),
+      iconBg: hexToRgba(brandColor, 0.16),
+      spark: 'M0,29 C30,27 56,19 84,14 C110,9 125,6 140,5',
+    },
+    {
+      label: t('elections.kpis.positions', { defaultValue: 'Positions' }),
+      value: positions.length || 2,
+      sub: `${stats.approved_candidates ?? 0} approved`,
+      icon: Trophy,
+      color: '#d97706',
+      tint: '#fff7ed',
+      iconBg: '#ffedd5',
+      spark: 'M0,24 C26,22 50,24 76,17 C102,10 124,13 140,9',
+    },
+  ];
+
+  const navTabs = [
+    { key: 'candidates', label: t('elections.tabs.candidates', { defaultValue: 'Candidates' }), icon: Users },
+    { key: 'live', label: t('elections.tabs.votingLive', { defaultValue: 'Voting Live' }), icon: Vote },
+    { key: 'results', label: t('elections.tabs.results', { defaultValue: 'Results' }), icon: Trophy },
+    { key: 'schedule', label: t('elections.tabs.settings', { defaultValue: 'Election Settings' }), icon: Settings },
+    { key: 'participation', label: t('elections.tabs.participation', { defaultValue: 'Participation' }), icon: BarChart3 },
+    { key: 'reports', label: t('elections.tabs.reports', { defaultValue: 'Reports' }), icon: FileText },
+    { key: 'history', label: t('elections.tabs.history', { defaultValue: 'History' }), icon: History },
+    { key: 'audit', label: t('elections.tabs.audit', { defaultValue: 'Audit Log' }), icon: ClipboardList },
+  ];
+
+  const showSidebar = ['candidates', 'live', 'results', 'schedule'].includes(tab);
+
   return (
-    <>
-      <PageHeader
-        title={t('elections.title', { defaultValue: 'Student council elections' })}
-        subtitle={t('elections.subtitle', { defaultValue: 'Two seats — President and Vice President — voted for once by every eligible learner. The clock opens and closes voting on its own.' })}
-        actions={(
-          <>
-            <button type="button" className="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1" onClick={reloadAll}>
-              <RefreshCw size={14} /> {t('common.refresh', { defaultValue: 'Refresh' })}
-            </button>
-            {canCreate && (
-              <button type="button" className="btn btn-sm btn-primary d-flex align-items-center gap-1" onClick={() => setCreating(true)}>
-                <Vote size={14} /> {t('elections.newElection', { defaultValue: 'New election' })}
+    <div className="d-grid gap-3">
+      {/* ── TOP BRANDED HERO BANNER ───────────────────────────────────────── */}
+      <div
+        className="rounded-4 p-3 p-lg-4 text-white position-relative overflow-hidden shadow-sm"
+        style={{
+          background: `linear-gradient(120deg, ${brandColor} 0%, ${hexToRgba(brandColor, 0.85)} 62%, ${hexToRgba(brandColor, 0.7)} 100%)`,
+        }}
+      >
+        <div
+          aria-hidden="true"
+          className="position-absolute rounded-circle"
+          style={{ width: 280, height: 280, top: -90, right: -40, background: 'rgba(255,255,255,0.08)' }}
+        />
+        <div
+          aria-hidden="true"
+          className="position-absolute rounded-circle"
+          style={{ width: 170, height: 170, bottom: -60, right: 180, background: 'rgba(255,255,255,0.06)' }}
+        />
+
+        <div className="d-flex flex-wrap align-items-center justify-content-between gap-3 position-relative" style={{ zIndex: 2 }}>
+          <div className="d-flex align-items-center gap-3 min-width-0">
+            {/* Ballot Box Illustration */}
+            <div
+              className="rounded-4 d-none d-sm-flex align-items-center justify-content-center flex-shrink-0"
+              style={{ width: 76, height: 76, background: 'rgba(255,255,255,0.16)', backdropFilter: 'blur(4px)' }}
+            >
+              <svg width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                <rect x="10" y="28" width="44" height="28" rx="6" fill="#ffffff" fillOpacity="0.92" />
+                <rect x="20" y="34" width="24" height="4" rx="2" fill={brandColor} fillOpacity="0.7" />
+                <rect x="23" y="10" width="18" height="24" rx="3" fill="#fde68a" stroke="#ffffff" strokeWidth="2" transform="rotate(-8 32 22)" />
+                <circle cx="32" cy="46" r="5" fill={brandColor} />
+                <path d="M29.8 46.2l1.6 1.5 3-3" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </div>
+
+            <div className="min-width-0">
+              <div className="d-flex flex-wrap align-items-center gap-2 mb-1">
+                <span className="badge bg-white bg-opacity-25 text-white fw-semibold rounded-pill px-2 py-1" style={{ fontSize: 11 }}>
+                  {election?.title || t('elections.title', { defaultValue: 'Student Council' })}
+                </span>
+                {election?.status && (
+                  <span className="badge bg-white text-dark fw-semibold rounded-pill px-2 py-1 text-uppercase" style={{ fontSize: 10.5 }}>
+                    {election.status}
+                  </span>
+                )}
+              </div>
+              <h1 className="h3 fw-bold mb-1 text-white">
+                {t('elections.title', { defaultValue: 'Student Council Elections' })}
+              </h1>
+              <div className="small text-white text-opacity-90">
+                {t('elections.heroSub', { defaultValue: "Let's choose our student leaders together" })}
+              </div>
+              <div className="small fst-italic text-white text-opacity-75 mt-1">
+                “{election?.description || t('elections.heroQuote', { defaultValue: 'Your voice matters for a better school community.' })}”
+              </div>
+            </div>
+          </div>
+
+          {/* Right Side Period + Election Switcher + Actions */}
+          <div className="d-flex flex-wrap align-items-center gap-2 ms-auto">
+            {election && (
+              <div
+                className="rounded-3 px-3 py-2 d-flex align-items-center gap-2"
+                style={{ background: 'rgba(255,255,255,0.16)', border: '1px solid rgba(255,255,255,0.22)' }}
+              >
+                <Calendar size={18} className="text-white flex-shrink-0" />
+                <div className="lh-sm">
+                  <div className="text-white text-opacity-75" style={{ fontSize: 11 }}>
+                    {t('elections.electionPeriodLabel', { defaultValue: 'Election Period:' })}
+                  </div>
+                  <div className="fw-semibold small text-white text-nowrap">
+                    {formatPeriodShort(election.start_at, election.end_at, i18n.language)}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {elections.length > 1 && (
+              <select
+                className="form-select form-select-sm bg-white text-dark fw-semibold border-0 rounded-3"
+                style={{ maxWidth: 210, height: 42 }}
+                value={currentId}
+                onChange={(e) => setSelectedId(e.target.value)}
+                aria-label={t('elections.pickElection', { defaultValue: 'Choose an election' })}
+              >
+                {elections.map((e) => (
+                  <option key={e.id} value={e.id}>{e.title} ({e.status})</option>
+                ))}
+              </select>
+            )}
+
+            {election && (
+              <button
+                type="button"
+                className="btn btn-light rounded-3 px-3 py-2 fw-semibold d-inline-flex align-items-center gap-1 shadow-xs"
+                style={{ color: brandColor }}
+                onClick={() => setTab(tab === 'schedule' ? 'results' : 'schedule')}
+              >
+                <span>{t('elections.viewDetails', { defaultValue: 'View Details' })}</span>
+                <ArrowRight size={14} />
               </button>
             )}
-          </>
-        )}
-      />
+
+            {canCreate && (
+              <button
+                type="button"
+                className="btn rounded-3 px-3 py-2 fw-semibold d-inline-flex align-items-center gap-1 text-white"
+                style={{ background: 'rgba(15, 23, 42, 0.25)', border: '1px solid rgba(255,255,255,0.28)' }}
+                onClick={() => setCreating(true)}
+              >
+                <Plus size={14} />
+                <span>{t('elections.newElection', { defaultValue: 'New Election' })}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
 
       {list.loading && !elections.length ? <Spinner /> : null}
-      {firstError && list.data?.enabled !== false ? <div className="mb-3"><GapNotice error={firstError} onRetry={list.reload} t={t} /></div> : null}
+      {firstError && list.data?.enabled !== false ? <GapNotice error={firstError} onRetry={list.reload} t={t} /> : null}
 
       {list.data?.enabled === false && (
-        <div className="alert alert-warning small d-flex gap-2 align-items-start">
+        <div className="alert alert-warning rounded-4 small d-flex gap-2 align-items-start mb-0">
           <ShieldCheck size={16} className="flex-shrink-0 mt-1" />
           <div className="min-width-0">
             <div className="fw-semibold">{t('elections.disabledTitle', { defaultValue: 'The election module is switched off for this school' })}</div>
@@ -198,109 +521,255 @@ export default function ElectionsPage({ query = {} }) {
       )}
 
       {!list.loading && !firstError && !elections.length && list.data?.enabled !== false && (
-        <Section title={t('elections.noneYet', { defaultValue: 'No election yet' })}
-          subtitle={t('elections.noneYetHint', { defaultValue: 'Create one, add candidates against real learner records, approve and publish them, then set the voting window going.' })}>
-          {canCreate
-            ? <button type="button" className="btn btn-sm btn-primary" onClick={() => setCreating(true)}>{t('elections.newElection', { defaultValue: 'New election' })}</button>
-            : <div className="small text-muted">{t('elections.needCreate', { defaultValue: 'Creating an election needs the elections.create permission.' })}</div>}
+        <Section
+          title={t('elections.noneYet', { defaultValue: 'No election configured yet' })}
+          subtitle={t('elections.noneYetHint', { defaultValue: 'Create an election, register enrolled learners as candidates, approve and publish them, then open the voting window.' })}
+        >
+          {canCreate ? (
+            <button
+              type="button"
+              className="btn btn-sm text-white rounded-3 px-3 py-2 fw-semibold d-inline-flex align-items-center gap-2"
+              style={{ background: brandColor }}
+              onClick={() => setCreating(true)}
+            >
+              <Plus size={14} /> {t('elections.newElection', { defaultValue: 'Create First Election' })}
+            </button>
+          ) : (
+            <div className="small text-muted">{t('elections.needCreate', { defaultValue: 'Creating an election needs the elections.create permission.' })}</div>
+          )}
         </Section>
       )}
 
       {elections.length > 0 && list.data?.enabled !== false && (
         <>
-          <div className="nav nav-pills gap-1 mb-3 flex-wrap">
-            {TABS.map((key) => (
-              <button type="button" key={key} className={`btn btn-sm ${tab === key ? 'btn-primary' : 'btn-outline-secondary'}`} onClick={() => setTab(key)}>
-                {t(`elections.tabs.${key}`, { defaultValue: key })}
-              </button>
-            ))}
+          {/* ── ROW 1: 4 PASTEL SPARKLINE KPI CARDS ──────────────────────── */}
+          <div className="row g-3">
+            {kpis.map((k) => {
+              const Icon = k.icon;
+              return (
+                <div key={k.label} className="col-6 col-xl-3">
+                  <div className="adm-kpi-card rounded-4 border p-3 h-100 position-relative overflow-hidden" style={{ background: k.tint }}>
+                    <div className="d-flex align-items-start justify-content-between gap-2 position-relative" style={{ zIndex: 2 }}>
+                      <div className="d-flex align-items-center gap-2 gap-sm-3 min-width-0">
+                        <span
+                          className="rounded-3 d-inline-flex align-items-center justify-content-center flex-shrink-0"
+                          style={{ width: 42, height: 42, background: k.iconBg, color: k.color }}
+                        >
+                          <Icon size={20} />
+                        </span>
+                        <div className="min-width-0">
+                          <div className="fw-bold fs-5 lh-sm text-dark tabular-nums text-truncate">
+                            {overview.loading && !overview.data ? '…' : k.value}
+                          </div>
+                          <div className="small text-muted">{k.label}</div>
+                        </div>
+                      </div>
+                      <span className="badge bg-white text-muted border fw-medium d-none d-sm-inline-block" style={{ fontSize: 10.5 }}>
+                        {k.sub}
+                      </span>
+                    </div>
+                    <Spark idPrefix="el" color={k.color} path={k.spark} />
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
-          <Section
-            title={election ? election.title : t('elections.pickElection', { defaultValue: 'Choose an election' })}
-            subtitle={election ? `${election.status.toUpperCase()} · ${dateTime(election.start_at)} → ${dateTime(election.end_at)} · ${election.timezone}` : ''}
-            actions={(
-              <select className="form-select form-select-sm" style={{ maxWidth: '18rem' }} value={currentId} onChange={(e) => setSelectedId(e.target.value)}>
-                {elections.map((e) => (
-                  <option key={e.id} value={e.id}>{e.title} — {e.status}</option>
-                ))}
-              </select>
-            )}
-          >
-            {election && (
-              <div className="d-flex flex-wrap gap-2 align-items-center">
-                <Badge tone={election.status === 'active' ? 'ok' : election.status === 'paused' ? 'warn' : election.status === 'cancelled' ? 'danger' : 'info'}>
-                  {election.status}
-                </Badge>
-                {election.opened_at && <Badge tone="brand"><Lock size={11} /> {t('elections.locked', { defaultValue: 'candidate details locked' })}</Badge>}
-                {election.results_published && <Badge tone="ok"><Trophy size={11} /> {t('elections.resultsPublished', { defaultValue: 'results published' })}</Badge>}
-                {election.student_live_results_enabled
-                  ? <Badge tone="info">{t('elections.studentsSeeLive', { defaultValue: 'learners see live counts' })}</Badge>
-                  : <Badge tone="neutral">{t('elections.studentsSeeFinal', { defaultValue: 'learners see results only after closing' })}</Badge>}
-                <span className="small text-muted ms-auto">
-                  {t('elections.ballotsCount', { defaultValue: '{{voted}} of {{eligible}} learners have voted', voted: turnout.voted ?? 0, eligible: turnout.eligible ?? 0 })}
-                </span>
+          {Number(stats.learners_without_accounts || 0) > 0 && (
+            <div className="alert alert-warning rounded-4 small d-flex align-items-center gap-2 mb-0 py-2">
+              <ShieldCheck size={15} className="flex-shrink-0" />
+              <span>
+                {t('elections.noAccountWarning', {
+                  defaultValue: '{{n}} active learner(s) have no sign-in account yet, so they cannot cast a ballot and are excluded from Eligible Voters. Create their accounts under Student Records.',
+                  n: Number(stats.learners_without_accounts),
+                })}
+              </span>
+            </div>
+          )}
+
+          {/* ── ROW 2: PILL TABS BAR + ACTION BUTTONS ─────────────────────── */}
+          <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 bg-white p-2 rounded-4 border shadow-xs">
+            <div className="d-flex flex-wrap gap-1">
+              {navTabs.map((tb) => {
+                const active = tab === tb.key;
+                const Icon = tb.icon;
+                return (
+                  <button
+                    key={tb.key}
+                    type="button"
+                    onClick={() => setTab(tb.key)}
+                    className={`btn btn-sm rounded-3 px-3 py-2 d-inline-flex align-items-center gap-2 fw-semibold ${
+                      active ? 'text-white' : 'btn-light bg-transparent text-dark border-0'
+                    }`}
+                    style={active ? { background: brandColor } : undefined}
+                  >
+                    <Icon size={14} />
+                    <span>{tb.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="d-flex align-items-center gap-2">
+              {canCreate && !locked && (
+                <button
+                  type="button"
+                  className="btn btn-sm text-white rounded-3 px-3 py-2 fw-semibold d-inline-flex align-items-center gap-1 shadow-xs"
+                  style={{ background: brandColor }}
+                  onClick={() => setRegView({ mode: 'create' })}
+                >
+                  <UserPlus size={14} />
+                  <span>{t('elections.addCandidate', { defaultValue: 'Register Candidate' })}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm btn-light border rounded-3 px-2 py-2"
+                onClick={reloadAll}
+                title={t('common.refresh', { defaultValue: 'Refresh' })}
+              >
+                <RefreshCw size={14} className={overview.loading || candidates.loading ? 'animate-spin' : ''} />
+              </button>
+            </div>
+          </div>
+
+          {/* ── MAIN WORKSPACE ─────────────────────────────────────────────── */}
+          <div className="row g-3 g-lg-4 align-items-start">
+            <div className={showSidebar ? 'col-12 col-xl-8' : 'col-12'}>
+              {tab === 'candidates' && (
+                <CandidatesGridSection
+                  election={election}
+                  positions={positions}
+                  rows={enrichedCandidates}
+                  loading={candidates.loading}
+                  error={candidates.error}
+                  locked={locked}
+                  brandColor={brandColor}
+                  canCreate={canCreate}
+                  canEdit={canEdit}
+                  canApprove={canApprove}
+                  canPublish={canPublish}
+                  onOpenCreate={() => setRegView({ mode: 'create' })}
+                  onOpenEdit={(row) => setRegView({ mode: 'edit', row })}
+                  onOpenProfile={(row) => setProfileCandidate(row)}
+                  onDecision={(row, kind) => setDecision({ row, kind })}
+                  onDelete={(row) => setConfirming({
+                    title: t('elections.removeCandidate', { defaultValue: 'Remove this candidate?' }),
+                    message: `${row.full_name} — ${t('elections.removeCandidateHint', { defaultValue: 'only possible while no ballot names them.' })}`,
+                    done: t('elections.candidateRemoved', { defaultValue: 'Candidate removed.' }),
+                    action: () => apiDelete(`/school/elections/candidates/${row.id}`),
+                  })}
+                  onReload={candidates.reload}
+                  t={t}
+                />
+              )}
+
+              {tab === 'live' && (
+                <LiveTab scoreboard={scoreboard} turnout={turnout} election={election} loading={overview.loading} brandColor={brandColor} t={t} />
+              )}
+
+              {tab === 'results' && (
+                <ResultsTab
+                  scoreboard={scoreboard}
+                  turnout={turnout}
+                  election={election}
+                  stats={stats}
+                  canManage={canManage}
+                  canPublish={canPublish}
+                  busy={busy}
+                  brandColor={brandColor}
+                  onPublish={() => call(() => apiPost(`/school/elections/${currentId}/publish`, {}), t('elections.resultsPublishedToast', { defaultValue: 'Results published to learners.' }))}
+                  onOpenReports={() => setTab('reports')}
+                  t={t}
+                />
+              )}
+
+              {tab === 'schedule' && (
+                <ScheduleTab
+                  election={election}
+                  canManage={canManage}
+                  canEdit={canEdit}
+                  canPublish={canPublish}
+                  busy={busy}
+                  brandColor={brandColor}
+                  onEdit={() => setEditing(election)}
+                  onStatus={setStatus}
+                  onCancel={() => setCancelOpen(true)}
+                  onPublish={() => call(() => apiPost(`/school/elections/${currentId}/publish`, {}), t('elections.resultsPublishedToast', { defaultValue: 'Results published to learners.' }))}
+                  t={t}
+                />
+              )}
+
+              {tab === 'participation' && <ParticipationTab turnout={turnout} loading={participation.loading} brandColor={brandColor} t={t} />}
+              {tab === 'reports' && <ReportsTab election={election} canExport={canExport} scoreboard={scoreboard} brandColor={brandColor} t={t} />}
+              {tab === 'history' && <HistoryTab elections={elections} t={t} />}
+              {tab === 'audit' && <AuditTab entries={auditEntries} loading={auditTrail.loading} error={auditTrail.error} onRetry={auditTrail.reload} t={t} />}
+            </div>
+
+            {showSidebar && (
+              <div className="col-12 col-xl-4 d-grid gap-3">
+                <ElectionSidebar
+                  election={election}
+                  turnout={turnout}
+                  stats={stats}
+                  nowTick={nowTick + serverDeltaMs}
+                  auditEntries={auditEntries}
+                  brandColor={brandColor}
+                  onViewLive={() => setTab('live')}
+                  onViewAudit={() => setTab('audit')}
+                  t={t}
+                />
               </div>
             )}
-          </Section>
-
-          {tab === 'overview' && <OverviewTab stats={stats} election={election} turnout={turnout} scoreboard={scoreboard} t={t} />}
-          {tab === 'candidates' && (
-            <CandidatesTab
-              election={election} positions={positions} rows={candidates.data?.candidates || []} loading={candidates.loading}
-              error={candidates.error} locked={locked} busy={busy}
-              canCreate={canCreate} canApprove={canApprove} canPublish={canPublish}
-              onOpenCreate={() => setCandidateModal({ mode: 'create' })}
-              onOpenEdit={(row) => setCandidateModal({ mode: 'edit', row })}
-              onDecision={(row, kind) => setDecision({ row, kind })}
-              onDelete={(row) => setConfirming({
-                title: t('elections.removeCandidate', { defaultValue: 'Remove this candidate?' }),
-                message: `${row.full_name} — ${POSITION_LABEL[positions.find((p) => p.id === row.position_id)?.position_key] || ''}`,
-                action: () => apiDelete(`/school/elections/candidates/${row.id}`),
-                done: t('elections.candidateRemoved', { defaultValue: 'Candidate removed.' }),
-              })}
-              onReload={candidates.reload}
-              t={t}
-            />
-          )}
-          {tab === 'schedule' && (
-            <ScheduleTab
-              election={election} canManage={canManage} canEdit={Boolean(can('elections.edit'))} busy={busy}
-              onEdit={() => setEditing(election)} onStatus={setStatus}
-              onCancel={() => setCancelOpen(true)}
-              onPublish={() => call(() => apiPost(`/school/elections/${currentId}/publish`, {}), t('elections.resultsPublishedToast', { defaultValue: 'Results published to learners.' }))}
-              t={t}
-            />
-          )}
-          {tab === 'live' && <LiveTab scoreboard={scoreboard} turnout={turnout} election={election} loading={overview.loading} t={t} />}
-          {tab === 'participation' && <ParticipationTab turnout={turnout} loading={participation.loading} t={t} />}
-          {tab === 'reports' && (
-            <ReportsTab election={election} canExport={canExport} scoreboard={scoreboard} t={t} />
-          )}
-          {tab === 'history' && <HistoryTab elections={elections} t={t} />}
-          {tab === 'audit' && <AuditTab entries={auditTrail.data?.entries || []} loading={auditTrail.loading} error={auditTrail.error} onRetry={auditTrail.reload} t={t} />}
+          </div>
         </>
       )}
 
-      {creating && (
-        <ElectionFormModal state={{ mode: 'create' }} onClose={() => setCreating(false)} onSaved={() => { setCreating(false); list.reload(); }} t={t} />
-      )}
-      {editing && (
-        <ElectionFormModal state={{ mode: 'edit', row: editing }} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reloadAll(); }} t={t} />
-      )}
-      {candidateModal && currentId && (
-        <CandidateFormModal
-          state={{ ...candidateModal, electionId: currentId }} positions={positions} locked={locked}
-          onClose={() => setCandidateModal(null)}
-          onSaved={() => { setCandidateModal(null); candidates.reload(); overview.reload(); }}
+      {/* Candidate Profile & Moderation Modal */}
+      {profileCandidate && (
+        <CandidateProfileModal
+          candidate={enrichedCandidates.find((c) => c.id === profileCandidate.id) || profileCandidate}
+          locked={locked}
+          brandColor={brandColor}
+          canEdit={canEdit}
+          canApprove={canApprove}
+          canPublish={canPublish}
+          onClose={() => setProfileCandidate(null)}
+          onEdit={() => {
+            const target = enrichedCandidates.find((c) => c.id === profileCandidate.id) || profileCandidate;
+            setProfileCandidate(null);
+            setRegView({ mode: 'edit', row: target });
+          }}
+          onDecision={(row, kind) => {
+            setProfileCandidate(null);
+            setDecision({ row, kind });
+          }}
+          onDelete={(row) => {
+            setProfileCandidate(null);
+            setConfirming({
+              title: t('elections.removeCandidate', { defaultValue: 'Remove this candidate?' }),
+              message: `${row.full_name} — ${t('elections.removeCandidateHint', { defaultValue: 'only possible while no ballot names them.' })}`,
+              done: t('elections.candidateRemoved', { defaultValue: 'Candidate removed.' }),
+              action: () => apiDelete(`/school/elections/candidates/${row.id}`),
+            });
+          }}
           t={t}
         />
       )}
+
+      {creating && (
+        <ElectionFormModal state={{ mode: 'create' }} brandColor={brandColor} onClose={() => setCreating(false)} onSaved={() => { setCreating(false); list.reload(); }} t={t} />
+      )}
+      {editing && (
+        <ElectionFormModal state={{ mode: 'edit', row: editing }} brandColor={brandColor} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reloadAll(); }} t={t} />
+      )}
       {decision && (
         <DecisionModal
-          state={decision} positions={positions}
+          state={decision}
+          positions={positions}
+          brandColor={brandColor}
           onClose={() => setDecision(null)}
-          onSaved={() => { setDecision(null); candidates.reload(); overview.reload(); }}
+          onSaved={() => { setDecision(null); reloadAll(); }}
           t={t}
         />
       )}
@@ -320,388 +789,681 @@ export default function ElectionsPage({ query = {} }) {
           t={t}
         />
       )}
-    </>
+    </div>
   );
 }
 
-/* ── Overview ─────────────────────────────────────────────────────────────── */
+/* ── Sidebar: Election Status Countdown + Voting Progress + Recent Activity ── */
 
-function OverviewTab({ stats, election, turnout, scoreboard, t }) {
-  const remaining = Number(stats.milliseconds_remaining || 0);
-  const untilOpen = Number(stats.milliseconds_until_open || 0);
-  const countdown = election?.status === 'scheduled' && untilOpen > 0
-    ? `${t('elections.opensIn', { defaultValue: 'opens in' })} ${humanGap(untilOpen)}`
-    : remaining > 0 && election?.status === 'active'
-      ? `${t('elections.closesIn', { defaultValue: 'closes in' })} ${humanGap(remaining)}`
-      : election?.status === 'closed' ? t('elections.votingClosed', { defaultValue: 'voting closed' }) : '—';
+function ElectionSidebar({ election, turnout, stats, nowTick, auditEntries, brandColor, onViewLive, onViewAudit, t }) {
+  const status = election?.status || 'draft';
+  const startMs = election?.start_at ? new Date(election.start_at).getTime() : 0;
+  const endMs = election?.end_at ? new Date(election.end_at).getTime() : 0;
 
-  const cards = [
-    ['registeredLearners', 'Registered learners', stats.registered_learners, Users, 'brand'],
-    ['eligibleVoters', 'Eligible voters', stats.eligible_voters, ShieldCheck, 'info'],
-    ['presidentCandidates', 'President candidates', stats.president_candidates, SquareUser, 'brand'],
-    ['vicePresidentCandidates', 'Vice-president candidates', stats.vice_president_candidates, SquareUser, 'brand'],
-    ['approvedCandidates', 'Approved candidates', stats.approved_candidates, CheckCircle2, 'ok'],
-    ['awaitingDecision', 'Awaiting decision', stats.pending_candidates, ClipboardList, 'warn'],
-    ['publishedCandidates', 'Published to learners', stats.published_candidates, Megaphone, 'ok'],
-    ['ballotsRecorded', 'Ballots recorded', stats.votes_cast, Vote, 'brand'],
-    ['notVotingYet', 'Learners not voting', stats.learners_not_voted, Ban, 'danger'],
-    ['turnout', 'Turnout', `${stats.participation_percentage ?? 0}%`, BarChart3, 'info'],
-  ];
+  let countdownMode = 'closed';
+  let diffMs = 0;
+  if (status === 'scheduled' && startMs > nowTick) {
+    countdownMode = 'scheduled';
+    diffMs = startMs - nowTick;
+  } else if (status === 'active') {
+    if (startMs > nowTick) {
+      countdownMode = 'scheduled';
+      diffMs = startMs - nowTick;
+    } else if (endMs > nowTick) {
+      countdownMode = 'active';
+      diffMs = endMs - nowTick;
+    }
+  } else if (status === 'paused' && endMs > nowTick) {
+    countdownMode = 'paused';
+    diffMs = endMs - nowTick;
+  }
+
+  const totalSecs = Math.max(0, Math.floor(diffMs / 1000));
+  const days = Math.floor(totalSecs / 86400);
+  const hours = Math.floor((totalSecs % 86400) / 3600);
+  const minutes = Math.floor((totalSecs % 3600) / 60);
+  const seconds = totalSecs % 60;
+
+  const pct = stats.participation_percentage ?? turnout.percentage ?? 0;
+  const voted = stats.votes_cast ?? turnout.voted ?? 0;
+  const remaining = stats.learners_not_voted ?? turnout.not_voted ?? 0;
+
+  const liveBadge = status === 'active'
+    ? { bg: '#22c55e', label: t('elections.livePill', { defaultValue: 'LIVE' }) }
+    : status === 'paused'
+      ? { bg: '#f59e0b', label: t('elections.pausedPill', { defaultValue: 'PAUSED' }) }
+      : status === 'scheduled'
+        ? { bg: '#0ea5e9', label: t('elections.scheduledPill', { defaultValue: 'SCHEDULED' }) }
+        : { bg: '#64748b', label: String(status).toUpperCase() };
+
+  const statusHeadline = countdownMode === 'scheduled'
+    ? t('elections.votingOpensSoon', { defaultValue: 'Voting Opens Soon' })
+    : countdownMode === 'active'
+      ? t('elections.votingInProgress', { defaultValue: 'Voting in Progress' })
+      : countdownMode === 'paused'
+        ? t('elections.votingPaused', { defaultValue: 'Voting Paused' })
+        : t('elections.votingClosedTitle', { defaultValue: 'Voting Closed' });
+
+  const statusSub = countdownMode === 'scheduled'
+    ? t('elections.startsInLabel', { defaultValue: 'Starts in:' })
+    : countdownMode === 'active' || countdownMode === 'paused'
+      ? t('elections.endsInLabel', { defaultValue: 'Ends in:' })
+      : t('elections.closedOnLabel', { defaultValue: 'Window completed' });
+
+  const statusAccent = countdownMode === 'active' ? '#16a34a' : countdownMode === 'paused' ? '#d97706' : brandColor;
+
   return (
     <>
-      <div className="row g-3 mb-3">
-        {cards.map(([key, label, value, Icon, tone]) => (
-          <div className="col-6 col-md-4 col-xl-3" key={key}>
-            <StatCard label={t(`elections.stats.${key}`, { defaultValue: label })} value={value ?? 0} icon={Icon} tone={tone} />
+      {/* 1. Election Status Card */}
+      <div className="bg-white rounded-4 border overflow-hidden shadow-xs">
+        <div
+          className="px-3 py-2 text-white d-flex align-items-center justify-content-between"
+          style={{ background: brandColor }}
+        >
+          <div className="d-flex align-items-center gap-2 fw-semibold small">
+            <Vote size={15} />
+            <span>{t('elections.electionStatusTitle', { defaultValue: 'Election Status' })}</span>
           </div>
-        ))}
-        <div className="col-6 col-md-4 col-xl-3">
-          <StatCard label={t('elections.stats.window', { defaultValue: 'Voting window' })} value={countdown} icon={Timer} tone="warn"
-            hint={election ? `${dateTime(election.start_at)} → ${dateTime(election.end_at)}` : ''} />
+          <span
+            className="badge rounded-pill px-2 py-1 d-inline-flex align-items-center gap-1 fw-bold"
+            style={{ background: liveBadge.bg, color: '#ffffff', fontSize: 10.5 }}
+          >
+            <span className="rounded-circle bg-white" style={{ width: 6, height: 6 }} />
+            {liveBadge.label}
+          </span>
         </div>
-        <div className="col-6 col-md-4 col-xl-3">
-          <StatCard label={t('elections.stats.ties', { defaultValue: 'Tied seats' })} value={(stats.tied_positions || []).length} icon={Trophy}
-            tone={(stats.tied_positions || []).length ? 'danger' : 'neutral'}
-            hint={(stats.tied_positions || []).join(', ') || t('elections.noTies', { defaultValue: 'no tie to resolve' })} />
-        </div>
-      </div>
-      {Number(stats.learners_without_accounts || 0) > 0 && (
-        <div className="alert alert-warning small d-flex align-items-start gap-2">
-          <ShieldCheck size={15} className="mt-1 flex-shrink-0" />
-          <div>
-            {t('elections.noAccountWarning', {
-              defaultValue: '{{n}} active learner(s) have no sign-in account yet, so they cannot be given a ballot and are not counted among the eligible voters. Create their accounts under Students before the voting window opens.',
-              n: Number(stats.learners_without_accounts),
-            })}
+
+        <div className="p-3 p-lg-4">
+          <div className="d-flex align-items-center gap-3 mb-3">
+            <div
+              className="rounded-circle d-inline-flex align-items-center justify-content-center flex-shrink-0"
+              style={{
+                width: 66,
+                height: 66,
+                border: `5px solid ${statusAccent}`,
+                background: hexToRgba(statusAccent, 0.08),
+                color: statusAccent,
+              }}
+            >
+              <Vote size={26} />
+            </div>
+            <div>
+              <div className="fw-bold fs-6" style={{ color: statusAccent }}>{statusHeadline}</div>
+              <div className="small text-muted">{statusSub}</div>
+            </div>
           </div>
-        </div>
-      )}
-      {turnout.last_vote_at && (
-        <div className="small text-muted mb-3">
-          <Timer size={13} className="me-1" />
-          {t('elections.lastBallotAt', { defaultValue: 'Last ballot recorded' })}: {dateTime(turnout.last_vote_at)}
-        </div>
-      )}
-      {scoreboard.length === 0 && <EmptyState title={t('elections.noTallyYet', { defaultValue: 'No votes counted yet' })} />}
-      {scoreboard.map((position) => (
-        <Section key={position.position_id} title={position.position_name}
-          subtitle={`${t('elections.validVotes', { defaultValue: 'valid votes' })}: ${position.total_valid_votes}${position.tied ? ` · ${t('elections.tied', { defaultValue: 'TIED' })}` : ''}`}>
-          {position.candidates.length === 0
-            ? <EmptyState title={t('elections.noCandidatesHere', { defaultValue: 'No candidate stands for this seat yet.' })} />
-            : (
-              <div className="d-flex flex-column gap-2">
-                {position.candidates.map((candidate) => (
-                  <div key={candidate.candidate_id} className="d-flex align-items-center gap-2">
-                    <div className="flex-grow-1 min-width-0">
-                      <div className="d-flex justify-content-between small">
-                        <span className="fw-semibold text-truncate">{candidate.full_name}</span>
-                        <span className="text-muted">{candidate.votes} · {candidate.percentage}%</span>
-                      </div>
-                      <div className="progress mt-1" style={{ height: 6 }}>
-                        <div className="progress-bar" style={{ width: `${Math.min(100, candidate.percentage)}%` }} />
-                      </div>
-                    </div>
-                    {candidate.status === 'tied' && <Badge tone="warn">{t('elections.tied', { defaultValue: 'TIED' })}</Badge>}
-                    {candidate.status === 'winner' && <Badge tone="ok"><Trophy size={11} /> {t('elections.elected', { defaultValue: 'leading' })}</Badge>}
-                  </div>
-                ))}
-              </div>
-            )}
-          </Section>
-      ))}
-    </>
-  );
-}
 
-function humanGap(ms) {
-  const total = Math.max(0, Math.floor(Number(ms) / 1000));
-  const d = Math.floor(total / 86400);
-  const h = Math.floor((total % 86400) / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  if (d) return `${d}d ${h}h`;
-  if (h) return `${h}h ${m}m`;
-  if (m) return `${m}m ${s}s`;
-  return `${s}s`;
-}
-
-/* ── Candidates ───────────────────────────────────────────────────────────── */
-
-function CandidatesTab({ election, positions, rows, loading, error, locked, canCreate, canApprove, canPublish, onOpenCreate, onOpenEdit, onDecision, onDelete, onReload, t }) {
-  if (error) return <GapNotice error={error} onRetry={onReload} t={t} />;
-  if (loading && !rows.length) return <Spinner />;
-  const byPosition = positions.map((position) => ({
-    position,
-    list: rows.filter((row) => row.position_id === position.id),
-  }));
-  return (
-    <>
-      {locked && (
-        <div className="alert alert-warning small d-flex align-items-center gap-2">
-          <Lock size={14} />
-          {t('elections.lockedNote', { defaultValue: 'Voting has begun, so candidate details and manifestos are locked. They cannot be edited until the election is closed.' })}
-        </div>
-      )}
-      <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
-        <div className="small text-muted">{t('elections.candidatesHint', { defaultValue: 'Every candidate is a real enrolled learner — the list is picked, never typed.' })}</div>
-        {canCreate && !locked && (
-          <button type="button" className="btn btn-sm btn-primary d-flex align-items-center gap-1" onClick={onOpenCreate}>
-            <SquareUser size={14} /> {t('elections.addCandidate', { defaultValue: 'Register candidate' })}
-          </button>
-        )}
-      </div>
-      {byPosition.map(({ position, list }) => (
-        <Section key={position.id} title={position.position_name} subtitle={`${list.length} ${t('elections.candidatesCount', { defaultValue: 'candidate(s)' })}`}>
-          {list.length === 0
-            ? <EmptyState title={t('elections.noCandidatesHere', { defaultValue: 'No candidate stands for this seat yet.' })} />
-            : (
-              <div className="table-responsive">
-                <table className="table align-middle mb-0">
-                  <thead>
-                    <tr className="small text-muted">
-                      <th>{t('elections.candidate', { defaultValue: 'Candidate' })}</th>
-                      <th>{t('elections.learner', { defaultValue: 'Learner record' })}</th>
-                      <th>{t('elections.promises', { defaultValue: 'Manifesto' })}</th>
-                      <th>{t('elections.status', { defaultValue: 'Status' })}</th>
-                      <th className="text-end">{t('elections.actions', { defaultValue: 'Actions' })}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {list.map((row) => (
-                      <tr key={row.id}>
-                        <td>
-                          <div className="d-flex align-items-center gap-2">
-                            <span className="avatar">{row.photograph_url ? <img src={row.photograph_url} alt="" /> : initials(row.full_name)}</span>
-                            <div className="min-width-0">
-                              <div className="fw-semibold text-truncate">{row.full_name}</div>
-                              {row.campaign_title && <div className="small text-muted text-truncate">“{row.campaign_title}”</div>}
-                            </div>
-                          </div>
-                        </td>
-                        <td className="small">
-                          <div>{row.admission_number || '—'}</div>
-                          <div className="text-muted">{row.class_name || '—'} · {row.gender || '—'}</div>
-                        </td>
-                        <td className="small" style={{ maxWidth: '22rem' }}>
-                          {(row.manifestos || []).length
-                            ? <ul className="mb-0 ps-3">{row.manifestos.map((m) => <li key={m.id}>{m.promise_text}</li>)}</ul>
-                            : <span className="text-muted">{t('elections.noPromises', { defaultValue: 'none written yet' })}</span>}
-                        </td>
-                        <td>
-                          <StatusBadge value={row.application_status} />
-                          {row.is_published ? <Badge tone="ok" className="ms-1">{t('elections.live', { defaultValue: 'visible' })}</Badge> : <Badge tone="neutral" className="ms-1">{t('elections.hidden', { defaultValue: 'hidden' })}</Badge>}
-                          {row.decision_reason && <div className="small text-muted mt-1">{row.decision_reason}</div>}
-                        </td>
-                        <td className="text-end">
-                          <div className="btn-group btn-group-sm">
-                            {!locked && <button type="button" className="btn btn-outline-secondary" onClick={() => onOpenEdit(row)} title={t('common.edit')}><i className="bi bi-pencil" />edit</button>}
-                            {canApprove && !locked && row.application_status !== 'approved' && (
-                              <button type="button" className="btn btn-outline-success d-inline-flex align-items-center gap-1" onClick={() => onDecision(row, 'approve')}>
-                                <CheckCircle2 size={13} /> {t('elections.approve', { defaultValue: 'approve' })}
-                              </button>
-                            )}
-                            {canApprove && !locked && row.application_status !== 'rejected' && (
-                              <button type="button" className="btn btn-outline-danger d-inline-flex align-items-center gap-1" onClick={() => onDecision(row, 'reject')}>
-                                <X size={13} /> {t('elections.reject', { defaultValue: 'reject' })}
-                              </button>
-                            )}
-                            {canApprove && row.application_status === 'approved' && !locked && (
-                              <button type="button" className="btn btn-outline-warning d-inline-flex align-items-center gap-1" onClick={() => onDecision(row, 'suspend')}>
-                                <Pause size={13} /> {t('elections.suspend', { defaultValue: 'suspend' })}
-                              </button>
-                            )}
-                            {canPublish && row.application_status === 'approved' && (
-                              <button type="button" className="btn btn-outline-primary d-inline-flex align-items-center gap-1"
-                                onClick={() => onDecision(row, row.is_published ? 'unpublish' : 'publish')}>
-                                <Megaphone size={13} /> {row.is_published ? t('elections.unpublish', { defaultValue: 'hide' }) : t('elections.publish', { defaultValue: 'publish' })}
-                              </button>
-                            )}
-                            {!locked && (
-                              <button type="button" className="btn btn-outline-danger" onClick={() => onDelete(row)} title={t('common.delete')}>
-                                <Undo2 size={13} />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-        </Section>
-      ))}
-    </>
-  );
-}
-
-/* ── Candidate form ───────────────────────────────────────────────────────── */
-
-function CandidateFormModal({ state, onClose, onSaved, locked, positions, t }) {
-  const isEdit = state.mode === 'edit';
-  const [values, setValues] = useState(() => {
-    const row = state.row || {};
-    return {
-      student_id: row.student_id || '',
-      position_id: row.position_id || positions[0]?.id || '',
-      campaign_title: row.campaign_title || '',
-      introduction: row.introduction || '',
-      photograph_url: row.photograph_url || '',
-      points: (row.manifestos || []).map((m) => m.promise_text),
-    };
-  });
-  const [search, setSearch] = useState('');
-  const [picked, setPicked] = useState(isEdit ? { id: state.row.student_id, full_name: state.row.full_name } : null);
-  const [busy, setBusy] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const fileRef = useRef(null);
-  const eligible = useApi(isEdit ? null : `/school/elections/${state.electionId}/eligible-candidates`, { search: search || undefined }, !isEdit);
-
-  const set = (key) => (event) => setValues((v) => ({ ...v, [key]: event.target.value }));
-  const setPoint = (index, value) => setValues((v) => ({ ...v, points: v.points.map((p, i) => (i === index ? value : p)) }));
-  const addPoint = () => setValues((v) => ({ ...v, points: [...v.points, ''] }));
-  const dropPoint = (index) => setValues((v) => ({ ...v, points: v.points.filter((_, i) => i !== index) }));
-
-  const uploadPhoto = async (file) => {
-    if (!file) return;
-    setUploading(true);
-    try {
-      const body = new FormData();
-      body.append('file', file);
-      const { data } = await apiUpload(`/school/elections/${state.electionId}/candidates/photo`, body);
-      setValues((v) => ({ ...v, photograph_url: data.url }));
-    } catch (error) {
-      toast.error(error.message);
-    } finally {
-      setUploading(false);
-      if (fileRef.current) fileRef.current.value = '';
-    }
-  };
-
-  const save = async () => {
-    const points = values.points.map((p) => p.trim()).filter(Boolean);
-    if (!isEdit && !picked) {
-      toast.error(t('elections.pickLearner', { defaultValue: 'Choose the learner who is standing.' }));
-      return;
-    }
-    if (points.some((p) => p.length < 4)) {
-      toast.error(t('elections.shortPromise', { defaultValue: 'Each promise needs at least a few words — or delete the empty line.' }));
-      return;
-    }
-    setBusy(true);
-    try {
-      const payload = {
-        campaign_title: values.campaign_title.trim() || null,
-        introduction: values.introduction.trim() || null,
-        photograph_url: values.photograph_url || null,
-      };
-      if (isEdit) {
-        await apiPatch(`/school/elections/candidates/${state.row.id}`, { ...payload, position_id: undefined, position_key: positions.find((p) => p.id === values.position_id)?.position_key });
-        await apiPut(`/school/elections/candidates/${state.row.id}/manifesto`, { points });
-      } else {
-        await apiPost(`/school/elections/${state.electionId}/candidates`, {
-          ...payload, student_id: picked.id, position_key: positions.find((p) => p.id === values.position_id)?.position_key, manifestos: points,
-        });
-      }
-      toast.success(isEdit ? t('elections.candidateSaved', { defaultValue: 'Candidate saved.' }) : t('elections.candidateAdded', { defaultValue: 'Candidate registered.' }));
-      onSaved();
-    } catch (error) {
-      toast.error(error.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Modal open onClose={onClose} size="lg"
-      title={isEdit ? t('elections.editCandidate', { defaultValue: 'Edit candidate' }) : t('elections.addCandidate', { defaultValue: 'Register candidate' })}
-      subtitle={t('elections.candidateSource', { defaultValue: 'Candidates are enrolled learners. Never a name typed into a box.' })}
-      footer={(
-        <>
-          <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onClose}>{t('common.cancel')}</button>
-          <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={save}>{busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} {t('common.save', { defaultValue: 'Save' })}</button>
-        </>
-      )}>
-      <div className="row g-3">
-        <div className="col-12 col-md-6">
-          <label className="form-label small fw-semibold">{t('elections.seat', { defaultValue: 'Standing for' })}</label>
-          <select className="form-select form-select-sm" value={values.position_id} onChange={set('position_id')} disabled={locked}>
-            {positions.map((p) => <option key={p.id} value={p.id}>{p.position_name}</option>)}
-          </select>
-        </div>
-        <div className="col-12 col-md-6">
-          <label className="form-label small fw-semibold">{isEdit ? t('elections.learner', { defaultValue: 'Learner record' }) : t('elections.findLearner', { defaultValue: 'Find the learner' })}</label>
-          {isEdit
-            ? <input className="form-control form-control-sm" value={state.row.full_name} disabled />
-            : (
-              <>
-                <div className="input-group input-group-sm mb-2">
-                  <span className="input-group-text"><Search size={13} /></span>
-                  <input className="form-control" placeholder={t('elections.searchLearner', { defaultValue: 'Name or admission number' })} value={search} onChange={(e) => setSearch(e.target.value)} />
+          <div className="row g-2 text-center mb-3">
+            {[
+              [pad2(days), t('elections.days', { defaultValue: 'Days' })],
+              [pad2(hours), t('elections.hours', { defaultValue: 'Hours' })],
+              [pad2(minutes), t('elections.minutes', { defaultValue: 'Minutes' })],
+              [pad2(seconds), t('elections.seconds', { defaultValue: 'Seconds' })],
+            ].map(([val, lbl]) => (
+              <div className="col-3" key={lbl}>
+                <div className="rounded-3 border bg-light-subtle py-2 px-1">
+                  <div className="fw-bold fs-5 lh-1 text-dark tabular-nums">{val}</div>
+                  <div className="text-muted mt-1" style={{ fontSize: 10.5 }}>{lbl}</div>
                 </div>
-                {picked && <div className="alert alert-success py-2 small d-flex justify-content-between align-items-center">{picked.full_name}<button type="button" className="btn-close" style={{ fontSize: '.6rem' }} onClick={() => setPicked(null)} /></div>}
-                {!picked && (
-                  <div className="list-group list-group-flush" style={{ maxHeight: '12rem', overflowY: 'auto' }}>
-                    {eligible.loading && <Spinner />}
-                    {eligible.error && <div className="small text-danger">{eligible.error.message}</div>}
-                    {(eligible.data || []).map((learner) => (
-                      <button type="button" key={learner.id} className="list-group-item list-group-item-action small"
-                        onClick={() => setPicked(learner)}>
-                        <span className="fw-semibold">{learner.full_name}</span>
-                        <span className="text-muted"> · {learner.admission_number || '—'} · {learner.class_name || '—'}</span>
-                      </button>
-                    ))}
-                    {!eligible.loading && (eligible.data || []).length === 0 && (
-                      <div className="small text-muted p-2">{t('elections.noEligible', { defaultValue: 'No learner in this school is available — everyone either already stands or is not active.' })}</div>
-                    )}
-                  </div>
-                )}
-              </>
-            )}
-        </div>
-
-        <div className="col-12 col-md-8">
-          <label className="form-label small fw-semibold">{t('elections.campaignTitle', { defaultValue: 'Campaign title or slogan' })}</label>
-          <input className="form-control form-control-sm" maxLength={120} value={values.campaign_title} onChange={set('campaign_title')} disabled={locked} />
-        </div>
-        <div className="col-12 col-md-4">
-          <label className="form-label small fw-semibold">{t('elections.photo', { defaultValue: 'Campaign photo' })}</label>
-          <div className="d-flex align-items-center gap-2">
-            <span className="avatar">{values.photograph_url ? <img src={values.photograph_url} alt="" /> : <ImagePlus size={16} />}</span>
-            <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" className="form-control form-control-sm" disabled={locked || uploading}
-              onChange={(e) => uploadPhoto(e.target.files?.[0])} />
-            {uploading && <Loader2 size={14} className="animate-spin" />}
-          </div>
-        </div>
-
-        <div className="col-12">
-          <label className="form-label small fw-semibold">{t('elections.introduction', { defaultValue: 'Short introduction shown on the card' })}</label>
-          <textarea className="form-control form-control-sm" rows={2} maxLength={4000} value={values.introduction} onChange={set('introduction')} disabled={locked} />
-        </div>
-
-        <div className="col-12">
-          <div className="d-flex justify-content-between align-items-center mb-1">
-            <label className="form-label small fw-semibold mb-0">{t('elections.manifesto', { defaultValue: 'Manifesto — one promise per line' })}</label>
-            {!locked && <button type="button" className="btn btn-sm btn-outline-primary" onClick={addPoint}>{t('elections.addPromise', { defaultValue: 'Add promise' })}</button>}
-          </div>
-          {values.points.length === 0 && <div className="small text-muted mb-2">{t('elections.noPromises', { defaultValue: 'none written yet' })}</div>}
-          <div className="d-flex flex-column gap-2">
-            {values.points.map((point, index) => (
-              <div className="input-group input-group-sm" key={index}>
-                <span className="input-group-text">{index + 1}</span>
-                <textarea className="form-control" rows={2} maxLength={600} value={point} disabled={locked} onChange={(e) => setPoint(index, e.target.value)} />
-                {!locked && <button type="button" className="btn btn-outline-danger" onClick={() => dropPoint(index)}><X size={14} /></button>}
               </div>
             ))}
           </div>
-          {locked && <div className="small text-muted mt-2"><Lock size={12} className="me-1" />{t('elections.lockedNote', { defaultValue: 'Voting has begun, so candidate details and manifestos are locked. They cannot be edited until the election is closed.' })}</div>}
+
+          <button
+            type="button"
+            className="btn w-100 text-white rounded-3 py-2 fw-semibold d-inline-flex align-items-center justify-content-center gap-2 shadow-xs"
+            style={{ background: brandColor }}
+            onClick={onViewLive}
+          >
+            <BarChart3 size={15} />
+            <span>{t('elections.viewLiveResults', { defaultValue: 'View Live Results' })}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 2. Voting Progress Card */}
+      <div className="bg-white rounded-4 border p-3 p-lg-4 shadow-xs">
+        <div className="d-flex align-items-center gap-2 mb-3">
+          <BarChart3 size={16} style={{ color: brandColor }} />
+          <h3 className="h6 fw-bold mb-0 text-dark">
+            {t('elections.votingProgress', { defaultValue: 'Voting Progress' })}
+          </h3>
+        </div>
+
+        <div className="d-flex align-items-center justify-content-between gap-3">
+          <VotingProgressRing percentage={pct} brandColor={brandColor} />
+          <div className="flex-grow-1 d-grid gap-2 small">
+            <div className="d-flex align-items-center justify-content-between">
+              <span className="d-inline-flex align-items-center gap-2 text-muted">
+                <span className="rounded-circle" style={{ width: 8, height: 8, background: brandColor }} />
+                {t('elections.kpis.votesCast', { defaultValue: 'Votes Cast' })}
+              </span>
+              <span className="fw-bold text-dark tabular-nums">{Number(voted).toLocaleString()}</span>
+            </div>
+            <div className="d-flex align-items-center justify-content-between">
+              <span className="d-inline-flex align-items-center gap-2 text-muted">
+                <span className="rounded-circle bg-secondary bg-opacity-50" style={{ width: 8, height: 8 }} />
+                {t('elections.remainingVoters', { defaultValue: 'Remaining' })}
+              </span>
+              <span className="fw-bold text-dark tabular-nums">{Number(remaining).toLocaleString()}</span>
+            </div>
+            {turnout?.last_vote_at && (
+              <div className="text-muted border-top pt-1" style={{ fontSize: 11 }}>
+                {t('elections.lastBallotAt', { defaultValue: 'Last ballot' })}: {relativeTimeLabel(turnout.last_vote_at)}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Recent Activity Card */}
+      <div className="bg-white rounded-4 border p-3 p-lg-4 shadow-xs">
+        <div className="d-flex align-items-center justify-content-between gap-2 mb-3">
+          <div className="d-flex align-items-center gap-2">
+            <Activity size={16} style={{ color: brandColor }} />
+            <h3 className="h6 fw-bold mb-0 text-dark">
+              {t('elections.recentActivity', { defaultValue: 'Recent Activity' })}
+            </h3>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm btn-link p-0 text-decoration-none fw-semibold small d-inline-flex align-items-center gap-1"
+            style={{ color: brandColor }}
+            onClick={onViewAudit}
+          >
+            <span>{t('elections.viewAll', { defaultValue: 'View All' })}</span>
+            <ArrowRight size={13} />
+          </button>
+        </div>
+
+        {auditEntries.length === 0 ? (
+          <div className="small text-muted">{t('elections.noAuditYet', { defaultValue: 'No activity recorded for this election yet.' })}</div>
+        ) : (
+          <div className="d-grid gap-2">
+            {auditEntries.slice(0, 4).map((entry) => {
+              const isBallot = /ballot/i.test(entry.action || '');
+              const isSettings = /status|updated|created|published/i.test(entry.action || '');
+              const dotBg = isBallot ? '#dcfce7' : isSettings ? '#dbeafe' : hexToRgba(brandColor, 0.14);
+              const dotColor = isBallot ? '#16a34a' : isSettings ? '#2563eb' : brandColor;
+              const Icon = isBallot ? CheckCircle2 : isSettings ? SlidersHorizontal : UserPlus;
+              return (
+                <div key={entry.id} className="d-flex align-items-start justify-content-between gap-2 py-1 border-bottom border-light-subtle">
+                  <div className="d-flex align-items-start gap-2 min-width-0">
+                    <span
+                      className="rounded-circle d-inline-flex align-items-center justify-content-center flex-shrink-0 mt-1"
+                      style={{ width: 26, height: 26, background: dotBg, color: dotColor }}
+                    >
+                      <Icon size={13} />
+                    </span>
+                    <div className="min-width-0">
+                      <div className="small fw-semibold text-dark text-truncate" title={entry.summary}>
+                        {entry.summary || entry.action}
+                      </div>
+                      <div className="text-muted" style={{ fontSize: 11 }}>
+                        {relativeTimeLabel(entry.created_at)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+/* ── Candidates Card Grid Workspace ──────────────────────────────────────── */
+
+function CandidatesGridSection({
+  election, positions, rows, loading, error, locked, brandColor,
+  canCreate, canEdit, canApprove, canPublish, onOpenCreate, onOpenEdit,
+  onOpenProfile, onDecision, onDelete, onReload, t,
+}) {
+  const [search, setSearch] = useState('');
+  const [positionFilter, setPositionFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [page, setPage] = useState(1);
+  const pageSize = 4;
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (positionFilter && r.position_id !== positionFilter) return false;
+      if (statusFilter && r.application_status !== statusFilter) return false;
+      if (q) {
+        const hay = `${r.full_name} ${r.position_name} ${r.campaign_title || ''} ${r.admission_number || ''} ${r.class_name || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [rows, search, positionFilter, statusFilter]);
+
+  useEffect(() => { setPage(1); }, [search, positionFilter, statusFilter, election?.id]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paged = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const startNum = filtered.length ? ((safePage - 1) * pageSize) + 1 : 0;
+  const endNum = ((safePage - 1) * pageSize) + paged.length;
+
+  if (error) return <GapNotice error={error} onRetry={onReload} t={t} />;
+  if (loading && !rows.length) return <Spinner />;
+
+  return (
+    <div className="bg-white rounded-4 border p-3 p-lg-4 shadow-xs">
+      {/* Header + Search + Filter */}
+      <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+        <div className="d-flex align-items-center gap-2">
+          <Trophy size={18} style={{ color: '#d97706' }} />
+          <h2 className="h6 fw-bold mb-0 text-dark">
+            {t('elections.candidatesHeading', { defaultValue: 'Candidates' })} ({filtered.length})
+          </h2>
+        </div>
+
+        <div className="d-flex flex-wrap align-items-center gap-2">
+          <div className="input-group input-group-sm" style={{ width: 220 }}>
+            <span className="input-group-text bg-light border-end-0 text-muted">
+              <Search size={13} />
+            </span>
+            <input
+              type="text"
+              className="form-control border-start-0"
+              placeholder={t('elections.searchCandidates', { defaultValue: 'Search candidates...' })}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+
+          <button
+            type="button"
+            className={`btn btn-sm rounded-3 px-3 d-inline-flex align-items-center gap-1 fw-semibold ${filterOpen || positionFilter || statusFilter ? 'text-white' : 'btn-light border'}`}
+            style={filterOpen || positionFilter || statusFilter ? { background: brandColor } : undefined}
+            onClick={() => setFilterOpen((o) => !o)}
+          >
+            <Filter size={13} />
+            <span>{t('common.filter', { defaultValue: 'Filter' })}</span>
+          </button>
+        </div>
+      </div>
+
+      {filterOpen && (
+        <div className="row g-2 mb-3 p-2 rounded-3 bg-light-subtle border">
+          <div className="col-12 col-sm-5">
+            <select className="form-select form-select-sm" value={positionFilter} onChange={(e) => setPositionFilter(e.target.value)}>
+              <option value="">{t('elections.allPositions', { defaultValue: 'All Positions' })}</option>
+              {positions.map((p) => (
+                <option key={p.id} value={p.id}>{p.position_name}</option>
+              ))}
+            </select>
+          </div>
+          <div className="col-12 col-sm-5">
+            <select className="form-select form-select-sm" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="">{t('elections.allStatuses', { defaultValue: 'All Application Statuses' })}</option>
+              <option value="approved">{t('elections.approved', { defaultValue: 'Approved' })}</option>
+              <option value="pending">{t('elections.pending', { defaultValue: 'Pending Review' })}</option>
+              <option value="rejected">{t('elections.rejected', { defaultValue: 'Rejected' })}</option>
+              <option value="suspended">{t('elections.suspended', { defaultValue: 'Suspended' })}</option>
+            </select>
+          </div>
+          <div className="col-12 col-sm-2 d-flex justify-content-end">
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary w-100"
+              onClick={() => { setPositionFilter(''); setStatusFilter(''); setSearch(''); }}
+            >
+              {t('common.clear', { defaultValue: 'Clear' })}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {locked && (
+        <div className="alert alert-warning rounded-3 small d-flex align-items-center gap-2 py-2 mb-3">
+          <Lock size={14} className="flex-shrink-0" />
+          <span>{t('elections.lockedNote', { defaultValue: 'Voting has begun, so candidate details and manifestos are locked.' })}</span>
+        </div>
+      )}
+
+      {paged.length === 0 ? (
+        <div className="text-center py-5">
+          <EmptyState title={t('elections.noCandidatesFound', { defaultValue: 'No candidates stand yet' })} />
+          {canCreate && !locked && (
+            <button
+              type="button"
+              className="btn btn-sm text-white rounded-3 px-3 py-2 fw-semibold mt-2 d-inline-flex align-items-center gap-2"
+              style={{ background: brandColor }}
+              onClick={onOpenCreate}
+            >
+              <UserPlus size={14} /> {t('elections.addCandidate', { defaultValue: 'Register Candidate' })}
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="row g-3">
+          {paged.map((row, idx) => {
+            const rankNum = row.ranking || ((safePage - 1) * pageSize + idx + 1);
+            const rankBg = rankNum === 1
+              ? 'linear-gradient(135deg, #f59e0b, #d97706)'
+              : rankNum === 2
+                ? 'linear-gradient(135deg, #94a3b8, #64748b)'
+                : rankNum === 3
+                  ? 'linear-gradient(135deg, #d97706, #b45309)'
+                  : '#64748b';
+            const barColor = PROGRESS_PALETTE[((safePage - 1) * pageSize + idx) % PROGRESS_PALETTE.length];
+            const votePct = Number(row.percentage || 0);
+            const voteCount = Number(row.votes || 0);
+
+            return (
+              <div key={row.id} className="col-12 col-sm-6 col-lg-3">
+                <div className="border rounded-4 p-2 h-100 d-flex flex-column justify-content-between bg-white shadow-xs">
+                  <div>
+                    {/* Portrait Backdrop Box */}
+                    <div
+                      className="rounded-3 position-relative overflow-hidden d-flex align-items-end justify-content-center mb-2"
+                      style={{ height: 146, background: hexToRgba(brandColor, 0.08) }}
+                    >
+                      {row.photograph_url ? (
+                        <img src={row.photograph_url} alt={row.full_name} className="w-100 h-100 object-fit-cover" />
+                      ) : (
+                        <div className="w-100 h-100 d-flex align-items-center justify-content-center">
+                          <span
+                            className="rounded-circle d-inline-flex align-items-center justify-content-center fw-bold fs-4 bg-white shadow-xs"
+                            style={{ width: 68, height: 68, color: brandColor }}
+                          >
+                            {initials(row.full_name)}
+                          </span>
+                        </div>
+                      )}
+
+                      <span
+                        className="position-absolute top-0 end-0 m-2 badge rounded-pill text-white fw-bold px-2 py-1 shadow-xs"
+                        style={{ background: rankBg, fontSize: 11 }}
+                      >
+                        #{rankNum}
+                      </span>
+
+                      <div className="position-absolute bottom-0 start-0 m-2 d-flex gap-1">
+                        <StatusBadge value={row.application_status} />
+                      </div>
+                    </div>
+
+                    {/* Identity + Position + Slogan */}
+                    <div className="px-1 text-center">
+                      <div className="fw-bold text-dark text-truncate" title={row.full_name} style={{ fontSize: 14 }}>
+                        {row.full_name}
+                      </div>
+                      <div className="small fw-medium text-muted mb-1 text-truncate">
+                        {row.position_name}
+                      </div>
+                      <div
+                        className="fst-italic text-truncate mb-2"
+                        style={{ fontSize: 11.5, color: brandColor }}
+                        title={row.campaign_title || ''}
+                      >
+                        {row.campaign_title ? `“${row.campaign_title}”` : (row.class_name || '—')}
+                      </div>
+
+                      {/* Vote Share Progress */}
+                      <div className="d-flex align-items-center justify-content-between gap-2 mb-1" style={{ fontSize: 11.5 }}>
+                        <div className="progress flex-grow-1" style={{ height: 6, background: '#e2e8f0' }}>
+                          <div
+                            className="progress-bar rounded-pill"
+                            style={{ width: `${Math.min(100, votePct)}%`, background: barColor }}
+                          />
+                        </div>
+                        <span className="fw-bold text-dark tabular-nums">{votePct}%</span>
+                      </div>
+                      <div className="text-muted d-flex align-items-center justify-content-center gap-1 mb-2" style={{ fontSize: 11.5 }}>
+                        <Users size={12} />
+                        <span className="tabular-nums">{voteCount.toLocaleString()} {t('elections.votes', { defaultValue: 'Votes' })}</span>
+                        {row.is_published && (
+                          <span className="ms-1 text-success fw-semibold">· {t('elections.visibleShort', { defaultValue: 'Published' })}</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Card Footer Buttons */}
+                  <div className="px-1 pb-1 d-grid gap-1">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-light border rounded-3 fw-semibold d-inline-flex align-items-center justify-content-center gap-1"
+                      onClick={() => onOpenProfile(row)}
+                    >
+                      <Eye size={13} style={{ color: brandColor }} />
+                      <span>{t('elections.viewProfile', { defaultValue: 'View Profile' })}</span>
+                    </button>
+
+                    {(canApprove || canPublish || (canEdit && !locked)) && (
+                      <div className="d-flex align-items-center justify-content-center gap-1">
+                        {canEdit && !locked && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-light border px-2 py-1"
+                            title={t('common.edit', { defaultValue: 'Edit Candidate' })}
+                            onClick={() => onOpenEdit(row)}
+                          >
+                            <Edit3 size={12} />
+                          </button>
+                        )}
+                        {canApprove && !locked && row.application_status !== 'approved' && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-success px-2 py-1"
+                            title={t('elections.approve', { defaultValue: 'Approve' })}
+                            onClick={() => onDecision(row, 'approve')}
+                          >
+                            <CheckCircle2 size={12} />
+                          </button>
+                        )}
+                        {canApprove && !locked && row.application_status !== 'rejected' && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-danger px-2 py-1"
+                            title={t('elections.reject', { defaultValue: 'Reject' })}
+                            onClick={() => onDecision(row, 'reject')}
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                        {canPublish && row.application_status === 'approved' && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-primary px-2 py-1"
+                            title={row.is_published ? t('elections.unpublish', { defaultValue: 'Hide from ballot' }) : t('elections.publish', { defaultValue: 'Publish to ballot' })}
+                            onClick={() => onDecision(row, row.is_published ? 'unpublish' : 'publish')}
+                          >
+                            <Megaphone size={12} />
+                          </button>
+                        )}
+                        {!locked && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-danger px-2 py-1"
+                            title={t('common.delete', { defaultValue: 'Remove Candidate' })}
+                            onClick={() => onDelete(row)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Pagination Footer */}
+      {filtered.length > 0 && (
+        <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 pt-3 mt-3 border-top small">
+          <span className="text-muted">
+            {t('elections.showingRange', {
+              defaultValue: 'Showing {{start}}–{{end}} of {{total}} candidates',
+              start: startNum,
+              end: endNum,
+              total: filtered.length,
+            })}
+          </span>
+          <div className="d-flex align-items-center gap-1">
+            <button
+              type="button"
+              className="btn btn-sm btn-light border px-2"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              ‹
+            </button>
+            {Array.from({ length: totalPages }, (_, i) => i + 1).map((pNum) => (
+              <button
+                key={pNum}
+                type="button"
+                className={`btn btn-sm px-2 ${pNum === safePage ? 'text-white fw-bold' : 'btn-light border'}`}
+                style={pNum === safePage ? { background: brandColor } : undefined}
+                onClick={() => setPage(pNum)}
+              >
+                {pNum}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="btn btn-sm btn-light border px-2"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            >
+              ›
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── Candidate Profile Modal ──────────────────────────────────────────────── */
+
+function CandidateProfileModal({ candidate, locked, brandColor, canEdit, canApprove, canPublish, onClose, onEdit, onDecision, onDelete, t }) {
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      size="lg"
+      title={candidate.full_name}
+      subtitle={`${candidate.position_name} · ${candidate.admission_number || '—'} · ${candidate.class_name || '—'}`}
+      footer={(
+        <div className="d-flex flex-wrap justify-content-between align-items-center w-100 gap-2">
+          <div className="d-flex flex-wrap gap-1">
+            {canApprove && !locked && candidate.application_status !== 'approved' && (
+              <button type="button" className="btn btn-sm btn-success" onClick={() => onDecision(candidate, 'approve')}>
+                <CheckCircle2 size={14} className="me-1" /> {t('elections.approve', { defaultValue: 'Approve' })}
+              </button>
+            )}
+            {canApprove && !locked && candidate.application_status !== 'rejected' && (
+              <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => onDecision(candidate, 'reject')}>
+                <X size={14} className="me-1" /> {t('elections.reject', { defaultValue: 'Reject' })}
+              </button>
+            )}
+            {canApprove && !locked && candidate.application_status === 'approved' && (
+              <button type="button" className="btn btn-sm btn-outline-warning" onClick={() => onDecision(candidate, 'suspend')}>
+                <Pause size={14} className="me-1" /> {t('elections.suspend', { defaultValue: 'Suspend' })}
+              </button>
+            )}
+            {canPublish && candidate.application_status === 'approved' && (
+              <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => onDecision(candidate, candidate.is_published ? 'unpublish' : 'publish')}>
+                <Megaphone size={14} className="me-1" /> {candidate.is_published ? t('elections.unpublish', { defaultValue: 'Hide from learners' }) : t('elections.publish', { defaultValue: 'Publish to learners' })}
+              </button>
+            )}
+            {!locked && (
+              <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => onDelete(candidate)}>
+                <Trash2 size={14} className="me-1" /> {t('common.delete', { defaultValue: 'Remove' })}
+              </button>
+            )}
+          </div>
+          <div className="d-flex gap-2">
+            {canEdit && !locked && (
+              <button type="button" className="btn btn-sm text-white" style={{ background: brandColor }} onClick={onEdit}>
+                <Edit3 size={14} className="me-1" /> {t('common.edit', { defaultValue: 'Edit Candidate' })}
+              </button>
+            )}
+            <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onClose}>
+              {t('common.close', { defaultValue: 'Close' })}
+            </button>
+          </div>
+        </div>
+      )}
+    >
+      <div className="row g-3 align-items-start">
+        <div className="col-12 col-md-4 text-center">
+          <div className="rounded-4 border p-3" style={{ background: hexToRgba(brandColor, 0.06) }}>
+            <div className="rounded-circle overflow-hidden mx-auto mb-2 bg-white border d-flex align-items-center justify-content-center" style={{ width: 108, height: 108 }}>
+              {candidate.photograph_url ? (
+                <img src={candidate.photograph_url} alt={candidate.full_name} className="w-100 h-100 object-fit-cover" />
+              ) : (
+                <span className="fs-2 fw-bold" style={{ color: brandColor }}>{initials(candidate.full_name)}</span>
+              )}
+            </div>
+            <div className="fw-bold">{candidate.full_name}</div>
+            <div className="small text-muted mb-2">{candidate.position_name}</div>
+            <div className="d-flex justify-content-center gap-1 flex-wrap mb-2">
+              <StatusBadge value={candidate.application_status} />
+              <Badge tone={candidate.is_published ? 'ok' : 'neutral'}>
+                {candidate.is_published ? t('elections.live', { defaultValue: 'Visible to voters' }) : t('elections.hidden', { defaultValue: 'Hidden' })}
+              </Badge>
+            </div>
+            <div className="row g-2 small pt-2 border-top">
+              <div className="col-6">
+                <div className="fw-bold text-dark">{candidate.votes ?? 0}</div>
+                <div className="text-muted">{t('elections.votes', { defaultValue: 'Votes' })}</div>
+              </div>
+              <div className="col-6">
+                <div className="fw-bold text-dark">{candidate.percentage ?? 0}%</div>
+                <div className="text-muted">{t('elections.share', { defaultValue: 'Share' })}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="col-12 col-md-8 d-grid gap-3">
+          {candidate.campaign_title && (
+            <div className="rounded-3 p-2 px-3 bg-light-subtle border fst-italic" style={{ color: brandColor }}>
+              “{candidate.campaign_title}”
+            </div>
+          )}
+          <div>
+            <div className="small fw-bold text-muted text-uppercase mb-1">{t('elections.aboutManifesto', { defaultValue: 'About Candidate' })}</div>
+            <div className="small text-dark" style={{ whiteSpace: 'pre-line' }}>
+              {candidate.introduction || t('elections.noIntro', { defaultValue: 'No biography added yet.' })}
+            </div>
+          </div>
+          <div>
+            <div className="small fw-bold text-muted text-uppercase mb-1">{t('elections.promises', { defaultValue: 'Campaign Promises' })}</div>
+            {(candidate.manifestos || []).length ? (
+              <ul className="small mb-0 ps-3 d-grid gap-1">
+                {candidate.manifestos.map((m) => <li key={m.id}>{m.promise_text}</li>)}
+              </ul>
+            ) : (
+              <div className="small text-muted">{t('elections.noPromises', { defaultValue: 'No separate campaign pledges listed yet.' })}</div>
+            )}
+          </div>
+          {candidate.decision_reason && (
+            <div className="alert alert-secondary small py-2 mb-0">
+              <strong>{t('elections.decisionNote', { defaultValue: 'Decision note:' })}</strong> {candidate.decision_reason}
+            </div>
+          )}
         </div>
       </div>
     </Modal>
   );
 }
 
-function DecisionModal({ state, onClose, onSaved, positions, t }) {
+/* ── Decision Modal ───────────────────────────────────────────────────────── */
+
+function DecisionModal({ state, onClose, onSaved, positions, brandColor, t }) {
   const { row, kind } = state;
   const needsReason = kind === 'reject' || kind === 'suspend';
   const [reason, setReason] = useState('');
@@ -735,7 +1497,10 @@ function DecisionModal({ state, onClose, onSaved, positions, t }) {
       footer={(
         <>
           <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onClose}>{t('common.cancel')}</button>
-          <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={submit}>{busy ? <Loader2 size={14} className="animate-spin" /> : null}{t('common.confirm', { defaultValue: 'Confirm' })}</button>
+          <button type="button" className="btn btn-sm text-white" style={{ background: brandColor }} disabled={busy} onClick={submit}>
+            {busy ? <Loader2 size={14} className="animate-spin me-1" /> : null}
+            {t('common.confirm', { defaultValue: 'Confirm' })}
+          </button>
         </>
       )}>
       {needsReason
@@ -750,30 +1515,96 @@ function DecisionModal({ state, onClose, onSaved, positions, t }) {
   );
 }
 
-/* ── Schedule ─────────────────────────────────────────────────────────────── */
+/* ── Results & Publishing Tab ─────────────────────────────────────────────── */
 
-function ScheduleTab({ election, canManage, canEdit, busy, onEdit, onStatus, onCancel, onPublish, t }) {
+function ResultsTab({ scoreboard, turnout, election, stats, canManage, canPublish, busy, brandColor, onPublish, onOpenReports, t }) {
+  if (!election) return <Spinner />;
+  const tiedSeats = stats.tied_positions || [];
+  return (
+    <div className="d-grid gap-3">
+      {tiedSeats.length > 0 && (
+        <div className="alert alert-warning rounded-4 small d-flex align-items-center gap-2 mb-0">
+          <Trophy size={15} className="flex-shrink-0" />
+          <span>{t('elections.tiedAlert', { defaultValue: 'Tied seats requiring review:' })} <strong>{tiedSeats.join(', ')}</strong></span>
+        </div>
+      )}
+
+      <ResultsBoard
+        seats={scoreboard}
+        turnout={turnout}
+        live={election.status === 'active'}
+        subtitle={t('elections.percentFormula', { defaultValue: 'Percentage is candidate votes divided by the valid votes for this seat.' })}
+        t={t}
+      />
+
+      <Section
+        title={t('elections.resultsPublishSection', { defaultValue: 'Results Publication & Official Declaration' })}
+        subtitle={t('elections.resultsPublishHint', { defaultValue: 'Results become visible across student portals once published after voting closes.' })}
+        actions={
+          <div className="d-flex flex-wrap gap-2">
+            {(canPublish || canManage) && (
+              <button
+                type="button"
+                className="btn btn-sm text-white rounded-3 px-3 py-2 fw-semibold d-inline-flex align-items-center gap-1"
+                style={{ background: brandColor }}
+                disabled={busy || election.status !== 'closed' || election.results_published}
+                onClick={onPublish}
+              >
+                <Unlock size={14} />
+                {election.results_published
+                  ? t('elections.resultsAlreadyPublished', { defaultValue: 'Published to Students' })
+                  : t('elections.publishResults', { defaultValue: 'Publish Results to Students' })}
+              </button>
+            )}
+            <button type="button" className="btn btn-sm btn-light border rounded-3 px-3 py-2 fw-semibold" onClick={onOpenReports}>
+              <FileText size={14} className="me-1" /> {t('elections.openReports', { defaultValue: 'Download Official PDFs' })}
+            </button>
+          </div>
+        }
+      >
+        <div className="row g-2 small text-muted">
+          <div className="col-6 col-md-4">
+            <div>{t('elections.publicationStatus', { defaultValue: 'Student Visibility' })}</div>
+            <div className="fw-bold text-dark mt-1">
+              {election.results_published ? t('elections.published', { defaultValue: 'Published' }) : election.student_live_results_enabled ? t('elections.liveVisible', { defaultValue: 'Live counts enabled' }) : t('elections.hiddenUntilClose', { defaultValue: 'Hidden until closed' })}
+            </div>
+          </div>
+          <div className="col-6 col-md-4">
+            <div>{t('elections.totalValidBallots', { defaultValue: 'Valid Ballots' })}</div>
+            <div className="fw-bold text-dark mt-1">{turnout.voted ?? 0} / {turnout.eligible ?? 0}</div>
+          </div>
+          <div className="col-12 col-md-4">
+            <div>{t('elections.electionStatusLabel', { defaultValue: 'Window Status' })}</div>
+            <div className="fw-bold text-dark mt-1 text-uppercase">{election.status}</div>
+          </div>
+        </div>
+      </Section>
+    </div>
+  );
+}
+
+/* ── Election Settings / Schedule Tab ─────────────────────────────────────── */
+
+function ScheduleTab({ election, canManage, canEdit, canPublish, busy, brandColor, onEdit, onStatus, onCancel, onPublish, t }) {
   if (!election) return <Spinner />;
   const status = election.status;
-  // "active" is only half the story: the ballot itself is gated on the window in the database, so an
-  // election can read as open to the school while learners are still told to wait.
   const notStartedYet = status === 'active' && new Date(election.start_at) > new Date();
   const pastClose = (status === 'active' || status === 'paused') && new Date(election.end_at) <= new Date();
   const button = (action, label, Icon, tone, enabled) => (
-    <button type="button" className={`btn btn-sm btn-outline-${tone} d-inline-flex align-items-center gap-1`} disabled={!enabled || busy} onClick={() => onStatus(action)}>
+    <button type="button" className={`btn btn-sm btn-outline-${tone} rounded-3 d-inline-flex align-items-center gap-1`} disabled={!enabled || busy} onClick={() => onStatus(action)}>
       <Icon size={14} /> {label}
     </button>
   );
   return (
     <>
       {canManage && notStartedYet && (
-        <div className="alert alert-warning small d-flex gap-2 align-items-start">
+        <div className="alert alert-warning rounded-4 small d-flex gap-2 align-items-start">
           <Timer size={16} className="flex-shrink-0 mt-1" />
           <div>
             <div className="fw-semibold">{t('elections.activeButWaiting', { defaultValue: 'Marked open, but the window has not started' })}</div>
             <div>
               {t('elections.activeButWaitingHint', {
-                defaultValue: 'Learners see the candidates but cannot cast a ballot until {{open}}. "Open voting now" starts the ballot immediately and moves the opening time to right now.',
+                defaultValue: 'Learners see the candidates but cannot cast a ballot until {{open}}. "Open voting now" starts the ballot immediately.',
                 open: dateTime(election.start_at),
               })}
             </div>
@@ -781,41 +1612,51 @@ function ScheduleTab({ election, canManage, canEdit, busy, onEdit, onStatus, onC
         </div>
       )}
       {canManage && pastClose && (
-        <div className="alert alert-warning small d-flex gap-2 align-items-start">
+        <div className="alert alert-warning rounded-4 small d-flex gap-2 align-items-start">
           <Timer size={16} className="flex-shrink-0 mt-1" />
           <div>{t('elections.windowPassed', { defaultValue: 'The closing time has passed. Change the dates and times before opening voting again.' })}</div>
         </div>
       )}
 
-      <Section title={t('elections.window', { defaultValue: 'Voting window' })}
-        subtitle={t('elections.windowHint', { defaultValue: 'The database clock opens and closes this on its own — nobody has to be signed in when it happens.' })}
-        actions={canEdit && <button type="button" className="btn btn-sm btn-outline-primary" onClick={onEdit}>{t('elections.changeTimes', { defaultValue: 'Change dates and times' })}</button>}>
+      <Section
+        title={t('elections.window', { defaultValue: 'Voting Window & Settings' })}
+        subtitle={t('elections.windowHint', { defaultValue: 'The database clock opens and closes voting automatically.' })}
+        actions={canEdit && (
+          <button type="button" className="btn btn-sm text-white rounded-3 px-3" style={{ background: brandColor }} onClick={onEdit}>
+            {t('elections.changeTimes', { defaultValue: 'Edit Election Settings' })}
+          </button>
+        )}
+      >
         <div className="row g-3 small">
-          <div className="col-6 col-md-3"><div className="text-muted">{t('elections.opens', { defaultValue: 'Opens' })}</div><div className="fw-semibold">{dateTime(election.start_at)}</div></div>
-          <div className="col-6 col-md-3"><div className="text-muted">{t('elections.closes', { defaultValue: 'Closes' })}</div><div className="fw-semibold">{dateTime(election.end_at)}</div></div>
-          <div className="col-6 col-md-3"><div className="text-muted">{t('elections.openedAt', { defaultValue: 'Actually opened' })}</div><div className="fw-semibold">{election.opened_at ? dateTime(election.opened_at) : t('elections.notYet', { defaultValue: 'not yet' })}</div></div>
-          <div className="col-6 col-md-3"><div className="text-muted">{t('elections.closedAt', { defaultValue: 'Actually closed' })}</div><div className="fw-semibold">{election.closed_at ? dateTime(election.closed_at) : t('elections.notYet', { defaultValue: 'not yet' })}</div></div>
-          <div className="col-6 col-md-3"><div className="text-muted">{t('elections.timezone', { defaultValue: 'Timezone' })}</div><div className="fw-semibold">{election.timezone}</div></div>
-          <div className="col-6 col-md-3"><div className="text-muted">{t('elections.status', { defaultValue: 'Status' })}</div><div className="fw-semibold">{status}</div></div>
-          {election.cancel_reason && <div className="col-12"><div className="text-muted">{t('elections.cancelReason', { defaultValue: 'Cancellation reason' })}</div><div className="fw-semibold">{election.cancel_reason}</div></div>}
+          <div className="col-6 col-md-4"><div className="text-muted">{t('elections.opens', { defaultValue: 'Opens' })}</div><div className="fw-semibold text-dark">{dateTime(election.start_at)}</div></div>
+          <div className="col-6 col-md-4"><div className="text-muted">{t('elections.closes', { defaultValue: 'Closes' })}</div><div className="fw-semibold text-dark">{dateTime(election.end_at)}</div></div>
+          <div className="col-6 col-md-4"><div className="text-muted">{t('elections.timezone', { defaultValue: 'Timezone' })}</div><div className="fw-semibold text-dark">{election.timezone}</div></div>
+          <div className="col-6 col-md-4"><div className="text-muted">{t('elections.openedAt', { defaultValue: 'Actually opened' })}</div><div className="fw-semibold text-dark">{election.opened_at ? dateTime(election.opened_at) : t('elections.notYet', { defaultValue: 'not yet' })}</div></div>
+          <div className="col-6 col-md-4"><div className="text-muted">{t('elections.closedAt', { defaultValue: 'Actually closed' })}</div><div className="fw-semibold text-dark">{election.closed_at ? dateTime(election.closed_at) : t('elections.notYet', { defaultValue: 'not yet' })}</div></div>
+          <div className="col-6 col-md-4"><div className="text-muted">{t('elections.status', { defaultValue: 'Status' })}</div><div className="fw-semibold text-dark text-uppercase">{status}</div></div>
+          {election.cancel_reason && <div className="col-12"><div className="text-muted">{t('elections.cancelReason', { defaultValue: 'Cancellation reason' })}</div><div className="fw-semibold text-danger">{election.cancel_reason}</div></div>}
           {election.resolution_note && <div className="col-12"><div className="text-muted">{t('elections.resolution', { defaultValue: 'Tie resolution recorded' })}</div><div className="fw-semibold">{election.resolution_note}</div></div>}
         </div>
       </Section>
 
       {canManage && (
-        <Section title={t('elections.manualControl', { defaultValue: 'Manual control' })}
-          subtitle={t('elections.manualHint', { defaultValue: 'Every button here is audited. Leaving it alone is fine — the clock does the same thing on time.' })}>
+        <Section
+          title={t('elections.manualControl', { defaultValue: 'Manual Election Control' })}
+          subtitle={t('elections.manualHint', { defaultValue: 'Every state change is logged in the audit trail.' })}
+        >
           <div className="d-flex flex-wrap gap-2">
             {button('open', t('elections.openNow', { defaultValue: 'Open voting now' }), Play, 'success', ['scheduled', 'paused'].includes(status) || notStartedYet)}
             {button('pause', t('elections.pause', { defaultValue: 'Pause' }), Pause, 'warning', status === 'active')}
             {button('resume', t('elections.resume', { defaultValue: 'Resume' }), Play, 'success', status === 'paused')}
             {button('close', t('elections.closeNow', { defaultValue: 'Close and tally' }), Flag, 'danger', ['scheduled', 'active', 'paused'].includes(status))}
-            <button type="button" className="btn btn-sm btn-outline-danger d-inline-flex align-items-center gap-1" disabled={busy || status === 'closed' || status === 'cancelled'} onClick={onCancel}>
+            <button type="button" className="btn btn-sm btn-outline-danger rounded-3 d-inline-flex align-items-center gap-1" disabled={busy || status === 'closed' || status === 'cancelled'} onClick={onCancel}>
               <Ban size={14} /> {t('elections.cancel', { defaultValue: 'Cancel election' })}
             </button>
-            <button type="button" className="btn btn-sm btn-primary d-inline-flex align-items-center gap-1" disabled={busy || status !== 'closed' || election.results_published} onClick={onPublish}>
-              <Unlock size={14} /> {t('elections.publishResults', { defaultValue: 'Publish results to learners' })}
-            </button>
+            {canPublish && (
+              <button type="button" className="btn btn-sm text-white rounded-3 d-inline-flex align-items-center gap-1" style={{ background: brandColor }} disabled={busy || status !== 'closed' || election.results_published} onClick={onPublish}>
+                <Unlock size={14} /> {t('elections.publishResults', { defaultValue: 'Publish results to learners' })}
+              </button>
+            )}
           </div>
         </Section>
       )}
@@ -823,7 +1664,6 @@ function ScheduleTab({ election, canManage, canEdit, busy, onEdit, onStatus, onC
   );
 }
 
-/** Cancelling needs a reason the audit trail can show; a bare button click is not enough. */
 function CancelElectionModal({ election, onClose, onDone, t }) {
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -851,22 +1691,23 @@ function CancelElectionModal({ election, onClose, onDone, t }) {
         <>
           <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onClose}>{t('common.cancel')}</button>
           <button type="button" className="btn btn-sm btn-danger" disabled={busy} onClick={submit}>
-            {busy ? <Loader2 size={14} className="animate-spin" /> : null}{t('elections.cancelConfirm', { defaultValue: 'Cancel election' })}
+            {busy ? <Loader2 size={14} className="animate-spin me-1" /> : null}
+            {t('elections.cancelConfirm', { defaultValue: 'Cancel election' })}
           </button>
         </>
       )}>
       <div className="small text-muted mb-2">
-        {t('elections.cancelHint', { defaultValue: 'Ballots already cast are kept for the record but the election produces no winner. Learners are told, and the reason is written into the audit trail.' })}
+        {t('elections.cancelHint', { defaultValue: 'Ballots already cast are kept for the record but the election produces no winner.' })}
       </div>
       <label className="form-label small fw-semibold" htmlFor="cancel-reason">
-        {t('elections.reasonLabel', { defaultValue: 'Reason (shown to the candidate and kept in the audit trail)' })}
+        {t('elections.reasonLabel', { defaultValue: 'Reason (kept in audit trail)' })}
       </label>
       <textarea id="cancel-reason" className="form-control form-control-sm" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} />
     </Modal>
   );
 }
 
-function ElectionFormModal({ state, onClose, onSaved, t }) {
+function ElectionFormModal({ state, onClose, onSaved, brandColor, t }) {
   const isEdit = state.mode === 'edit';
   const row = state.row || {};
   const years = useApi('/academic-years', { pageSize: 50 }, true);
@@ -904,7 +1745,7 @@ function ElectionFormModal({ state, onClose, onSaved, t }) {
     try {
       if (isEdit) await apiPatch(`/school/elections/${row.id}`, body);
       else await apiPost('/school/elections', body);
-      toast.success(isEdit ? t('elections.saved', { defaultValue: 'Election updated.' }) : t('elections.created', { defaultValue: 'Election created with both seats.' }));
+      toast.success(isEdit ? t('elections.saved', { defaultValue: 'Election updated.' }) : t('elections.created', { defaultValue: 'Election created.' }));
       onSaved();
     } catch (error) {
       toast.error(error.message);
@@ -920,7 +1761,10 @@ function ElectionFormModal({ state, onClose, onSaved, t }) {
       footer={(
         <>
           <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onClose}>{t('common.cancel')}</button>
-          <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={save}>{busy ? <Loader2 size={14} className="animate-spin" /> : null}{t('common.save', { defaultValue: 'Save' })}</button>
+          <button type="button" className="btn btn-sm text-white" style={{ background: brandColor }} disabled={busy} onClick={save}>
+            {busy ? <Loader2 size={14} className="animate-spin me-1" /> : null}
+            {t('common.save', { defaultValue: 'Save' })}
+          </button>
         </>
       )}>
       <div className="row g-3">
@@ -929,7 +1773,7 @@ function ElectionFormModal({ state, onClose, onSaved, t }) {
           <input className="form-control form-control-sm" value={values.title} onChange={set('title')} placeholder={t('elections.exampleName', { defaultValue: 'Student Council Election 2026/2027' })} />
         </div>
         <div className="col-12">
-          <label className="form-label small fw-semibold">{t('elections.description', { defaultValue: 'What learners should know about it' })}</label>
+          <label className="form-label small fw-semibold">{t('elections.description', { defaultValue: 'Campaign quote or summary' })}</label>
           <textarea className="form-control form-control-sm" rows={2} value={values.description} onChange={set('description')} />
         </div>
         <div className="col-12 col-md-4">
@@ -942,11 +1786,6 @@ function ElectionFormModal({ state, onClose, onSaved, t }) {
         <div className="col-12 col-md-4">
           <label className="form-label small fw-semibold">{t('elections.opens', { defaultValue: 'Opens' })}</label>
           <input type="datetime-local" className="form-control form-control-sm" value={values.start_at} onChange={set('start_at')} />
-          <div className="small text-muted mt-1">
-            {values.start_at && new Date(values.start_at) > new Date()
-              ? t('elections.opensLaterHint', { defaultValue: 'Learners cannot vote until this moment. To start immediately instead, use "Open voting now" after saving.' })
-              : t('elections.opensNowHint', { defaultValue: 'Ballots are accepted from this moment until the closing time.' })}
-          </div>
         </div>
         <div className="col-12 col-md-4">
           <label className="form-label small fw-semibold">{t('elections.closes', { defaultValue: 'Closes' })}</label>
@@ -964,7 +1803,6 @@ function ElectionFormModal({ state, onClose, onSaved, t }) {
             <label className="form-check-label small" htmlFor="election-live-results">
               {t('elections.showLiveToStudents', { defaultValue: 'Learners may see live vote counts while voting is open' })}
             </label>
-            <div className="small text-muted">{t('elections.showLiveHint', { defaultValue: 'Off until after closing if unchecked. Turnout counts stay visible either way.' })}</div>
           </div>
         </div>
       </div>
@@ -972,16 +1810,16 @@ function ElectionFormModal({ state, onClose, onSaved, t }) {
   );
 }
 
-/* ── Live, participation, reports, history, audit ─────────────────────────── */
+/* ── Live, Participation, Reports, History, Audit Tabs ───────────────────── */
 
-function LiveTab({ scoreboard, turnout, election, loading, t }) {
+function LiveTab({ scoreboard, turnout, election, loading, brandColor, t }) {
   if (!election) return <Spinner />;
   if (loading && !scoreboard.length) return <Spinner />;
   const hideForStudents = election.status === 'active' && !election.student_live_results_enabled;
   return (
-    <>
+    <div className="d-grid gap-3">
       {hideForStudents && (
-        <div className="alert alert-info small d-flex align-items-center gap-2">
+        <div className="alert alert-info rounded-4 small d-flex align-items-center gap-2 mb-0">
           <ShieldCheck size={14} />
           {t('elections.liveOffForStudents', { defaultValue: 'You can see these live counts. Learners will only see them if you allow live results, or after voting closes.' })}
         </div>
@@ -991,39 +1829,39 @@ function LiveTab({ scoreboard, turnout, election, loading, t }) {
         t={t} />
 
       <div className="row g-3">
-        <div className="col-12 col-xl-6">
+        <div className="col-12 col-md-6">
           <ChartCard title={t('elections.participationChart', { defaultValue: 'Participation' })}
             subtitle={`${turnout.voted ?? 0} / ${turnout.eligible ?? 0}`}>
             <DoughnutView labels={[t('elections.voted', { defaultValue: 'Voted' }), t('elections.notVoted', { defaultValue: 'Not voted' })]}
-              data={[turnout.voted ?? 0, turnout.not_voted ?? 0]} height={210} />
+              data={[turnout.voted ?? 0, turnout.not_voted ?? 0]} height={200} />
           </ChartCard>
         </div>
-        <div className="col-12 col-xl-6">
+        <div className="col-12 col-md-6">
           <ChartCard title={t('elections.positionCompare', { defaultValue: 'Valid votes per seat' })}>
-            <BarView labels={scoreboard.map((p) => p.position_name)} height={210}
-              datasets={[{ label: t('elections.votes', { defaultValue: 'Votes' }), data: scoreboard.map((p) => p.total_valid_votes), backgroundColor: '#4c1fe0' }]} />
+            <BarView labels={scoreboard.map((p) => p.position_name)} height={200}
+              datasets={[{ label: t('elections.votes', { defaultValue: 'Votes' }), data: scoreboard.map((p) => p.total_valid_votes), backgroundColor: brandColor }]} />
           </ChartCard>
         </div>
-        <div className="col-12 col-xl-6">
+        <div className="col-12 col-md-6">
           <ChartCard title={t('elections.classTurnout', { defaultValue: 'Turnout by class' })}>
-            <BarView labels={(turnout.by_class || []).map((row) => row.name || '—')} height={210}
+            <BarView labels={(turnout.by_class || []).map((row) => row.name || '—')} height={200}
               datasets={[
-                { label: t('elections.eligible', { defaultValue: 'Eligible' }), data: (turnout.by_class || []).map((row) => row.eligible), backgroundColor: '#64748b' },
-                { label: t('elections.voted', { defaultValue: 'Voted' }), data: (turnout.by_class || []).map((row) => row.voted), backgroundColor: '#22c55e' },
+                { label: t('elections.eligible', { defaultValue: 'Eligible' }), data: (turnout.by_class || []).map((row) => row.eligible), backgroundColor: '#94a3b8' },
+                { label: t('elections.voted', { defaultValue: 'Voted' }), data: (turnout.by_class || []).map((row) => row.voted), backgroundColor: '#16a34a' },
               ]} />
           </ChartCard>
         </div>
-        <div className="col-12 col-xl-6">
+        <div className="col-12 col-md-6">
           <ChartCard title={t('elections.genderTurnout', { defaultValue: 'Turnout by gender' })}>
-            <DoughnutView labels={(turnout.by_gender || []).map((row) => row.group || '—')} data={(turnout.by_gender || []).map((row) => row.voted)} height={210} />
+            <DoughnutView labels={(turnout.by_gender || []).map((row) => row.group || '—')} data={(turnout.by_gender || []).map((row) => row.voted)} height={200} />
           </ChartCard>
         </div>
       </div>
-    </>
+    </div>
   );
 }
 
-function ParticipationTab({ turnout, loading, t }) {
+function ParticipationTab({ turnout, loading, brandColor, t }) {
   if (loading && !turnout.eligible) return <Spinner />;
   const rows = [...(turnout.by_class || []), ...(turnout.by_gender || [])];
   return (
@@ -1049,7 +1887,7 @@ function ParticipationTab({ turnout, loading, t }) {
                   <td style={{ minWidth: '9rem' }}>
                     <div className="d-flex align-items-center gap-2">
                       <div className="progress flex-grow-1" style={{ height: 6 }}>
-                        <div className="progress-bar" style={{ width: `${Math.min(100, row.percentage)}%` }} />
+                        <div className="progress-bar" style={{ width: `${Math.min(100, row.percentage)}%`, background: brandColor }} />
                       </div>
                       <span className="small text-muted">{row.percentage}%</span>
                     </div>
@@ -1076,7 +1914,7 @@ const REPORTS = [
   ['workbook.xlsx', 'Everything in one spreadsheet', FileSpreadsheet, 'elections/export-workbook'],
 ];
 
-function ReportsTab({ election, canExport, scoreboard, t }) {
+function ReportsTab({ election, canExport, scoreboard, brandColor, t }) {
   const [saving, setSaving] = useState('');
   if (!election) return <Spinner />;
   const download = async (file) => {
@@ -1089,7 +1927,6 @@ function ReportsTab({ election, canExport, scoreboard, t }) {
       setSaving('');
     }
   };
-  const print = () => window.print();
   return (
     <>
       {scoreboard.map((position) => (
@@ -1117,17 +1954,17 @@ function ReportsTab({ election, canExport, scoreboard, t }) {
         </Section>
       ))}
       <Section title={t('elections.exports', { defaultValue: 'Export and print' })}
-        subtitle={canExport ? t('elections.exportsHint', { defaultValue: 'Each file carries the school name and mark, the election title and window, and the same totals you see here.' })
+        subtitle={canExport ? t('elections.exportsHint', { defaultValue: 'Each file carries the school name, election title, window, and official totals.' })
           : t('elections.exportsLocked', { defaultValue: 'Exporting needs the elections.export permission.' })}>
         <div className="d-flex flex-wrap gap-2">
           {REPORTS.map(([file, label, Icon, key]) => (
-            <button type="button" key={file} className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1"
+            <button type="button" key={file} className="btn btn-sm btn-light border rounded-3 d-inline-flex align-items-center gap-1 fw-semibold"
               disabled={!canExport || saving === file} onClick={() => download(file)}>
-              {saving === file ? <Loader2 size={14} className="animate-spin" /> : <Icon size={14} />}
+              {saving === file ? <Loader2 size={14} className="animate-spin" /> : <Icon size={14} style={{ color: brandColor }} />}
               {t(key, { defaultValue: label })}
             </button>
           ))}
-          <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1" onClick={print}>
+          <button type="button" className="btn btn-sm btn-outline-secondary rounded-3 d-inline-flex align-items-center gap-1" onClick={() => window.print()}>
             <Download size={14} /> {t('elections.print', { defaultValue: 'Print this page' })}
           </button>
         </div>
@@ -1138,9 +1975,9 @@ function ReportsTab({ election, canExport, scoreboard, t }) {
 
 function HistoryTab({ elections, t }) {
   const past = elections.filter((e) => e.status === 'closed' || e.status === 'cancelled');
-  if (!past.length) return <EmptyState title={t('elections.noHistory', { defaultValue: 'No finished election yet' })} />;
+  if (!past.length) return <Section title={t('elections.historyTitle', { defaultValue: 'Past elections' })}><EmptyState title={t('elections.noHistory', { defaultValue: 'No finished election yet' })} /></Section>;
   return (
-    <Section title={t('elections.historyTitle', { defaultValue: 'Past elections' })} subtitle={t('elections.historyHint', { defaultValue: 'The tally is stored, so a finished election keeps its numbers even if the ballots are later archived.' })}>
+    <Section title={t('elections.historyTitle', { defaultValue: 'Past elections' })} subtitle={t('elections.historyHint', { defaultValue: 'Tally numbers stay preserved across academic years.' })}>
       <div className="table-responsive">
         <table className="table mb-0 small align-middle">
           <thead><tr className="text-muted"><th>{t('elections.election', { defaultValue: 'Election' })}</th><th>{t('elections.status', { defaultValue: 'Status' })}</th><th>{t('elections.closedAt', { defaultValue: 'Closed' })}</th><th>{t('elections.ballots', { defaultValue: 'Ballots' })}</th><th>{t('elections.turnout', { defaultValue: 'Turnout' })}</th><th>{t('elections.resultsPublishedQ', { defaultValue: 'Published' })}</th></tr></thead>
@@ -1166,8 +2003,8 @@ function AuditTab({ entries, loading, error, onRetry, t }) {
   if (error) return <GapNotice error={error} onRetry={onRetry} t={t} />;
   if (loading && !entries.length) return <Spinner />;
   return (
-    <Section title={t('elections.auditTitle', { defaultValue: 'Everything that happened, in order' })}
-      subtitle={t('elections.auditHint', { defaultValue: 'Who opened, paused, closed or cancelled the window, which decisions were taken and which reports were exported. Ballots are never listed here — only the fact that one was accepted.' })}>
+    <Section title={t('elections.auditTitle', { defaultValue: 'Election Audit Trail' })}
+      subtitle={t('elections.auditHint', { defaultValue: 'Every administrative action, schedule change, approval decision, and accepted ballot timestamp — never linking a voter to a candidate.' })}>
       {entries.length === 0 ? <EmptyState title={t('elections.noAudit', { defaultValue: 'Nothing recorded yet.' })} /> : (
         <div className="table-responsive">
           <table className="table mb-0 small align-middle">
@@ -1178,7 +2015,7 @@ function AuditTab({ entries, loading, error, onRetry, t }) {
                   <td className="text-nowrap">{dateTime(entry.created_at)}</td>
                   <td><Badge tone={entry.status === 'success' ? 'neutral' : 'danger'}>{entry.action}</Badge></td>
                   <td>{entry.summary}</td>
-                  <td className="text-muted">{entry.user_scope}</td>
+                  <td className="text-muted">{entry.user_scope || entry.user_id || '—'}</td>
                 </tr>
               ))}
             </tbody>

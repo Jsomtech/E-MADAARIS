@@ -1,7 +1,28 @@
 import { ZodError } from 'zod';
 import pino from 'pino';
+import { db } from '../config/supabase.js';
+import { env } from '../config/env.js';
 
 export const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
+
+function recordTenantHealthEvent(req, res, status, err) {
+  try {
+    if (!env.configured || status < 500) return;
+    const schoolId = req?.auth?.schoolId || req?.tenant?.school?.id || res?.locals?.tenantSchoolId || null;
+    const client = db();
+    if (!client || !schoolId) return;
+    client.from('tenant_health_events').insert({
+      school_id: schoolId,
+      route: String(req?.originalUrl || req?.url || '').slice(0, 240),
+      method: req?.method || null,
+      status_code: status,
+      error_code: String(err?.code || 'ERR_INTERNAL').slice(0, 64),
+      message: String(err?.message || 'Internal error').slice(0, 400),
+    }).then(() => {}, () => {});
+  } catch {
+    /* telemetry must never break error handling */
+  }
+}
 
 export class ApiError extends Error {
   constructor(status, message, details) {
@@ -32,7 +53,10 @@ export function errorHandler(err, req, res, next) {
     });
   }
   const status = err.status || err.statusCode || 500;
-  if (status >= 500) logger.error({ err, url: req.originalUrl }, 'request failed');
+  if (status >= 500) {
+    logger.error({ err, url: req.originalUrl, schoolId: req.auth?.schoolId || req.tenant?.school?.id }, 'request failed');
+    recordTenantHealthEvent(req, res, status, err);
+  }
   // Never leak internal error details to clients.
   const body = status >= 500 && process.env.NODE_ENV === 'production'
     ? { error: 'Internal server error' }

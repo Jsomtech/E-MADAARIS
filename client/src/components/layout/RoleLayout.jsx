@@ -316,7 +316,12 @@ export default function RoleLayout() {
             <div className="topbar-sub text-truncate">{profile?.school?.school_name || profile?.email}</div>
           </div>
           <form className="topbar-search d-none d-md-block"
-            onSubmit={(e) => { e.preventDefault(); if (query.trim()) navigate(`/m/students?q=${encodeURIComponent(query.trim())}`); }}>
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!query.trim()) return;
+              const target = profile?.primaryRole === 'student' ? '/m/learning-materials' : '/m/students';
+              navigate(`${target}?q=${encodeURIComponent(query.trim())}`);
+            }}>
             <div className="input-group input-group-sm">
               <span className="input-group-text" style={{ background: 'var(--surface-2)', borderColor: 'var(--line)', color: 'var(--muted)' }}><Search size={14} /></span>
               <input className="form-control" placeholder={t('common.search')} value={query} onChange={(e) => setQuery(e.target.value)} />

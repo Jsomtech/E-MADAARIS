@@ -1,10 +1,12 @@
-// Student home: the learner's academic overview, weekly timetable, results, subjects and notices.
+// Student home: tenant-branded academic hub with sparkline KPIs, quick links, weekly timetable,
+// upcoming classes, pending assignments, results overview, subjects, and announcements.
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
-  ArrowRight, Atom, BookMarked, BookOpen, CalendarDays, CheckCircle2, ClipboardList,
-  Clock, Dna, FlaskConical, Globe2, GraduationCap, Languages, MapPin, MoreHorizontal,
-  Sparkles, Trophy, UserRound, Wallet,
+  ArrowRight, Atom, Award, Bell, BookMarked, BookOpen, CalendarDays, CheckCircle2,
+  ClipboardList, Clock, Dna, FlaskConical, Globe2, GraduationCap, Languages,
+  MapPin, Megaphone, MoreHorizontal, Shield, Sparkles, Trophy, UserCheck, UserRound,
+  Vote, Wallet,
 } from 'lucide-react';
 import { useApi } from '../../hooks/useApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
@@ -12,6 +14,9 @@ import { Spinner, ErrorState, EmptyState, money } from '../../components/ui/Basi
 import {
   DAY_SHORT, DAYS, initials, minuteOfDay, nowMinutes, subjectColor, timeText, todayName,
 } from '../../components/timetable/timetableUtils.js';
+import {
+  StudentKpiStrip, StudentProgressDonut, hexToRgba, useStudentBrand,
+} from '../../components/student/StudentPortalPrimitives.jsx';
 
 const SUBJECT_ICONS = [
   [/math|algebra|geometry|calcul|xisaab/i, Atom],
@@ -80,19 +85,46 @@ function shortDate(value) {
     : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-function WelcomeAvatar({ name, url }) {
-  return url
-    ? <img src={url} alt="" className="sd-welcome-photo" />
-    : <div className="sd-welcome-photo sd-welcome-initials" aria-hidden="true">{initials(name)}</div>;
+function WelcomeAvatar({ name, url, brandColor }) {
+  if (url) {
+    return (
+      <img
+        src={url}
+        alt={name}
+        className="rounded-4 object-fit-cover flex-shrink-0 border border-3 border-white shadow-sm"
+        style={{ width: 88, height: 88 }}
+      />
+    );
+  }
+  return (
+    <div
+      className="rounded-4 d-inline-flex align-items-center justify-content-center flex-shrink-0 border border-3 border-white shadow-sm fw-bold fs-2"
+      style={{ width: 88, height: 88, background: hexToRgba(brandColor, 0.14), color: brandColor }}
+      aria-hidden="true"
+    >
+      {initials(name)}
+    </div>
+  );
 }
 
-function CardHead({ icon: Icon, title, to, linkLabel }) {
+function CardHeaderBar({ icon: Icon, title, to, linkLabel, brandColor }) {
   return (
-    <div className="sd-card-head">
-      <h2 className="sd-card-title"><Icon size={16} /> {title}</h2>
+    <div
+      className="px-3 py-2 text-white d-flex align-items-center justify-content-between gap-2"
+      style={{ background: `linear-gradient(95deg, ${brandColor}, ${hexToRgba(brandColor, 0.82)})` }}
+    >
+      <h2 className="h6 mb-0 fw-bold text-white d-flex align-items-center gap-2">
+        <Icon size={16} />
+        <span>{title}</span>
+      </h2>
       {to && linkLabel ? (
-        <Link to={to} className="sd-card-link">
-          {linkLabel} <ArrowRight size={13} />
+        <Link
+          to={to}
+          className="badge rounded-pill text-white text-decoration-none d-inline-flex align-items-center gap-1 px-2 py-1"
+          style={{ background: 'rgba(255,255,255,0.18)', border: '1px solid rgba(255,255,255,0.28)', fontSize: 11.5 }}
+        >
+          <span>{linkLabel}</span>
+          <ArrowRight size={12} />
         </Link>
       ) : null}
     </div>
@@ -102,6 +134,7 @@ function CardHead({ icon: Icon, title, to, linkLabel }) {
 export default function StudentDashboard() {
   const { t } = useTranslation();
   const { profile } = useAuth();
+  const { brandColor } = useStudentBrand();
   const { data, loading, error, reload } = useApi('/school/dashboard');
 
   if (loading && !data) return <Spinner label={t('common.loading')} />;
@@ -132,7 +165,7 @@ export default function StudentDashboard() {
   const classLabel = [
     student.classes?.name ? prettyLabel(student.classes.name) : null,
     student.sections?.name ? `Section ${prettyLabel(student.sections.name)}` : null,
-  ].filter(Boolean).join(' • ');
+  ].filter(Boolean).join(' · ');
   const dayRange = workingDays.map((d) => DAY_SHORT[d] || String(d).slice(0, 3)).join(' – ');
 
   const week = (data?.weekTimetable || [])
@@ -157,39 +190,136 @@ export default function StudentDashboard() {
   const ringPct = Number.isFinite(Number(resultPct)) ? Math.max(0, Math.min(100, Number(resultPct))) : 0;
   const quote = t('studentDash.quote', { defaultValue: 'Dream Big, Study Hard, Achieve More!' });
 
+  const kpis = [
+    {
+      label: t('studentDash.thisWeekLessons', { defaultValue: "This Week's Lessons" }),
+      value: thisWeekLessons,
+      sub: `${workingDays.length} days`,
+      icon: BookOpen,
+      color: '#2563eb',
+      tint: '#eff6ff',
+      iconBg: '#dbeafe',
+      spark: 'M0,26 C26,22 50,15 76,18 C102,21 124,9 140,11',
+    },
+    {
+      label: t('studentDash.attendanceRate', { defaultValue: 'Attendance Rate' }),
+      value: att.rate != null ? `${att.rate}%` : '—',
+      sub: `${att.present ?? 0} present`,
+      icon: CheckCircle2,
+      color: '#16a34a',
+      tint: '#ecfdf5',
+      iconBg: '#dcfce7',
+      spark: 'M0,28 C28,22 54,19 80,14 C106,10 124,8 140,6',
+    },
+    {
+      label: t('studentDash.averageResult', { defaultValue: 'Average Result' }),
+      value: resultPct != null ? `${resultPct}%` : '—',
+      sub: results?.grade || `${resultSubjects.length} subjects`,
+      icon: Trophy,
+      color: brandColor,
+      tint: hexToRgba(brandColor, 0.08),
+      iconBg: hexToRgba(brandColor, 0.16),
+      spark: 'M0,29 C30,25 58,18 84,13 C110,8 126,6 140,5',
+    },
+    {
+      label: t('studentDash.schoolDaysLeft', { defaultValue: 'School Days Left' }),
+      value: data?.schoolDaysLeft ?? workingDays.length,
+      sub: `${pending.length} pending hw`,
+      icon: CalendarDays,
+      color: '#d97706',
+      tint: '#fff7ed',
+      iconBg: '#ffedd5',
+      spark: 'M0,24 C28,22 54,24 80,16 C106,10 124,13 140,9',
+    },
+  ];
+
+  const shortcuts = [
+    { to: '/m/attendance', label: t('modules.attendance', { defaultValue: 'Attendance' }), icon: UserCheck, color: '#16a34a' },
+    { to: '/school/my-timetable', label: t('modules.timetable', { defaultValue: 'Timetable' }), icon: CalendarDays, color: '#2563eb' },
+    { to: '/m/report-card', label: t('modules.results', { defaultValue: 'Results & Approvals' }), icon: Award, color: brandColor },
+    { to: '/m/assignments', label: t('modules.assignments', { defaultValue: 'Assignments' }), icon: ClipboardList, color: '#d97706' },
+    { to: '/m/learning-materials', label: t('modules.learning-materials', { defaultValue: 'Lessons' }), icon: BookOpen, color: '#0891b2' },
+    { to: '/school/my-fees', label: t('modules.fees', { defaultValue: 'Fees' }), icon: Wallet, color: '#059669' },
+    { to: '/school/student-elections', label: t('modules.elections', { defaultValue: 'Elections' }), icon: Vote, color: brandColor },
+    { to: '/m/announcements', label: t('modules.announcements', { defaultValue: 'Announcements' }), icon: Megaphone, color: '#dc2626' },
+    { to: '/account', label: t('common.account', { defaultValue: 'Account & Security' }), icon: Shield, color: '#475569' },
+    { to: '/notifications', label: t('common.notifications', { defaultValue: 'Notifications' }), icon: Bell, color: '#7c3aed' },
+  ];
+
   return (
-    <div className="student-dashboard">
-      <section className="sd-welcome">
-        <WelcomeAvatar name={name} url={student.photo_url} />
-        <div className="sd-welcome-copy">
-          <h1 className="sd-welcome-title">
-            {t('studentDash.welcomeBack', { defaultValue: 'Welcome back, {{name}}!', name })}
-          </h1>
-          <p className="sd-welcome-sub">{t('studentDash.overview', { defaultValue: 'Here is your academic overview.' })}</p>
-          <div className="sd-welcome-meta">
-            {classLabel ? (
-              <span className="sd-class-pill"><GraduationCap size={14} /> {classLabel}</span>
-            ) : null}
-            {data?.feeBalance > 0 ? (
-              <Link to="/school/my-fees" className="sd-soft-pill sd-fee-pill">
-                <Wallet size={13} /> {money(data.feeBalance, currency)}
-              </Link>
-            ) : null}
-            {pending.length > 0 ? (
-              <Link to="/m/assignments" className="sd-soft-pill">
-                <ClipboardList size={13} /> {pending.length} {t('studentDash.pending', { defaultValue: 'pending' })}
-              </Link>
-            ) : null}
+    <div className="d-grid gap-3">
+      {/* ── WELCOME HERO BANNER ────────────────────────────────────────────── */}
+      <section
+        className="rounded-4 border p-3 p-lg-4 position-relative overflow-hidden shadow-xs"
+        style={{
+          background: `linear-gradient(120deg, ${hexToRgba(brandColor, 0.12)} 0%, ${hexToRgba(brandColor, 0.04)} 54%, #ffffff 100%)`,
+          borderColor: hexToRgba(brandColor, 0.22),
+        }}
+      >
+        <div
+          aria-hidden="true"
+          className="position-absolute rounded-circle"
+          style={{ width: 260, height: 260, right: -80, top: -120, background: `radial-gradient(circle, ${hexToRgba(brandColor, 0.18)} 0%, transparent 70%)`, pointerEvents: 'none' }}
+        />
+        <div className="d-flex flex-wrap align-items-center justify-content-between gap-3 position-relative" style={{ zIndex: 2 }}>
+          <div className="d-flex align-items-center gap-3 min-width-0">
+            <WelcomeAvatar name={name} url={student.photo_url} brandColor={brandColor} />
+            <div className="min-width-0">
+              <div className="small fw-semibold mb-1" style={{ color: brandColor }}>
+                {data?.school?.school_name || profile?.school?.school_name || 'Student Portal'}
+              </div>
+              <h1 className="h3 fw-bold mb-1 text-dark">
+                {t('studentDash.welcomeBack', { defaultValue: 'Welcome back, {{name}}!', name })}
+              </h1>
+              <div className="small text-muted mb-2">
+                {t('studentDash.overview', { defaultValue: 'Here is your academic overview for today.' })}
+              </div>
+              <div className="d-flex flex-wrap align-items-center gap-2">
+                {classLabel && (
+                  <span className="badge rounded-pill text-white fw-semibold px-3 py-1 d-inline-flex align-items-center gap-1" style={{ background: brandColor }}>
+                    <GraduationCap size={13} /> {classLabel}
+                  </span>
+                )}
+                {student.admission_number && (
+                  <span className="badge rounded-pill bg-white text-dark border fw-semibold px-2 py-1">
+                    ID: {student.admission_number}
+                  </span>
+                )}
+                {data?.feeBalance > 0 && (
+                  <Link to="/school/my-fees" className="badge rounded-pill bg-warning-subtle text-warning-emphasis border border-warning-subtle text-decoration-none px-2 py-1 d-inline-flex align-items-center gap-1">
+                    <Wallet size={12} /> {money(data.feeBalance, currency)} due
+                  </Link>
+                )}
+                {pending.length > 0 && (
+                  <Link to="/m/assignments" className="badge rounded-pill bg-white text-primary border text-decoration-none px-2 py-1 d-inline-flex align-items-center gap-1">
+                    <ClipboardList size={12} /> {pending.length} {t('studentDash.pending', { defaultValue: 'pending assignments' })}
+                  </Link>
+                )}
+              </div>
+            </div>
           </div>
-        </div>
-        <div className="sd-welcome-side">
-          <div className="sd-quote">“{quote}”</div>
-          <div className="sd-welcome-art"><GraduationCap size={40} /></div>
+
+          <div className="d-none d-lg-flex align-items-center gap-3">
+            <div className="text-end" style={{ maxWidth: 210 }}>
+              <div className="small fst-italic text-muted lh-sm">“{quote}”</div>
+            </div>
+            <div
+              className="rounded-circle d-inline-flex align-items-center justify-content-center text-white shadow-sm"
+              style={{
+                width: 72,
+                height: 72,
+                background: `linear-gradient(135deg, ${brandColor}, ${hexToRgba(brandColor, 0.78)})`,
+                border: '4px solid rgba(255,255,255,0.75)',
+              }}
+            >
+              <GraduationCap size={34} />
+            </div>
+          </div>
         </div>
       </section>
 
       {profile?.mustChangePassword && (
-        <div className="alert alert-warning small d-flex align-items-start gap-2 mb-0">
+        <div className="alert alert-warning rounded-4 small d-flex align-items-start gap-2 mb-0">
           <Sparkles size={16} className="mt-1 flex-shrink-0" />
           <div>
             {t('dashboards.mustChangePassword', { defaultValue: 'You are still signing in with your student ID as the password. Set your own password now — it takes a minute.' })}{' '}
@@ -198,242 +328,317 @@ export default function StudentDashboard() {
         </div>
       )}
 
-      <section className="sd-stat-grid" aria-label={t('studentDash.overview', { defaultValue: 'Academic overview' })}>
-        <article className="sd-stat sd-stat-blue">
-          <div className="sd-stat-icon"><BookOpen size={23} /></div>
-          <div className="min-width-0">
-            <div className="sd-stat-value">{thisWeekLessons}</div>
-            <div className="sd-stat-label">{t('studentDash.thisWeekLessons', { defaultValue: "This Week's Lessons" })}</div>
-          </div>
-        </article>
-        <article className="sd-stat sd-stat-green">
-          <div className="sd-stat-icon"><CheckCircle2 size={23} /></div>
-          <div className="min-width-0">
-            <div className="sd-stat-value">{att.rate != null ? `${att.rate}%` : '—'}</div>
-            <div className="sd-stat-label">{t('studentDash.attendanceRate', { defaultValue: 'Attendance Rate' })}</div>
-          </div>
-        </article>
-        <article className="sd-stat sd-stat-violet">
-          <div className="sd-stat-icon"><Trophy size={23} /></div>
-          <div className="min-width-0">
-            <div className="sd-stat-value">{resultPct != null ? `${resultPct}%` : '—'}</div>
-            <div className="sd-stat-label">{t('studentDash.averageResult', { defaultValue: 'Average Result' })}</div>
-          </div>
-        </article>
-        <article className="sd-stat sd-stat-orange">
-          <div className="sd-stat-icon"><CalendarDays size={23} /></div>
-          <div className="min-width-0">
-            <div className="sd-stat-value">{data?.schoolDaysLeft ?? workingDays.length}</div>
-            <div className="sd-stat-label">{t('studentDash.schoolDaysLeft', { defaultValue: 'School Days Left' })}</div>
-          </div>
-        </article>
-      </section>
+      {/* ── KPI SPARKLINE CARDS ────────────────────────────────────────────── */}
+      <StudentKpiStrip items={kpis} loading={loading && !data} idPrefix="sd" />
 
-      <div className="sd-main-grid">
-        <section className="sd-card">
-          <CardHead icon={CalendarDays} title={t('studentDash.myTimetable', { defaultValue: 'My Timetable' })}
-            to="/school/my-timetable" linkLabel={t('studentDash.viewFullTimetable', { defaultValue: 'View Full Timetable' })} />
+      {/* ── QUICK STUDENT PORTAL ACCESS STRIP ──────────────────────────────── */}
+      <div className="bg-white rounded-4 border p-2 px-3 shadow-xs">
+        <div className="d-flex flex-wrap align-items-center gap-2">
+          {shortcuts.map((s) => {
+            const Icon = s.icon;
+            return (
+              <Link
+                key={s.to}
+                to={s.to}
+                className="btn btn-sm btn-light border rounded-3 px-2 py-1 d-inline-flex align-items-center gap-1 fw-medium text-dark text-decoration-none"
+                style={{ fontSize: 12 }}
+              >
+                <Icon size={13} style={{ color: s.color }} />
+                <span>{s.label}</span>
+              </Link>
+            );
+          })}
+        </div>
+      </div>
 
-          {timetableRows.length === 0 ? (
-            <EmptyState title={t('dashboards.noPeriodsToday', { defaultValue: 'No periods scheduled yet' })} />
-          ) : (
-            <>
-              <div className="sd-timetable-wrap d-none d-md-block">
-                <table className="sd-timetable">
-                  <thead>
-                    <tr>
-                      <th>{t('studentDash.day', { defaultValue: 'Day' })}</th>
-                      <th>{t('studentDash.period', { defaultValue: 'Period' })}</th>
-                      <th>{t('studentDash.subject', { defaultValue: 'Subject' })}</th>
-                      <th>{t('studentDash.teacher', { defaultValue: 'Teacher' })}</th>
-                      <th>{t('studentDash.classroom', { defaultValue: 'Classroom' })}</th>
-                      <th className="text-end">{t('studentDash.time', { defaultValue: 'Time' })}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+      {/* ── TIMETABLE + UPCOMING & PENDING WORK ────────────────────────────── */}
+      <div className="row g-3 g-lg-4 align-items-stretch">
+        <div className="col-12 col-xl-8">
+          <section className="bg-white rounded-4 border overflow-hidden shadow-xs h-100 d-flex flex-column">
+            <CardHeaderBar
+              icon={CalendarDays}
+              title={t('studentDash.myTimetable', { defaultValue: 'My Weekly Timetable' })}
+              to="/school/my-timetable"
+              linkLabel={t('studentDash.viewFullTimetable', { defaultValue: 'View Full Timetable' })}
+              brandColor={brandColor}
+            />
+
+            <div className="flex-grow-1">
+              {timetableRows.length === 0 ? (
+                <div className="p-4">
+                  <EmptyState title={t('dashboards.noPeriodsToday', { defaultValue: 'No periods scheduled yet' })} />
+                </div>
+              ) : (
+                <>
+                  <div className="table-responsive d-none d-md-block">
+                    <table className="table table-hover align-middle mb-0 small">
+                      <thead className="bg-light text-muted">
+                        <tr>
+                          <th className="ps-3">{t('studentDash.day', { defaultValue: 'Day' })}</th>
+                          <th>{t('studentDash.period', { defaultValue: 'Period' })}</th>
+                          <th>{t('studentDash.subject', { defaultValue: 'Subject' })}</th>
+                          <th>{t('studentDash.teacher', { defaultValue: 'Teacher' })}</th>
+                          <th>{t('studentDash.classroom', { defaultValue: 'Room' })}</th>
+                          <th className="text-end pe-3">{t('studentDash.time', { defaultValue: 'Time' })}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {timetableRows.map((lesson) => {
+                          const isNow = lesson.day === today && lesson.startMin <= nowMin && nowMin < lesson.endMin;
+                          return (
+                            <tr key={lesson.id} className={isNow ? 'table-success' : undefined}>
+                              <td className="ps-3 fw-bold text-dark">{lesson.day}</td>
+                              <td>
+                                <span
+                                  className="badge rounded-2 fw-semibold"
+                                  style={{ background: hexToRgba(brandColor, 0.1), color: brandColor }}
+                                >
+                                  {lesson.periodNumber ? `P${lesson.periodNumber}` : lesson.periodName || '—'}
+                                </span>
+                              </td>
+                              <td className="fw-semibold text-dark">
+                                {lesson.subject || '—'}
+                                {isNow && (
+                                  <span className="badge bg-success ms-2" style={{ fontSize: 10 }}>
+                                    {t('sections.now', { defaultValue: 'Now' })}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="text-muted">{lesson.teacher || '—'}</td>
+                              <td className="text-muted">{lesson.classroom || '—'}</td>
+                              <td className="text-end pe-3 text-nowrap tabular-nums">
+                                <span className="d-inline-flex align-items-center gap-1 text-muted">
+                                  <Clock size={12} /> {lesson.timeLabel}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="d-md-none p-2 d-grid gap-2">
                     {timetableRows.map((lesson) => {
                       const isNow = lesson.day === today && lesson.startMin <= nowMin && nowMin < lesson.endMin;
                       return (
-                        <tr key={lesson.id} className={isNow ? 'is-now' : undefined}>
-                          <td><span className="sd-day-name">{lesson.day}</span></td>
-                          <td><span className="sd-period-chip">{lesson.periodNumber ? `P${lesson.periodNumber}` : lesson.periodName || '—'}</span></td>
-                          <td>
-                            <span className="sd-table-subject">
-                              {lesson.subject || '—'}
-                              {isNow ? <span className="sd-now-pill">{t('sections.now', { defaultValue: 'Now' })}</span> : null}
-                            </span>
-                          </td>
-                          <td className="sd-muted-cell">{lesson.teacher || '—'}</td>
-                          <td className="sd-muted-cell">{lesson.classroom || '—'}</td>
-                          <td className="text-end">
-                            <span className="sd-time"><Clock size={13} /> {lesson.timeLabel}</span>
-                          </td>
-                        </tr>
+                        <div key={lesson.id} className={`rounded-3 border p-2 ${isNow ? 'border-success bg-success-subtle' : 'bg-light-subtle'}`}>
+                          <div className="d-flex justify-content-between align-items-center small mb-1">
+                            <span className="fw-bold text-dark">{lesson.day}</span>
+                            <span className="badge bg-white text-dark border">{lesson.periodNumber ? `P${lesson.periodNumber}` : lesson.periodName || '—'}</span>
+                          </div>
+                          <div className="fw-semibold small text-dark">{lesson.subject || '—'}</div>
+                          <div className="text-muted mt-1" style={{ fontSize: 11.5 }}>
+                            {lesson.teacher || '—'} · {lesson.classroom || '—'} · {lesson.timeLabel}
+                          </div>
+                        </div>
                       );
                     })}
-                  </tbody>
-                </table>
-              </div>
+                  </div>
+                </>
+              )}
+            </div>
 
-              <div className="sd-timetable-mobile d-md-none">
-                {timetableRows.map((lesson) => {
-                  const isNow = lesson.day === today && lesson.startMin <= nowMin && nowMin < lesson.endMin;
+            <div className="px-3 py-2 bg-light-subtle border-top small text-muted d-flex flex-wrap align-items-center gap-2">
+              <CalendarDays size={13} style={{ color: brandColor }} />
+              <span>
+                {t('studentDash.schoolDaysNote', {
+                  defaultValue: 'School week: {{count}} days ({{days}}).',
+                  count: workingDays.length,
+                  days: dayRange,
+                })}
+              </span>
+              {week.length > timetableRows.length && (
+                <Link to="/school/my-timetable" className="ms-auto fw-semibold text-decoration-none" style={{ color: brandColor }}>
+                  {t('studentDash.moreLessons', { defaultValue: '{{count}} more lessons', count: week.length - timetableRows.length })}
+                </Link>
+              )}
+            </div>
+          </section>
+        </div>
+
+        <div className="col-12 col-xl-4">
+          <section className="bg-white rounded-4 border overflow-hidden shadow-xs h-100 d-flex flex-column">
+            <CardHeaderBar
+              icon={Clock}
+              title={t('studentDash.upcomingClasses', { defaultValue: 'Upcoming Classes' })}
+              to="/school/my-timetable"
+              linkLabel={t('studentDash.viewAll', { defaultValue: 'View All' })}
+              brandColor={brandColor}
+            />
+            <div className="p-3 d-grid gap-2 flex-grow-1">
+              {upcoming.length === 0 ? (
+                <EmptyState title={t('studentDash.noUpcoming', { defaultValue: 'No upcoming classes' })} />
+              ) : (
+                upcoming.map((lesson) => {
+                  const Icon = subjectIcon(lesson.subject);
+                  const palette = subjectColor(lesson.subjectId || lesson.subject);
                   return (
-                    <div key={lesson.id} className={`sd-tt-mobile-row${isNow ? ' is-now' : ''}`}>
-                      <div className="sd-tt-mobile-top">
-                        <span className="sd-day-name">{lesson.day}</span>
-                        <span className="sd-period-chip">{lesson.periodNumber ? `P${lesson.periodNumber}` : lesson.periodName || '—'}</span>
+                    <div key={lesson.id} className="rounded-3 border bg-light-subtle p-2 px-3 d-flex align-items-center justify-content-between gap-2">
+                      <div className="d-flex align-items-center gap-2 min-width-0">
+                        <span
+                          className="rounded-3 d-inline-flex align-items-center justify-content-center flex-shrink-0"
+                          style={{ width: 38, height: 38, background: palette.bg, color: palette.accent }}
+                        >
+                          <Icon size={18} />
+                        </span>
+                        <div className="min-width-0">
+                          <div className="fw-semibold small text-dark text-truncate">{lesson.subject || '—'}</div>
+                          <div className="text-muted text-truncate" style={{ fontSize: 11.5 }}>
+                            {lesson.teacher || lesson.classroom || 'Scheduled class'}
+                          </div>
+                        </div>
                       </div>
-                      <div className="sd-tt-mobile-subject">
-                        {lesson.subject || '—'}
-                        {isNow ? <span className="sd-now-pill">{t('sections.now', { defaultValue: 'Now' })}</span> : null}
-                      </div>
-                      <div className="sd-tt-mobile-meta">
-                        <span><UserRound size={12} /> {lesson.teacher || '—'}</span>
-                        <span><MapPin size={12} /> {lesson.classroom || '—'}</span>
-                        <span><Clock size={12} /> {lesson.timeLabel}</span>
+                      <div className="text-end flex-shrink-0 lh-sm">
+                        <div className="fw-semibold" style={{ fontSize: 11, color: brandColor }}>
+                          {lesson.delta === 0 ? t('studentDash.today', { defaultValue: 'Today' }) : lesson.delta === 1 ? t('studentDash.tomorrow', { defaultValue: 'Tomorrow' }) : DAY_SHORT[lesson.day] || lesson.day}
+                        </div>
+                        <div className="fw-bold text-dark tabular-nums" style={{ fontSize: 11.5 }}>{lesson.timeLabel}</div>
                       </div>
                     </div>
                   );
-                })}
-              </div>
-            </>
-          )}
+                })
+              )}
+            </div>
+          </section>
+        </div>
+      </div>
 
-          <div className="sd-timetable-foot">
-            <CalendarDays size={14} />
-            <span>
-              {t('studentDash.schoolDaysNote', {
-                defaultValue: 'You have {{count}} school days this week ({{days}}).',
-                count: workingDays.length,
-                days: dayRange,
-              })}
-            </span>
-            {week.length > timetableRows.length ? (
-              <Link to="/school/my-timetable" className="ms-auto">
-                {t('studentDash.moreLessons', { defaultValue: '{{count}} more lessons', count: week.length - timetableRows.length })}
-              </Link>
-            ) : null}
-          </div>
-        </section>
-
-        <section className="sd-card">
-          <CardHead icon={Clock} title={t('studentDash.upcomingClasses', { defaultValue: 'Upcoming Classes' })}
-            to="/school/my-timetable" linkLabel={t('studentDash.viewAll', { defaultValue: 'View All' })} />
-          {upcoming.length === 0 ? (
-            <EmptyState title={t('studentDash.noUpcoming', { defaultValue: 'No upcoming classes' })} />
-          ) : (
-            <div className="sd-upcoming-list">
-              {upcoming.map((lesson) => {
-                const Icon = subjectIcon(lesson.subject);
-                const palette = subjectColor(lesson.subjectId || lesson.subject);
-                return (
-                  <div key={lesson.id} className="sd-upcoming-item">
-                    <div className="sd-upcoming-icon" style={{ background: palette.bg, color: palette.accent }}>
-                      <Icon size={20} />
-                    </div>
-                    <div className="sd-upcoming-info">
-                      <div className="sd-upcoming-subject">{lesson.subject || '—'}</div>
-                      <div className="sd-upcoming-meta">
-                        {classLabel || '—'}{lesson.teacher ? ` · ${lesson.teacher}` : ''}
+      {/* ── BOTTOM 3 CARDS: RESULTS, SUBJECTS, ANNOUNCEMENTS ───────────────── */}
+      <div className="row g-3 g-lg-4 align-items-stretch">
+        <div className="col-12 col-lg-4">
+          <section className="bg-white rounded-4 border overflow-hidden shadow-xs h-100 d-flex flex-column">
+            <CardHeaderBar
+              icon={Trophy}
+              title={t('studentDash.myResults', { defaultValue: 'My Results' })}
+              to="/m/report-card"
+              linkLabel={t('studentDash.viewAll', { defaultValue: 'Report Card' })}
+              brandColor={brandColor}
+            />
+            <div className="p-3 d-flex align-items-center gap-3 flex-grow-1">
+              <StudentProgressDonut
+                percentage={ringPct}
+                color="#10b981"
+                label={t('studentDash.overallAverage', { defaultValue: 'Average' })}
+              />
+              <div className="flex-grow-1 min-width-0 d-grid gap-1">
+                {resultSubjects.length === 0 ? (
+                  <div className="small text-muted">{t('studentDash.noResults', { defaultValue: 'No published exam results yet.' })}</div>
+                ) : (
+                  resultSubjects.slice(0, 4).map((subj) => {
+                    const palette = subjectColor(subj.name);
+                    return (
+                      <div key={subj.name} className="d-flex align-items-center justify-content-between gap-2 small">
+                        <span className="d-inline-flex align-items-center gap-2 min-width-0">
+                          <span className="rounded-circle flex-shrink-0" style={{ width: 8, height: 8, background: palette.accent }} />
+                          <span className="text-truncate text-dark fw-medium">{subj.name}</span>
+                        </span>
+                        <span className="fw-bold text-dark tabular-nums">{subj.percent != null ? `${subj.percent}%` : '—'}</span>
                       </div>
-                    </div>
-                    <div className="sd-upcoming-time">
-                      <span>{lesson.delta === 0 ? t('studentDash.today', { defaultValue: 'Today' }) : lesson.delta === 1 ? t('studentDash.tomorrow', { defaultValue: 'Tomorrow' }) : DAY_SHORT[lesson.day] || lesson.day}</span>
-                      <strong>{lesson.timeLabel}</strong>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      </div>
-
-      <div className="sd-bottom-grid">
-        <section className="sd-card">
-          <CardHead icon={Trophy} title={t('studentDash.myResults', { defaultValue: 'My Results' })}
-            to="/m/report-card" linkLabel={t('studentDash.viewAll', { defaultValue: 'View All' })} />
-          <div className="sd-results-body">
-            <div className="sd-ring" style={{ background: `conic-gradient(#10b981 ${ringPct}%, #e8f0ea ${ringPct}% 100%)` }}>
-              <div className="sd-ring-inner">
-                <div className="sd-ring-value">{resultPct != null ? `${resultPct}%` : '—'}</div>
-                <div className="sd-ring-label">{t('studentDash.overallAverage', { defaultValue: 'Overall Average' })}</div>
+                    );
+                  })
+                )}
+                {resultSubjects.length > 4 && (
+                  <Link to="/m/report-card" className="small fw-semibold text-decoration-none mt-1" style={{ color: brandColor }}>
+                    +{resultSubjects.length - 4} {t('studentDash.more', { defaultValue: 'more subjects' })} →
+                  </Link>
+                )}
               </div>
             </div>
-            <div className="sd-result-list">
-              {resultSubjects.length === 0 ? (
-                <div className="sd-empty-inline">{t('studentDash.noResults', { defaultValue: 'No results published yet.' })}</div>
-              ) : resultSubjects.slice(0, 4).map((subject) => {
-                const palette = subjectColor(subject.name);
-                return (
-                  <div key={subject.name} className="sd-result-row">
-                    <span className="sd-result-dot" style={{ background: palette.accent }} />
-                    <span className="sd-result-name">{subject.name}</span>
-                    <span className="sd-result-pct">{subject.percent != null ? `${subject.percent}%` : '—'}</span>
-                  </div>
-                );
-              })}
-              {resultSubjects.length > 4 ? (
-                <Link to="/m/report-card" className="sd-result-more">
-                  +{resultSubjects.length - 4} {t('studentDash.more', { defaultValue: 'more' })}
-                </Link>
-              ) : null}
-            </div>
-          </div>
-        </section>
+          </section>
+        </div>
 
-        <section className="sd-card">
-          <CardHead icon={BookMarked} title={t('studentDash.mySubjects', { defaultValue: 'My Subjects' })}
-            to="/m/learning-materials" linkLabel={t('studentDash.viewAll', { defaultValue: 'View All' })} />
-          {subjects.length === 0 ? (
-            <EmptyState title={t('studentDash.noSubjects', { defaultValue: 'No subjects assigned yet' })} />
-          ) : (
-            <div className="sd-subjects-grid">
-              {subjects.slice(0, 5).map((subject) => {
-                const Icon = subjectIcon(subject.name);
-                const palette = subjectColor(subject.id || subject.name);
-                return (
-                  <Link key={subject.id || subject.name} to="/m/learning-materials" className="sd-subject-tile">
-                    <span className="sd-subject-icon" style={{ background: palette.bg, color: palette.accent }}>
-                      <Icon size={18} />
-                    </span>
-                    <span className="sd-subject-name" title={subject.name}>{subject.name}</span>
-                  </Link>
-                );
-              })}
-              {subjects.length > 5 ? (
-                <Link to="/m/learning-materials" className="sd-subject-tile sd-subject-more">
-                  <span className="sd-subject-icon"><MoreHorizontal size={18} /></span>
-                  <span className="sd-subject-name">+{subjects.length - 5} {t('studentDash.more', { defaultValue: 'more' })}</span>
-                </Link>
-              ) : null}
-            </div>
-          )}
-        </section>
-
-        <section className="sd-card">
-          <CardHead icon={Sparkles} title={t('studentDash.announcements', { defaultValue: 'Announcements' })}
-            to="/m/announcements" linkLabel={t('studentDash.viewAll', { defaultValue: 'View All' })} />
-          {announcements.length === 0 ? (
-            <EmptyState title={t('studentDash.noAnnouncements', { defaultValue: 'No announcements yet' })} />
-          ) : (
-            <div className="sd-announce-list">
-              {announcements.map((notice, index) => (
-                <div key={notice.id} className="sd-announce-item">
-                  <span className={`sd-announce-dot tone-${['blue', 'green', 'violet', 'orange'][index % 4]}`} />
-                  <div className="sd-announce-copy">
-                    <div className="sd-announce-title">{notice.title}</div>
-                    {notice.body ? <div className="sd-announce-body">{notice.body}</div> : null}
-                  </div>
-                  <span className="sd-announce-date">{shortDate(notice.published_at || notice.created_at)}</span>
+        <div className="col-12 col-lg-4">
+          <section className="bg-white rounded-4 border overflow-hidden shadow-xs h-100 d-flex flex-column">
+            <CardHeaderBar
+              icon={BookMarked}
+              title={t('studentDash.mySubjects', { defaultValue: 'My Subjects' })}
+              to="/m/learning-materials"
+              linkLabel={t('studentDash.viewAll', { defaultValue: 'Lessons' })}
+              brandColor={brandColor}
+            />
+            <div className="p-3 flex-grow-1">
+              {subjects.length === 0 ? (
+                <EmptyState title={t('studentDash.noSubjects', { defaultValue: 'No subjects assigned yet' })} />
+              ) : (
+                <div className="row g-2">
+                  {subjects.slice(0, 6).map((subject) => {
+                    const Icon = subjectIcon(subject.name);
+                    const palette = subjectColor(subject.id || subject.name);
+                    return (
+                      <div key={subject.id || subject.name} className="col-6">
+                        <Link
+                          to="/m/learning-materials"
+                          className="rounded-3 border bg-light-subtle p-2 d-flex align-items-center gap-2 text-decoration-none h-100"
+                        >
+                          <span
+                            className="rounded-2 d-inline-flex align-items-center justify-content-center flex-shrink-0"
+                            style={{ width: 32, height: 32, background: palette.bg, color: palette.accent }}
+                          >
+                            <Icon size={16} />
+                          </span>
+                          <span className="small fw-semibold text-dark text-truncate" title={subject.name}>{subject.name}</span>
+                        </Link>
+                      </div>
+                    );
+                  })}
+                  {subjects.length > 6 && (
+                    <div className="col-12">
+                      <Link to="/m/learning-materials" className="small fw-semibold text-decoration-none d-inline-flex align-items-center gap-1" style={{ color: brandColor }}>
+                        <MoreHorizontal size={14} /> +{subjects.length - 6} {t('studentDash.more', { defaultValue: 'more subjects' })}
+                      </Link>
+                    </div>
+                  )}
                 </div>
-              ))}
+              )}
             </div>
-          )}
-        </section>
-      </div>
+          </section>
+        </div>
 
+        <div className="col-12 col-lg-4">
+          <section className="bg-white rounded-4 border overflow-hidden shadow-xs h-100 d-flex flex-column">
+            <CardHeaderBar
+              icon={Megaphone}
+              title={t('studentDash.announcements', { defaultValue: 'Announcements' })}
+              to="/m/announcements"
+              linkLabel={t('studentDash.viewAll', { defaultValue: 'View All' })}
+              brandColor={brandColor}
+            />
+            <div className="p-3 flex-grow-1 d-grid gap-2">
+              {announcements.length === 0 ? (
+                <EmptyState title={t('studentDash.noAnnouncements', { defaultValue: 'No announcements yet' })} />
+              ) : (
+                announcements.slice(0, 4).map((notice, index) => {
+                  const dotColors = ['#2563eb', '#16a34a', brandColor, '#d97706'];
+                  return (
+                    <Link
+                      key={notice.id}
+                      to="/m/announcements"
+                      className="text-decoration-none rounded-3 border bg-light-subtle p-2 px-3 d-flex align-items-start justify-content-between gap-2"
+                    >
+                      <div className="d-flex align-items-start gap-2 min-width-0">
+                        <span
+                          className="rounded-circle flex-shrink-0 mt-1"
+                          style={{ width: 8, height: 8, background: dotColors[index % dotColors.length] }}
+                        />
+                        <div className="min-width-0">
+                          <div className="small fw-semibold text-dark text-truncate">{notice.title}</div>
+                          {notice.body && (
+                            <div className="text-muted text-truncate" style={{ fontSize: 11.5 }}>{notice.body}</div>
+                          )}
+                        </div>
+                      </div>
+                      <span className="text-muted text-nowrap flex-shrink-0" style={{ fontSize: 11 }}>
+                        {shortDate(notice.published_at || notice.created_at)}
+                      </span>
+                    </Link>
+                  );
+                })
+              )}
+            </div>
+          </section>
+        </div>
+      </div>
     </div>
   );
 }

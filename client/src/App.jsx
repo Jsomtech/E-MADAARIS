@@ -1,7 +1,9 @@
 import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes, useParams } from 'react-router-dom';
 import { useAuth } from './context/AuthContext.jsx';
+import { useTenant } from './context/TenantContext.jsx';
 import PublicLayout from './components/layout/PublicLayout.jsx';
+import SchoolSiteLayout from './components/layout/SchoolSiteLayout.jsx';
 import RoleLayout from './components/layout/RoleLayout.jsx';
 import { RequireAuth, RequirePlatform, RequireSchool } from './components/RouteGuards.jsx';
 import { Spinner } from './components/ui/Basics.jsx';
@@ -23,6 +25,17 @@ const Login = lazy(() => import('./pages/auth/Login.jsx'));
 const ResetPassword = lazy(() => import('./pages/auth/ResetPassword.jsx'));
 const AcceptInvite = lazy(() => import('./pages/auth/AcceptInvite.jsx'));
 const ConfirmEmail = lazy(() => import('./pages/auth/ConfirmEmail.jsx'));
+
+const SchoolHome = lazy(() => import('./pages/schoolPublic/SchoolHome.jsx'));
+const SchoolAbout = lazy(() => import('./pages/schoolPublic/SchoolAbout.jsx'));
+const SchoolAcademics = lazy(() => import('./pages/schoolPublic/SchoolAcademics.jsx'));
+const SchoolAdmissions = lazy(() => import('./pages/schoolPublic/SchoolAdmissions.jsx'));
+const SchoolNews = lazy(() => import('./pages/schoolPublic/SchoolNews.jsx'));
+const SchoolGallery = lazy(() => import('./pages/schoolPublic/SchoolGallery.jsx'));
+const SchoolContact = lazy(() => import('./pages/schoolPublic/SchoolContact.jsx'));
+const SchoolPortals = lazy(() => import('./pages/schoolPublic/SchoolPortals.jsx'));
+const SchoolMaintenance = lazy(() => import('./pages/schoolPublic/SchoolMaintenance.jsx'));
+const TenantNotFound = lazy(() => import('./pages/schoolPublic/TenantNotFound.jsx'));
 
 const AccountPage = lazy(() => import('./pages/AccountPage.jsx'));
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage.jsx'));
@@ -68,29 +81,97 @@ function StaffRoleDashboard() {
 
 export default function App() {
   const { profile } = useAuth();
+  const { mode: tenantMode, loading: tenantLoading, school } = useTenant();
   // A new sign-in (different user or school) must remount the whole tree so no
   // component state from the previous tenant survives in this tab.
-  const sessionScope = profile ? `${profile.school?.id || 'platform'}:${profile.userId || profile.email || ''}` : 'public';
+  const sessionScope = `${tenantMode}:${school?.id || 'platform'}:${profile?.school?.id || 'anon'}:${profile?.userId || profile?.email || ''}`;
+
+  if (tenantLoading) {
+    return <div className="min-vh-100 d-flex align-items-center justify-content-center"><Spinner /></div>;
+  }
+
+  if (tenantMode === 'unknown' || tenantMode === 'reserved') {
+    return (
+      <Suspense fallback={<div className="p-5 text-center"><Spinner /></div>}>
+        <TenantNotFound />
+      </Suspense>
+    );
+  }
+
+  if (tenantMode === 'maintenance' || tenantMode === 'suspended') {
+    return (
+      <Suspense fallback={<div className="p-5 text-center"><Spinner /></div>}>
+        <SchoolMaintenance />
+      </Suspense>
+    );
+  }
+
   return (
     <Suspense key={sessionScope} fallback={<div className="p-5 text-center"><Spinner /></div>}>
       <Routes>
-        {/* ── Public marketing site ─────────────────────────────── */}
-        <Route element={<PublicLayout />}>
-          <Route index element={<Home />} />
-          <Route path="features" element={<Features />} />
-          <Route path="pricing" element={<Pricing />} />
-          <Route path="about" element={<About />} />
-          <Route path="contact" element={<Contact />} />
-          <Route path="faq" element={<Faq />} />
-          <Route path="terms" element={<Terms />} />
-          <Route path="privacy" element={<Privacy />} />
-          <Route path="verify" element={<Verify />} />
-          <Route path="verify/:kind/:value" element={<Verify />} />
-          <Route path="login" element={<Login />} />
-          <Route path="auth/reset-password" element={<ResetPassword />} />
-          <Route path="auth/accept-invite" element={<AcceptInvite />} />
-          <Route path="auth/confirm-email" element={<ConfirmEmail />} />
-        </Route>
+        {tenantMode === 'school' ? (
+          <>
+            {/* ── School Public Website ──────────────────────── */}
+            <Route element={<SchoolSiteLayout />}>
+              <Route index element={<SchoolHome />} />
+              <Route path="about" element={<SchoolAbout />} />
+              <Route path="academics" element={<SchoolAcademics />} />
+              <Route path="admissions" element={<SchoolAdmissions />} />
+              <Route path="news" element={<SchoolNews />} />
+              <Route path="gallery" element={<SchoolGallery />} />
+              <Route path="contact" element={<SchoolContact />} />
+              <Route path="verify" element={<Verify />} />
+              <Route path="verify/:kind/:value" element={<Verify />} />
+            </Route>
+            <Route path="portals" element={<SchoolPortals />} />
+            <Route path="login" element={<Login />} />
+            <Route path="student/login" element={<Login portalRole="student" />} />
+            <Route path="parent/login" element={<Login portalRole="parent" />} />
+            <Route path="teacher/login" element={<Login portalRole="teacher" />} />
+            <Route path="staff/login" element={<Login portalRole="staff" />} />
+            <Route path="admin/login" element={<Login portalRole="admin" />} />
+            <Route path="auth/reset-password" element={<ResetPassword />} />
+            <Route path="auth/accept-invite" element={<AcceptInvite />} />
+            <Route path="auth/confirm-email" element={<ConfirmEmail />} />
+          </>
+        ) : tenantMode === 'portal_only' ? (
+          <>
+            <Route index element={<SchoolPortals />} />
+            <Route path="portals" element={<SchoolPortals />} />
+            <Route path="login" element={<Login />} />
+            <Route path="student/login" element={<Login portalRole="student" />} />
+            <Route path="parent/login" element={<Login portalRole="parent" />} />
+            <Route path="teacher/login" element={<Login portalRole="teacher" />} />
+            <Route path="staff/login" element={<Login portalRole="staff" />} />
+            <Route path="admin/login" element={<Login portalRole="admin" />} />
+            <Route path="auth/reset-password" element={<ResetPassword />} />
+            <Route path="auth/accept-invite" element={<AcceptInvite />} />
+            <Route path="auth/confirm-email" element={<ConfirmEmail />} />
+          </>
+        ) : (
+          /* ── Root Platform Marketing Site ──────────────────── */
+          <Route element={<PublicLayout />}>
+            <Route index element={<Home />} />
+            <Route path="features" element={<Features />} />
+            <Route path="pricing" element={<Pricing />} />
+            <Route path="about" element={<About />} />
+            <Route path="contact" element={<Contact />} />
+            <Route path="faq" element={<Faq />} />
+            <Route path="terms" element={<Terms />} />
+            <Route path="privacy" element={<Privacy />} />
+            <Route path="verify" element={<Verify />} />
+            <Route path="verify/:kind/:value" element={<Verify />} />
+            <Route path="login" element={<Login />} />
+            <Route path="student/login" element={<Login portalRole="student" />} />
+            <Route path="parent/login" element={<Login portalRole="parent" />} />
+            <Route path="teacher/login" element={<Login portalRole="teacher" />} />
+            <Route path="staff/login" element={<Login portalRole="staff" />} />
+            <Route path="admin/login" element={<Login portalRole="admin" />} />
+            <Route path="auth/reset-password" element={<ResetPassword />} />
+            <Route path="auth/accept-invite" element={<AcceptInvite />} />
+            <Route path="auth/confirm-email" element={<ConfirmEmail />} />
+          </Route>
+        )}
 
         {/* ── Authenticated application ─────────────────────────── */}
         <Route path="/" element={<RequireAuth><RoleLayout /></RequireAuth>}>

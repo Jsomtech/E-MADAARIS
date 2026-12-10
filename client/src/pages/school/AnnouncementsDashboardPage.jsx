@@ -14,6 +14,13 @@ import { useApi } from '../../hooks/useApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { EmptyState, ErrorState, Spinner } from '../../components/ui/Basics.jsx';
 import { ConfirmDialog, Modal } from '../../components/ui/Modal.jsx';
+import {
+  StudentBreadcrumb,
+  StudentHeroBanner,
+  StudentKpiStrip,
+  hexToRgba,
+  useStudentBrand,
+} from '../../components/student/StudentPortalPrimitives.jsx';
 
 const PAGE_SIZE = 8;
 
@@ -169,6 +176,7 @@ function initialsOf(name) {
 
 export default function AnnouncementsDashboardPage() {
   const { profile } = useAuth();
+  const { brandColor } = useStudentBrand();
   const req = useApi('/school/announcements/overview');
 
   const rawAnnouncements = useMemo(() => req.data?.announcements || [], [req.data?.announcements]);
@@ -184,6 +192,11 @@ export default function AnnouncementsDashboardPage() {
 
   const canCompose = Boolean(capabilities.canCompose);
   const isTeacherRole = !capabilities.canAnnounceSchoolWide && canCompose;
+  const isStudentView = !canCompose && (
+    profile?.primaryRole === 'student'
+    || ((profile?.roles || []).includes('student')
+      && !(profile?.roles || []).some((r) => ['admin', 'teacher', 'staff', 'parent', 'super_admin'].includes(r)))
+  );
   const classes = useMemo(() => capabilities.classes || [], [capabilities.classes]);
 
   // Composer form state
@@ -194,6 +207,7 @@ export default function AnnouncementsDashboardPage() {
   const [priority, setPriority] = useState('normal');
   const [publishDate, setPublishDate] = useState('');
   const [publishTime, setPublishTime] = useState('');
+  const [isPublic, setIsPublic] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Feed filter & UI state
@@ -241,6 +255,7 @@ export default function AnnouncementsDashboardPage() {
     setPriority('normal');
     setPublishDate('');
     setPublishTime('');
+    setIsPublic(false);
     if (capabilities.canAnnounceSchoolWide) setAudienceValue('students');
     else if (classes.length > 1) setAudienceValue('all_my_classes');
     else if (classes.length === 1) setAudienceValue(`class:${classes[0].id}`);
@@ -252,6 +267,7 @@ export default function AnnouncementsDashboardPage() {
     setTitle(row.title || '');
     setMessage(row.body || '');
     setPriority(row.priority || 'normal');
+    setIsPublic(Boolean(row.is_public));
     if (row.audience === 'class' && row.class_id) setAudienceValue(`class:${row.class_id}`);
     else setAudienceValue(row.audience || 'all');
     if (row.scheduled_at && row.status === 'draft') {
@@ -348,6 +364,7 @@ export default function AnnouncementsDashboardPage() {
           class_id: audience === 'class' ? classId : null,
           priority,
           scheduled_at: scheduledAt ?? null,
+          is_public: Boolean(capabilities.canAnnounceSchoolWide && !audienceValue.startsWith('class:') && isPublic),
         });
         toast.success('Announcement updated.');
       } else {
@@ -358,6 +375,7 @@ export default function AnnouncementsDashboardPage() {
           class_id: classId,
           priority,
           scheduled_at: scheduledAt,
+          is_public: Boolean(capabilities.canAnnounceSchoolWide && !audienceValue.startsWith('class:') && isPublic),
         });
         const count = res?.created_count || 1;
         if (scheduledAt) {
@@ -467,6 +485,385 @@ export default function AnnouncementsDashboardPage() {
 
   if (req.loading && !req.data) return <Spinner label="Loading announcements…" />;
   if (req.error && !req.data) return <ErrorState error={req.error} onRetry={req.reload} />;
+
+  const urgentOrHighCount = rawAnnouncements.filter(
+    (a) => a.status !== 'archived' && (a.priority === 'urgent' || a.priority === 'high'),
+  ).length;
+
+  const detailModals = (
+    <>
+      {/* ============ Announcement Details Modal ============ */}
+      <Modal
+        open={Boolean(selectedItem)}
+        onClose={() => setSelectedItem(null)}
+        title={selectedItem?.title || 'Announcement'}
+        size="lg"
+        footer={(
+          <>
+            {selectedItem?.can_edit && (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1"
+                onClick={() => {
+                  const row = selectedItem;
+                  setSelectedItem(null);
+                  startEdit(row);
+                }}
+              >
+                <Pencil size={13} /> Edit
+              </button>
+            )}
+            {selectedItem?.can_delete && (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-danger d-inline-flex align-items-center gap-1"
+                disabled={busyAction}
+                onClick={() => setDeleteTarget(selectedItem)}
+              >
+                <Trash2 size={13} /> Delete
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm ms-auto text-white"
+              style={isStudentView ? { background: brandColor, borderColor: brandColor } : undefined}
+              onClick={() => setSelectedItem(null)}
+            >
+              Close
+            </button>
+          </>
+        )}
+      >
+        {selectedItem && (
+          <div className="d-flex flex-column gap-3">
+            <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 pb-2 border-bottom">
+              <div className="d-flex flex-wrap align-items-center gap-2">
+                {(() => {
+                  const p = priorityInfo(selectedItem.priority);
+                  return (
+                    <span className="tan-priority-badge" style={{ background: p.bg, color: p.color }}>
+                      {p.label} Priority
+                    </span>
+                  );
+                })()}
+                <span className="tan-priority-badge" style={{ background: '#eef2ff', color: '#4338ca' }}>
+                  <Users size={11} className="me-1" />
+                  {selectedItem.audience_label}
+                </span>
+                {!isStudentView && (
+                  <span className="tan-priority-badge" style={{ background: '#f1f5f9', color: '#475569' }}>
+                    <Eye size={11} className="me-1" />
+                    {selectedItem.views_count || 0} views
+                  </span>
+                )}
+              </div>
+
+              <div className="small text-muted">
+                {formatAnnouncementDate(
+                  selectedItem.published_at || selectedItem.scheduled_at || selectedItem.created_at,
+                  capabilities.timezone,
+                )}
+              </div>
+            </div>
+
+            {selectedItem.body ? (
+              <div className="p-3 rounded-3" style={{ background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                <FormattedBody text={selectedItem.body} />
+              </div>
+            ) : (
+              <div className="small text-muted fst-italic">No detailed message body provided.</div>
+            )}
+
+            {selectedItem.author && (
+              <div className="d-flex align-items-center gap-2 pt-1 small text-muted">
+                <span className="ts-mini-avatar" style={{ width: 28, height: 28, fontSize: '.7rem' }}>
+                  {selectedItem.author.avatar_url
+                    ? <img src={selectedItem.author.avatar_url} alt={selectedItem.author.full_name} />
+                    : initialsOf(selectedItem.author.full_name)}
+                </span>
+                <span>
+                  Posted by <strong className="text-dark">{selectedItem.author.full_name}</strong>
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete announcement?"
+        message={`"${deleteTarget?.title || 'This announcement'}" will be removed and moved to the school recycle bin.`}
+        confirmLabel="Delete"
+        danger
+        busy={busyAction}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={confirmDelete}
+      />
+    </>
+  );
+
+  if (isStudentView) {
+    return (
+      <div className="teacher-dashboard d-flex flex-column gap-3">
+        <StudentBreadcrumb current="Announcements" />
+
+        <StudentHeroBanner
+          icon={Megaphone}
+          title="School Announcements"
+          subtitle="Stay informed with school-wide notices, exam alerts, and updates for your class."
+          badge={stats.thisWeek > 0 ? `${stats.thisWeek} this week` : 'Feed'}
+          chips={[
+            { icon: Megaphone, label: `${stats.total || 0} Active Notices` },
+            ...(urgentOrHighCount > 0
+              ? [{ icon: AlertTriangle, label: `${urgentOrHighCount} High Priority`, color: '#dc2626' }]
+              : []),
+          ]}
+          brandColor={brandColor}
+        />
+
+        <StudentKpiStrip
+          loading={req.loading}
+          idPrefix="stu-ann"
+          items={[
+            {
+              label: 'Total Notices',
+              value: stats.total || 0,
+              sub: 'Published',
+              icon: Megaphone,
+              color: '#2563eb',
+              iconBg: 'rgba(37, 99, 235, 0.14)',
+              tint: 'linear-gradient(135deg, #eff6ff, #dbeafe)',
+              spark: 'M0,24 C28,22 52,18 78,14 C104,10 124,8 140,6',
+            },
+            {
+              label: 'Priority Alerts',
+              value: urgentOrHighCount,
+              sub: 'Urgent / High',
+              icon: AlertTriangle,
+              color: urgentOrHighCount > 0 ? '#dc2626' : '#64748b',
+              iconBg: urgentOrHighCount > 0 ? 'rgba(220, 38, 38, 0.14)' : 'rgba(100, 116, 139, 0.14)',
+              tint: urgentOrHighCount > 0
+                ? 'linear-gradient(135deg, #fef2f2, #fee2e2)'
+                : 'linear-gradient(135deg, #f8fafc, #f1f5f9)',
+              spark: 'M0,26 C30,24 58,20 88,16 C112,13 128,11 140,9',
+            },
+            {
+              label: 'This Month',
+              value: stats.thisMonth || 0,
+              sub: 'Recent',
+              icon: Calendar,
+              color: '#16a34a',
+              iconBg: 'rgba(22, 163, 74, 0.14)',
+              tint: 'linear-gradient(135deg, #ecfdf5, #dcfce7)',
+              spark: 'M0,26 C32,22 60,16 90,12 C116,9 128,7 140,5',
+            },
+            {
+              label: 'This Week',
+              value: stats.thisWeek || 0,
+              sub: 'Fresh updates',
+              icon: Sparkles,
+              color: brandColor,
+              iconBg: hexToRgba(brandColor, 0.14),
+              tint: `linear-gradient(135deg, ${hexToRgba(brandColor, 0.08)}, ${hexToRgba(brandColor, 0.02)})`,
+              spark: 'M0,28 C28,24 56,22 86,16 C112,11 128,8 140,6',
+            },
+          ]}
+        />
+
+        <div className="rounded-4 bg-white border p-3 p-lg-4 shadow-xs">
+          <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 pb-3 mb-3 border-bottom">
+            <div className="d-flex align-items-center gap-2">
+              <span
+                className="rounded-3 d-inline-flex align-items-center justify-content-center"
+                style={{ width: 34, height: 34, background: hexToRgba(brandColor, 0.12), color: brandColor }}
+              >
+                <Megaphone size={17} />
+              </span>
+              <div>
+                <h2 className="h6 fw-bold mb-0 text-dark">Latest Announcements</h2>
+                <div className="small text-muted">Click any notice to read the full message</div>
+              </div>
+              {filtered.length > 0 && (
+                <span className="badge rounded-pill bg-light text-dark border ms-1" style={{ fontSize: 11.5 }}>
+                  {filtered.length}
+                </span>
+              )}
+            </div>
+
+            <div className="d-flex flex-wrap align-items-center gap-2">
+              <div className="position-relative tan-search-wrap">
+                <Search size={13} className="text-muted position-absolute top-50 translate-middle-y" style={{ left: 10, pointerEvents: 'none' }} />
+                <input
+                  type="search"
+                  className="form-control form-control-sm tan-search-input"
+                  placeholder="Search announcements…"
+                  value={searchTerm}
+                  onChange={(e) => { setSearchTerm(e.target.value); setPage(1); }}
+                  aria-label="Search announcements"
+                />
+              </div>
+
+              <div className="d-flex flex-wrap align-items-center gap-1">
+                {[
+                  ['all', 'All'],
+                  ['urgent', 'Urgent'],
+                  ['high', 'Important'],
+                  ['normal', 'Normal'],
+                ].map(([k, lbl]) => {
+                  const active = priorityFilter === k;
+                  return (
+                    <button
+                      key={k}
+                      type="button"
+                      className="btn btn-sm rounded-pill fw-semibold px-3"
+                      style={{
+                        fontSize: 12,
+                        background: active ? brandColor : '#f8fafc',
+                        color: active ? '#ffffff' : '#475569',
+                        borderColor: active ? brandColor : '#e2e8f0',
+                      }}
+                      onClick={() => { setPriorityFilter(k); setPage(1); }}
+                    >
+                      {lbl}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {filtered.length > 5 && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-light border rounded-pill fw-semibold px-3 d-inline-flex align-items-center gap-1"
+                  onClick={() => { setShowAll((v) => !v); setPage(1); }}
+                >
+                  <span>{showAll ? 'Show Latest' : 'View All'}</span>
+                  <ArrowRight size={13} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {visibleFeed.length === 0 ? (
+            <div className="py-4">
+              <EmptyState
+                icon={Megaphone}
+                title={rawAnnouncements.length === 0 ? 'No announcements yet' : 'No matching announcements'}
+                hint="School and class notices will appear here as soon as they are published."
+              />
+            </div>
+          ) : (
+            <div className="d-flex flex-column gap-2">
+              {visibleFeed.map((item) => {
+                const { Icon, bg, color } = pickCategoryIcon(item.title, item.priority);
+                const p = priorityInfo(item.priority);
+                const preview = stripFormatting(item.body || '');
+                const refDate = item.published_at || item.created_at;
+                const when = formatAnnouncementDate(refDate, capabilities.timezone);
+                const isRecent = refDate ? (Date.now() - new Date(refDate).getTime()) < 7 * 86_400_000 : false;
+                const selected = selectedItem?.id === item.id;
+
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => openDetailModal(item)}
+                    className="w-100 text-start rounded-3 border p-3 d-flex align-items-start gap-3 transition"
+                    style={{
+                      background: selected ? hexToRgba(brandColor, 0.05) : '#ffffff',
+                      borderColor: selected ? hexToRgba(brandColor, 0.35) : '#e2e8f0',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div
+                      className="rounded-3 d-inline-flex align-items-center justify-content-center flex-shrink-0"
+                      style={{ width: 44, height: 44, background: bg, color }}
+                    >
+                      <Icon size={20} />
+                    </div>
+
+                    <div className="flex-grow-1 min-width-0">
+                      <div className="d-flex flex-wrap align-items-center gap-2 mb-1">
+                        <span className="fw-bold text-dark">{item.title}</span>
+                        <span className="tan-priority-badge" style={{ background: p.bg, color: p.color }}>
+                          {p.label}
+                        </span>
+                        {isRecent && (
+                          <span
+                            className="tan-priority-badge"
+                            style={{ background: hexToRgba(brandColor, 0.12), color: brandColor }}
+                          >
+                            Recent
+                          </span>
+                        )}
+                      </div>
+
+                      {preview && (
+                        <div className="small text-muted tan-item-excerpt mb-2">
+                          {preview}
+                        </div>
+                      )}
+
+                      <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 small text-muted">
+                        <div className="d-flex flex-wrap align-items-center gap-3">
+                          <span className="d-inline-flex align-items-center gap-1">
+                            <Calendar size={12} />
+                            <span>{when}</span>
+                          </span>
+                          <span className="d-inline-flex align-items-center gap-1">
+                            <Users size={12} />
+                            <span>{item.audience_label}</span>
+                          </span>
+                          {item.author?.full_name && (
+                            <span className="d-none d-sm-inline-flex align-items-center gap-1">
+                              • {item.author.full_name}
+                            </span>
+                          )}
+                        </div>
+                        <span className="fw-semibold d-inline-flex align-items-center gap-1" style={{ color: brandColor }}>
+                          <span>Read notice</span>
+                          <ArrowRight size={13} />
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {showAll && filtered.length > PAGE_SIZE && (
+            <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 pt-3 mt-3 border-top small text-muted no-print">
+              <span>
+                Showing {(safePage - 1) * PAGE_SIZE + 1} to {Math.min(safePage * PAGE_SIZE, filtered.length)} of {filtered.length} announcements
+              </span>
+              <div className="d-flex align-items-center gap-1">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft size={14} />
+                </button>
+                <span className="px-2 fw-semibold text-dark">{safePage} / {totalPages}</span>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {detailModals}
+      </div>
+    );
+  }
 
   const heroSubtitle = isTeacherRole
     ? 'Share important updates and notices with your class students.'
@@ -792,6 +1189,21 @@ export default function AnnouncementsDashboardPage() {
                 )}
               </div>
 
+              {capabilities.canAnnounceSchoolWide && !audienceValue.startsWith('class:') ? (
+                <div className="form-check form-switch mb-3">
+                  <input
+                    id="ann-public-web"
+                    type="checkbox"
+                    className="form-check-input"
+                    checked={isPublic}
+                    onChange={(e) => setIsPublic(e.target.checked)}
+                  />
+                  <label htmlFor="ann-public-web" className="form-check-label small fw-medium">
+                    Publish on Public School Website (News & Events)
+                  </label>
+                </div>
+              ) : null}
+
               <button
                 type="submit"
                 className="btn tan-publish-btn w-100 d-inline-flex align-items-center justify-content-center gap-2"
@@ -1109,107 +1521,7 @@ export default function AnnouncementsDashboardPage() {
         </div>
       </div>
 
-      {/* ============ Announcement Details Modal ============ */}
-      <Modal
-        open={Boolean(selectedItem)}
-        onClose={() => setSelectedItem(null)}
-        title={selectedItem?.title || 'Announcement'}
-        size="lg"
-        footer={(
-          <>
-            {selectedItem?.can_edit && (
-              <button
-                type="button"
-                className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1"
-                onClick={() => {
-                  const row = selectedItem;
-                  setSelectedItem(null);
-                  startEdit(row);
-                }}
-              >
-                <Pencil size={13} /> Edit
-              </button>
-            )}
-            {selectedItem?.can_delete && (
-              <button
-                type="button"
-                className="btn btn-sm btn-outline-danger d-inline-flex align-items-center gap-1"
-                disabled={busyAction}
-                onClick={() => setDeleteTarget(selectedItem)}
-              >
-                <Trash2 size={13} /> Delete
-              </button>
-            )}
-            <button type="button" className="btn btn-sm btn-primary ms-auto" onClick={() => setSelectedItem(null)}>
-              Close
-            </button>
-          </>
-        )}
-      >
-        {selectedItem && (
-          <div className="d-flex flex-column gap-3">
-            <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 pb-2 border-bottom">
-              <div className="d-flex flex-wrap align-items-center gap-2">
-                {(() => {
-                  const p = priorityInfo(selectedItem.priority);
-                  return (
-                    <span className="tan-priority-badge" style={{ background: p.bg, color: p.color }}>
-                      {p.label} Priority
-                    </span>
-                  );
-                })()}
-                <span className="tan-priority-badge" style={{ background: '#eef2ff', color: '#4338ca' }}>
-                  <Users size={11} className="me-1" />
-                  {selectedItem.audience_label}
-                </span>
-                <span className="tan-priority-badge" style={{ background: '#f1f5f9', color: '#475569' }}>
-                  <Eye size={11} className="me-1" />
-                  {selectedItem.views_count || 0} views
-                </span>
-              </div>
-
-              <div className="small text-muted">
-                {formatAnnouncementDate(
-                  selectedItem.published_at || selectedItem.scheduled_at || selectedItem.created_at,
-                  capabilities.timezone,
-                )}
-              </div>
-            </div>
-
-            {selectedItem.body ? (
-              <div className="p-3 rounded-3" style={{ background: '#f8fafc', border: '1px solid #e2e8f0' }}>
-                <FormattedBody text={selectedItem.body} />
-              </div>
-            ) : (
-              <div className="small text-muted fst-italic">No detailed message body provided.</div>
-            )}
-
-            {selectedItem.author && (
-              <div className="d-flex align-items-center gap-2 pt-1 small text-muted">
-                <span className="ts-mini-avatar" style={{ width: 28, height: 28, fontSize: '.7rem' }}>
-                  {selectedItem.author.avatar_url
-                    ? <img src={selectedItem.author.avatar_url} alt={selectedItem.author.full_name} />
-                    : initialsOf(selectedItem.author.full_name)}
-                </span>
-                <span>
-                  Posted by <strong className="text-dark">{selectedItem.author.full_name}</strong>
-                </span>
-              </div>
-            )}
-          </div>
-        )}
-      </Modal>
-
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        title="Delete announcement?"
-        message={`"${deleteTarget?.title || 'This announcement'}" will be removed and moved to the school recycle bin.`}
-        confirmLabel="Delete"
-        danger
-        busy={busyAction}
-        onCancel={() => setDeleteTarget(null)}
-        onConfirm={confirmDelete}
-      />
+      {detailModals}
     </div>
   );
 }

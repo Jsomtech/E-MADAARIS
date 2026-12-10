@@ -15,12 +15,20 @@ import LessonsPage from './LessonsPage.jsx';
 import ElectionsPage from './ElectionsPage.jsx';
 import TimetableModulePage from './TimetableModulePage.jsx';
 import StudentRecordsPage from './StudentRecordsPage.jsx';
+import ParentsGuardiansPage from './ParentsGuardiansPage.jsx';
+import StaffProfilesPage from './StaffProfilesPage.jsx';
+import AcademicYearsPage from './AcademicYearsPage.jsx';
+import TeacherAssignmentsPage from './TeacherAssignmentsPage.jsx';
 import SubjectsManagementPage from './SubjectsManagementPage.jsx';
 import AssignmentsModulePage from './AssignmentsModulePage.jsx';
 import AnnouncementsDashboardPage from '../school/AnnouncementsDashboardPage.jsx';
 
 export const SPECIAL_MODULES = {
   students: StudentRecordsPage,
+  guardians: ParentsGuardiansPage,
+  'staff-profiles': StaffProfilesPage,
+  'academic-years': AcademicYearsPage,
+  'teacher-assignments': TeacherAssignmentsPage,
   classes: ClassManagementPage,
   subjects: SubjectsManagementPage,
   attendance: AttendancePage,

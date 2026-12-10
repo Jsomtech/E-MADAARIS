@@ -5,6 +5,13 @@ import { setIssuedCredential } from './credentialVault.js';
 import { reclaimIdentity, temporaryPassword } from './authIdentity.js';
 import { sendAccountConfirmation } from './accountEmails.js';
 import { env } from '../config/env.js';
+import { multiTenantSchemaReady } from './schemaSupport.js';
+import {
+  buildDefaultWebsiteContent,
+  invalidateTenantCache,
+  isValidSubdomainSlug,
+  slugifySubdomain,
+} from './tenantDomains.js';
 
 // Unambiguous alphabet (no 0/O, 1/I) so the printed reference stays easy to read.
 const REGISTRATION_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -25,6 +32,7 @@ function generateRegistrationNumber() {
  */
 export async function provisionSchool({ registration, adminUser }, { actor } = {}) {
   const supabase = db();
+  const hasMultiTenant = await multiTenantSchemaReady().catch(() => false);
   const planId = registration.plan_id || null;
   let plan = null;
   if (planId) {
@@ -32,11 +40,30 @@ export async function provisionSchool({ registration, adminUser }, { actor } = {
     plan = data;
   }
 
+  let requestedSubdomain = registration.subdomain ? String(registration.subdomain).trim().toLowerCase() : slugifySubdomain(registration.school_name);
+  if (hasMultiTenant && requestedSubdomain) {
+    const { data: reservedRows } = await supabase.from('reserved_subdomains').select('slug').limit(200);
+    const dbReserved = new Set((reservedRows || []).map((r) => r.slug));
+    if (!isValidSubdomainSlug(requestedSubdomain, dbReserved)) {
+      throw Object.assign(new Error(`Subdomain "${requestedSubdomain}" is reserved or invalid. Use 3–40 lowercase letters, numbers, or hyphens.`), { status: 400 });
+    }
+    const { data: existingSub } = await supabase.from('schools').select('id').ilike('subdomain', requestedSubdomain).maybeSingle();
+    if (existingSub) {
+      if (registration.subdomain) {
+        throw Object.assign(new Error(`Subdomain "${requestedSubdomain}" is already taken by another school.`), { status: 409 });
+      }
+      requestedSubdomain = `${requestedSubdomain.slice(0, 33)}-${Math.random().toString(36).slice(2, 6)}`;
+    }
+  } else if (!hasMultiTenant) {
+    requestedSubdomain = null;
+  }
+
   let school = null;
   let e1 = null;
+  const targetStatus = registration.status || 'trial';
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const registrationNumber = registration.registration_number || generateRegistrationNumber();
-    const result = await supabase.from('schools').insert({
+    const insertRow = {
       school_name: registration.school_name,
       registration_number: registrationNumber,
       school_type: registration.school_type,
@@ -46,25 +73,56 @@ export async function provisionSchool({ registration, adminUser }, { actor } = {
       region: registration.region,
       city: registration.city,
       address: registration.address,
-      status: 'trial',
-    }).select().single();
+      status: targetStatus,
+    };
+    if (hasMultiTenant) {
+      if (registration.short_name) insertRow.short_name = registration.short_name;
+      if (requestedSubdomain) insertRow.subdomain = requestedSubdomain;
+      if (registration.logo_url) insertRow.logo_url = registration.logo_url;
+      if (registration.banner_url) insertRow.banner_url = registration.banner_url;
+      if (registration.description) insertRow.description = registration.description;
+      if (Array.isArray(registration.educational_levels) && registration.educational_levels.length) {
+        insertRow.educational_levels = registration.educational_levels;
+      }
+    }
+    const result = await supabase.from('schools').insert(insertRow).select().single();
     school = result.data;
     e1 = result.error;
     if (!e1) break;
-    // A caller-supplied number that collides must surface; only generated numbers retry.
+    // A caller-supplied number or explicitly chosen subdomain that collides must surface immediately.
     if (e1.code !== '23505' || registration.registration_number) break;
   }
-  if (e1) throw Object.assign(new Error(`School creation failed: ${e1.message}`), { status: 500 });
+  if (e1) throw Object.assign(new Error(`School creation failed: ${e1.message}`), { status: e1.code === '23505' ? 409 : 500 });
 
-  // Nothing else is created for the tenant. Classes, grades, subjects and fee structures are the
-  // school's own to build; a new school starts empty so it never has to delete someone else's setup.
-
-  // Settings row
-  await supabase.from('school_settings').insert({
+  const settingsPayload = {
     school_id: school.id,
     default_language: 'so',
     currency: 'SOS',
-  });
+  };
+  await supabase.from('school_settings').insert(settingsPayload);
+
+  if (hasMultiTenant && requestedSubdomain) {
+    const fqdn = `${requestedSubdomain}.${env.platformBaseDomain}`;
+    await supabase.from('school_domains').upsert({
+      school_id: school.id,
+      domain: fqdn,
+      domain_type: 'subdomain',
+      is_primary: true,
+      verification_status: 'verified',
+      ssl_status: 'active',
+      verified_at: new Date().toISOString(),
+    }, { onConflict: 'domain' });
+
+    const starter = buildDefaultWebsiteContent(school);
+    await supabase.from('school_website_configs').upsert({
+      school_id: school.id,
+      status: 'published',
+      draft_content: starter,
+      published_snapshot: starter,
+      published_at: new Date().toISOString(),
+    }, { onConflict: 'school_id' });
+    invalidateTenantCache(requestedSubdomain);
+  }
 
   // System roles + permissions from defaults
   await ensureSchoolRoles(school.id);
@@ -72,28 +130,36 @@ export async function provisionSchool({ registration, adminUser }, { actor } = {
   // Subscription
   let subError = null;
   if (plan) {
-    const trialEnd = new Date(Date.now() + (plan.trial_days || 14) * 86400000);
+    const startDt = registration.subscription_start_date ? new Date(registration.subscription_start_date) : new Date();
+    const trialEnd = registration.subscription_end_date
+      ? new Date(registration.subscription_end_date)
+      : new Date(startDt.getTime() + (plan.trial_days || 14) * 86400000);
     const { error } = await supabase.from('school_subscriptions').insert({
       school_id: school.id,
       plan_id: plan.id,
-      status: 'trial',
+      status: targetStatus === 'active' ? 'active' : 'trial',
       billing_cycle: 'monthly',
-      start_date: new Date().toISOString(),
-      trial_end_date: trialEnd.toISOString(),
+      start_date: startDt.toISOString(),
+      trial_end_date: targetStatus === 'active' ? null : trialEnd.toISOString(),
       end_date: trialEnd.toISOString(),
-      grace_period_end: new Date(trialEnd.getTime() + plan.grace_period_days * 86400000).toISOString(),
+      grace_period_end: new Date(trialEnd.getTime() + (plan.grace_period_days || 7) * 86400000).toISOString(),
     });
     subError = error;
   }
 
   // Admin account: created with a password when supplied, otherwise invited through Supabase Auth.
-  // Invitation tokens are single-use and managed by GoTrue — never stored here.
+  const canonicalOrigin = requestedSubdomain
+    ? `https://${requestedSubdomain}.${env.platformBaseDomain}`
+    : env.frontendUrl;
+  const isLocalDev = env.nodeEnv !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(env.frontendUrl);
+  const mailOrigin = (isLocalDev && requestedSubdomain) ? env.frontendUrl.replace(/\/$/, '') : canonicalOrigin;
+  const devSub = (isLocalDev && requestedSubdomain) ? requestedSubdomain : null;
   const hasPassword = Boolean(registration.admin_password);
   let activationLink = null;
   let adminAuthUser = null;
   let handedPassword = null;
   const adminMetadata = { full_name: registration.admin_full_name, school_id: school.id, role: ROLE_NAMES.school_admin };
-  const inviteRedirect = `${env.frontendUrl}/auth/accept-invite`;
+  const inviteRedirect = `${mailOrigin}/auth/accept-invite${devSub ? `?school=${encodeURIComponent(devSub)}` : ''}`;
   if (hasPassword) {
     const { data: created, error } = await supabase.auth.admin.createUser({
       email: registration.admin_email,
@@ -192,6 +258,8 @@ export async function provisionSchool({ registration, adminUser }, { actor } = {
       password: registration.admin_password || handedPassword,
       membershipId: adminMembership.id,
       schoolId: school.id,
+      baseUrl: mailOrigin,
+      devSubdomain: devSub,
     });
   } else {
     try {
@@ -202,7 +270,7 @@ export async function provisionSchool({ registration, adminUser }, { actor } = {
           user_name: registration.admin_full_name,
           school_name: school.school_name,
           role: 'School Administrator',
-          invitation_link: activationLink || `${env.frontendUrl}/login`,
+          invitation_link: activationLink || `${mailOrigin}/login${devSub ? `?school=${encodeURIComponent(devSub)}` : ''}`,
           expires_at: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
         },
       });
@@ -212,7 +280,15 @@ export async function provisionSchool({ registration, adminUser }, { actor } = {
     }
   }
 
-  return { school, subscriptionError: subError, activationLink, temporaryAdminPassword: handedPassword, confirmationEmail };
+  return {
+    school,
+    schoolUrl: canonicalOrigin,
+    localPreviewUrl: devSub ? `${env.frontendUrl.replace(/\/$/, '')}/?school=${encodeURIComponent(devSub)}` : null,
+    subscriptionError: subError,
+    activationLink,
+    temporaryAdminPassword: handedPassword,
+    confirmationEmail,
+  };
 }
 
 /** Creates the 17 system roles + their default permission grants for a school. Idempotent. */

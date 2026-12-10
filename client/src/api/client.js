@@ -49,6 +49,22 @@ export const http = axios.create({ baseURL: API_BASE, timeout: 45000 });
 http.interceptors.request.use((config) => {
   const token = tokens.access;
   if (token) config.headers.Authorization = `Bearer ${token}`;
+  if (import.meta.env.DEV && typeof window !== 'undefined') {
+    const host = window.location.hostname.toLowerCase();
+    if (host.endsWith('.localhost')) {
+      const sub = host.slice(0, -'.localhost'.length);
+      if (sub) config.headers['x-tenant-subdomain'] = sub;
+    } else {
+      const params = new URLSearchParams(window.location.search);
+      const q = params.get('school');
+      if (q !== null) {
+        if (q === 'platform' || q === '') sessionStorage.removeItem('emadaaris.devTenant');
+        else sessionStorage.setItem('emadaaris.devTenant', q.trim().toLowerCase());
+      }
+      const devSub = sessionStorage.getItem('emadaaris.devTenant');
+      if (devSub) config.headers['x-tenant-subdomain'] = devSub;
+    }
+  }
   return config;
 });
 

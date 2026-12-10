@@ -12,7 +12,10 @@ begin
     join information_schema.tables t
       on t.table_name = c.table_name and t.table_schema = 'public' and t.table_type = 'BASE TABLE'
     where c.column_name = 'school_id' and c.table_schema = 'public'
-      and c.table_name not in ('announcements','notifications','support_tickets','audit_logs','schools')
+      and c.table_name not in (
+        'announcements','notifications','support_tickets','audit_logs','schools',
+        'school_contact_messages','admission_applications','tenant_health_events','school_domains'
+      )
   loop
     execute format('alter table public.%I enable row level security', r.table_name);
     execute format('drop policy if exists tenant_isolation on public.%I', r.table_name);
@@ -24,6 +27,48 @@ begin
     $f$, r.table_name);
   end loop;
 end $$;
+
+-- A2) Sensitive multi-tenant communication, domain & telemetry tables (never readable by anon)
+alter table if exists school_domains enable row level security;
+drop policy if exists tenant_domains_isolation on school_domains;
+create policy tenant_domains_isolation on school_domains
+  for all to authenticated
+  using (school_id = app.current_school_id() or app.is_super_admin())
+  with check (school_id = app.current_school_id() or app.is_super_admin());
+
+alter table if exists reserved_subdomains enable row level security;
+drop policy if exists reserved_subdomains_read on reserved_subdomains;
+create policy reserved_subdomains_read on reserved_subdomains
+  for select to authenticated using (true);
+
+alter table if exists admission_applications enable row level security;
+drop policy if exists admission_apps_insert_public on admission_applications;
+create policy admission_apps_insert_public on admission_applications
+  for insert to anon, authenticated with check (true);
+drop policy if exists admission_apps_tenant_read on admission_applications;
+create policy admission_apps_tenant_read on admission_applications
+  for select to authenticated
+  using (school_id = app.current_school_id() or app.is_super_admin());
+drop policy if exists admission_apps_tenant_write on admission_applications;
+create policy admission_apps_tenant_write on admission_applications
+  for update to authenticated
+  using (school_id = app.current_school_id() or app.is_super_admin())
+  with check (school_id = app.current_school_id() or app.is_super_admin());
+
+alter table if exists school_contact_messages enable row level security;
+drop policy if exists contact_msg_insert_public on school_contact_messages;
+create policy contact_msg_insert_public on school_contact_messages
+  for insert to anon, authenticated with check (true);
+drop policy if exists contact_msg_tenant_access on school_contact_messages;
+create policy contact_msg_tenant_access on school_contact_messages
+  for select to authenticated
+  using (school_id = app.current_school_id() or app.is_super_admin());
+
+alter table if exists tenant_health_events enable row level security;
+drop policy if exists tenant_health_super_read on tenant_health_events;
+create policy tenant_health_super_read on tenant_health_events
+  for select to authenticated
+  using (app.is_platform_user() or school_id = app.current_school_id());
 
 -- B) Schools: a school member sees only their own school; Super Admin sees all.
 alter table schools enable row level security;
@@ -120,6 +165,8 @@ create policy email_tpl_read on email_templates for select to authenticated usin
 -- K) Storage buckets and policies
 insert into storage.buckets (id, name, public) values
   ('avatars', 'avatars', true),
+  ('staff-avatars', 'staff-avatars', true),
+  ('school-logos', 'school-logos', true),
   ('school-branding', 'school-branding', true),
   ('school-documents', 'school-documents', false),
   ('learning-materials', 'learning-materials', false),
@@ -128,13 +175,13 @@ on conflict (id) do nothing;
 
 drop policy if exists "public asset read" on storage.objects;
 create policy "public asset read" on storage.objects
-  for select to anon, authenticated using (bucket_id in ('avatars','school-branding'));
+  for select to anon, authenticated using (bucket_id in ('avatars','staff-avatars','school-logos','school-branding'));
 
 drop policy if exists "tenant folder write" on storage.objects;
 create policy "tenant folder write" on storage.objects
   for insert to authenticated
   with check (
-    bucket_id in ('school-documents','learning-materials','payment-evidence','avatars','school-branding')
+    bucket_id in ('school-documents','learning-materials','payment-evidence','avatars','staff-avatars','school-logos','school-branding')
     and (split_part(name, '/', 1) = app.current_school_id()::text or app.is_super_admin())
   );
 
@@ -142,7 +189,7 @@ drop policy if exists "tenant folder access" on storage.objects;
 create policy "tenant folder access" on storage.objects
   for select to authenticated
   using (
-    bucket_id in ('avatars','school-branding')
+    bucket_id in ('avatars','staff-avatars','school-logos','school-branding')
     or split_part(name, '/', 1) = app.current_school_id()::text
     or app.is_super_admin()
   );

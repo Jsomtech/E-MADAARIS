@@ -57,9 +57,15 @@ export function readConfirmToken(token) {
  * message only went to the server console, 'failed' carries the provider error.
  */
 export async function sendAccountConfirmation({
-  template, to, name, schoolName, role, loginEmail, password, membershipId, schoolId,
+  template, to, name, schoolName, role, loginEmail, password, membershipId, schoolId, baseUrl = null, devSubdomain = null,
 }) {
   const link = buildConfirmToken(membershipId, schoolId);
+  const origin = String(baseUrl || env.frontendUrl).replace(/\/$/, '');
+  const devQuery = devSubdomain ? `school=${encodeURIComponent(devSubdomain)}` : '';
+  const confirmUrl = link
+    ? `${origin}/auth/confirm-email?token=${link.token}${devQuery ? `&${devQuery}` : ''}`
+    : '';
+  const loginUrl = `${origin}/login${devQuery ? `?${devQuery}` : ''}`;
   try {
     const result = await sendMail({
       to,
@@ -71,8 +77,8 @@ export async function sendAccountConfirmation({
         role: role || 'staff member',
         login_email: loginEmail,
         password: password || '',
-        confirm_link: link ? `${env.frontendUrl}/auth/confirm-email?token=${link.token}` : '',
-        login_link: `${env.frontendUrl}/login`,
+        confirm_link: confirmUrl,
+        login_link: loginUrl,
         expires_at: link ? link.expiresAt.slice(0, 10) : '—',
       },
     });

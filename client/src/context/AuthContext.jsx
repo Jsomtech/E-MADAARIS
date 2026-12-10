@@ -15,7 +15,18 @@ export function AuthProvider({ children }) {
       setProfile(data);
       return data;
     } catch (e) {
-      if (e.status === 401 || e.status === 403) { tokens.clear(); setProfile(null); }
+      if (e.status === 401) {
+        tokens.clear();
+        setProfile(null);
+      } else if (e.status === 403) {
+        if (import.meta.env.DEV && sessionStorage.getItem('emadaaris.devTenant')) {
+          sessionStorage.removeItem('emadaaris.accessToken');
+          sessionStorage.removeItem('emadaaris.refreshToken');
+        } else {
+          tokens.clear();
+        }
+        setProfile(null);
+      }
       setError(e.message);
       return null;
     } finally {
@@ -30,6 +41,12 @@ export function AuthProvider({ children }) {
     window.addEventListener('emadaaris:signed-out', onSignedOut);
     return () => window.removeEventListener('emadaaris:signed-out', onSignedOut);
   }, []);
+
+  useEffect(() => {
+    const onFeaturesUpdated = () => { loadSession(); };
+    window.addEventListener('emadaaris:features-updated', onFeaturesUpdated);
+    return () => window.removeEventListener('emadaaris:features-updated', onFeaturesUpdated);
+  }, [loadSession]);
 
   // A push token identifies the browser, not the person, so every sign-in moves this device onto the
   // account now holding the keyboard. Without it, a shared staff tablet keeps alerting the last user.
@@ -97,6 +114,7 @@ export function AuthProvider({ children }) {
       can: (key) => permissions.has(key) || profile?.primaryRole === 'super_admin',
       canAny: (keys) => keys.some((k) => permissions.has(k)) || profile?.primaryRole === 'super_admin',
       hasRole: (role) => (profile?.roles || []).includes(role) || profile?.primaryRole === role,
+      hasFeature: (key) => profile?.features?.[key] !== false,
     };
   }, [profile, loading, error, login, loginStudent, verifyMfaLogin, logout, adoptSession, loadSession]);
 
