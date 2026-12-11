@@ -30,7 +30,7 @@ function requireResolvedSchool(req) {
 
 function assertSchoolPubliclyAvailable(tenant) {
   const s = tenant.school?.status;
-  if (s === 'suspended' || s === 'archived' || s === 'cancelled') {
+  if (['suspended', 'archived', 'cancelled', 'expired', 'pending_approval'].includes(s)) {
     throw new ApiError(403, 'This school website is currently unavailable.');
   }
   if (tenant.maintenance?.active) {
@@ -60,15 +60,24 @@ export function buildPublicBootstrapPayload(tenant, publishedConfig = null) {
   }
 
   const s = tenant.school;
+  const defaults = buildDefaultWebsiteContent(s, tenant.settings);
+  const pub = publishedConfig?.published_snapshot || {};
   const rawLogo = s.logo_url || null;
+  const rawFavicon = s.favicon_url || defaults.theme.faviconUrl || pub?.theme?.faviconUrl || null;
   const safeSchool = {
     id: s.id,
     school_name: s.school_name,
-    short_name: s.short_name || s.school_name,
+    short_name: s.short_name || tenant.settings?.branding?.shortName || s.school_name,
     subdomain: s.subdomain || tenant.subdomain || null,
     school_type: s.school_type,
     educational_levels: Array.isArray(s.educational_levels) ? s.educational_levels : [],
     logo_url: rawLogo,
+    favicon_url: rawFavicon,
+    primary_color: s.primary_color || tenant.settings?.branding?.primaryColor || null,
+    secondary_color: s.secondary_color || tenant.settings?.branding?.secondaryColor || null,
+    accent_color: s.accent_color || tenant.settings?.branding?.accentColor || null,
+    slogan: s.slogan || tenant.settings?.branding?.slogan || tenant.settings?.branding?.motto || null,
+    use_logo_colors: defaults.theme.useLogoColors,
     logo_palette_url: rawLogo ? `/api/v1/public/site/logo-image?s=${encodeURIComponent(s.id)}` : null,
     banner_url: s.banner_url || null,
     description: s.description || null,
@@ -89,13 +98,17 @@ export function buildPublicBootstrapPayload(tenant, publishedConfig = null) {
     };
   }
 
-  if (s.status === 'suspended' || s.status === 'archived' || s.status === 'cancelled') {
+  if (['suspended', 'archived', 'cancelled', 'expired', 'pending_approval'].includes(s.status)) {
     return {
       mode: 'suspended',
       host: tenant.host,
       baseDomain: tenant.baseDomain,
       school: safeSchool,
-      message: 'This school portal is temporarily suspended. Contact your school administration.',
+      message: s.status === 'pending_approval'
+        ? 'This school portal is pending approval and is not active yet.'
+        : s.status === 'expired'
+          ? 'This school portal subscription has expired. Contact your school administration.'
+          : 'This school portal is temporarily suspended. Contact your school administration.',
     };
   }
 
@@ -103,8 +116,6 @@ export function buildPublicBootstrapPayload(tenant, publishedConfig = null) {
   const admissionsEnabled = isFeatureEnabled({ type: 'school', school: s, subscription: tenant.subscription }, 'online_admissions').ok;
   const parentPortalEnabled = isFeatureEnabled({ type: 'school', school: s, subscription: tenant.subscription }, 'parent_portal').ok;
 
-  const defaults = buildDefaultWebsiteContent(s, tenant.settings);
-  const pub = publishedConfig?.published_snapshot || {};
   const website = {
     theme: { ...defaults.theme, ...(pub.theme || {}) },
     seo: { ...defaults.seo, ...(pub.seo || {}) },
@@ -131,12 +142,93 @@ export function buildPublicBootstrapPayload(tenant, publishedConfig = null) {
   };
 }
 
+/** Builds a school-specific Web App Manifest (or E-MADAARIS fallback on the root platform domain). */
+export function buildTenantManifest(tenant, publishedConfig = null) {
+  if (!tenant || tenant.mode !== 'school' || !tenant.school?.id) {
+    return {
+      name: 'E-MADAARIS — Smart School Management',
+      short_name: 'E-MADAARIS',
+      description: 'Attendance, results, fees, timetable and announcements for one school — on any device, installed as an app.',
+      id: '/',
+      start_url: '/',
+      scope: '/',
+      display: 'standalone',
+      display_override: ['standalone', 'minimal-ui'],
+      orientation: 'any',
+      lang: 'en',
+      dir: 'ltr',
+      background_color: '#eef0f4',
+      theme_color: '#6027ff',
+      categories: ['education', 'productivity'],
+      icons: [
+        { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: '/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      ],
+    };
+  }
+
+  const s = tenant.school;
+  const defaults = buildDefaultWebsiteContent(s, tenant.settings);
+  const pubTheme = publishedConfig?.published_snapshot?.theme || {};
+  const themeColor = s.primary_color || tenant.settings?.branding?.primaryColor || pubTheme.primaryColor || '#0f4ea3';
+  const rawName = s.school_name || 'School Portal';
+  const shortName = String(s.short_name || rawName).trim().slice(0, 24) || 'School';
+  const slogan = s.slogan || tenant.settings?.branding?.slogan || tenant.settings?.branding?.motto || defaults.homepage.motto;
+  const hasFavicon = Boolean(s.favicon_url || defaults.theme.faviconUrl || pubTheme.faviconUrl);
+  const hasLogo = Boolean(s.logo_url);
+  const tenantParam = encodeURIComponent(s.subdomain || s.id);
+
+  const icons = [];
+  if (hasFavicon) {
+    icons.push({
+      src: `/api/v1/public/site/pwa-icon?kind=favicon&s=${encodeURIComponent(s.id)}&t=${tenantParam}`,
+      sizes: '192x192',
+      type: 'image/png',
+      purpose: 'any',
+    });
+  }
+  if (hasLogo) {
+    icons.push({
+      src: `/api/v1/public/site/pwa-icon?kind=logo&s=${encodeURIComponent(s.id)}&t=${tenantParam}`,
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'any',
+    });
+  }
+  if (!icons.length) {
+    icons.push(
+      { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    );
+  }
+
+  return {
+    name: `${rawName}${slogan ? ` — ${slogan}` : ''}`,
+    short_name: shortName,
+    description: s.description || `${rawName} official school portal and learning companion.`,
+    id: `/?tenant=${s.subdomain || s.id}`,
+    start_url: '/',
+    scope: '/',
+    display: 'standalone',
+    display_override: ['standalone', 'minimal-ui'],
+    orientation: 'any',
+    lang: 'en',
+    dir: 'ltr',
+    background_color: '#f8fafc',
+    theme_color: themeColor,
+    categories: ['education', 'productivity'],
+    icons,
+  };
+}
+
 /** GET /api/v1/public/site/bootstrap — Host-driven branding, website, or maintenance state. */
 publicSiteRouter.get('/bootstrap', async (req, res, next) => {
   try {
     const t = req.tenant;
+    res.set({ Vary: 'Host', 'Cache-Control': 'no-store' });
     if (!t || t.mode !== 'school' || !t.school?.id || !env.configured) {
-      res.set('Cache-Control', 'no-store');
       return res.json({ data: buildPublicBootstrapPayload(t, null) });
     }
     const ready = await multiTenantSchemaReady().catch(() => false);
@@ -149,36 +241,62 @@ publicSiteRouter.get('/bootstrap', async (req, res, next) => {
         .maybeSingle();
       published = data || null;
     }
-    res.set('Cache-Control', 'public, max-age=15');
     res.json({ data: buildPublicBootstrapPayload(t, published) });
   } catch (e) { next(e); }
 });
+
+async function proxySchoolAssetImage(assetUrl, res, assetLabel = 'Logo') {
+  if (!assetUrl) throw new ApiError(404, `No ${assetLabel.toLowerCase()} configured`);
+  let parsed;
+  try { parsed = new URL(assetUrl); } catch { throw new ApiError(400, `Invalid ${assetLabel.toLowerCase()} URL`); }
+  if (!['https:', 'http:'].includes(parsed.protocol)) throw new ApiError(400, `Unsupported ${assetLabel.toLowerCase()} URL protocol`);
+  const h = parsed.hostname.toLowerCase();
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) {
+    throw new ApiError(403, `Blocked internal ${assetLabel.toLowerCase()} URL`);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  const upstream = await fetch(parsed.toString(), { signal: controller.signal }).finally(() => clearTimeout(timer));
+  if (!upstream.ok) throw new ApiError(502, `Unable to fetch school ${assetLabel.toLowerCase()}`);
+  const ct = upstream.headers.get('content-type') || 'image/png';
+  if (!/^image\//i.test(ct)) throw new ApiError(415, `${assetLabel} resource is not an image`);
+  const buf = Buffer.from(await upstream.arrayBuffer());
+  if (buf.length > 3 * 1024 * 1024) throw new ApiError(413, `${assetLabel} exceeds limit`);
+  res.setHeader('Vary', 'Host');
+  res.setHeader('Content-Type', ct);
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.send(buf);
+}
 
 /** Same-origin logo proxy strictly for the resolved school's `logo_url` so browser Canvas palette extraction avoids CORS tainting. */
 publicSiteRouter.get('/logo-image', async (req, res, next) => {
   try {
     const t = requireResolvedSchool(req);
-    const logoUrl = t.school?.logo_url;
-    if (!logoUrl) throw new ApiError(404, 'No logo configured');
-    let parsed;
-    try { parsed = new URL(logoUrl); } catch { throw new ApiError(400, 'Invalid logo URL'); }
-    if (!['https:', 'http:'].includes(parsed.protocol)) throw new ApiError(400, 'Unsupported logo URL protocol');
-    const h = parsed.hostname.toLowerCase();
-    if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) {
-      throw new ApiError(403, 'Blocked internal logo URL');
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    const upstream = await fetch(parsed.toString(), { signal: controller.signal }).finally(() => clearTimeout(timer));
-    if (!upstream.ok) throw new ApiError(502, 'Unable to fetch school logo');
-    const ct = upstream.headers.get('content-type') || 'image/png';
-    if (!/^image\//i.test(ct)) throw new ApiError(415, 'Logo resource is not an image');
-    const buf = Buffer.from(await upstream.arrayBuffer());
-    if (buf.length > 3 * 1024 * 1024) throw new ApiError(413, 'Logo exceeds limit');
-    res.setHeader('Content-Type', ct);
-    res.setHeader('Cache-Control', 'public, max-age=600');
-    res.send(buf);
+    await proxySchoolAssetImage(t.school?.logo_url, res, 'Logo');
   } catch (e) { next(e); }
+});
+
+/** Same-origin PWA/favicon proxy scoped strictly to the resolved hostname school. */
+publicSiteRouter.get('/pwa-icon', async (req, res, next) => {
+  try {
+    const t = requireResolvedSchool(req);
+    const kind = String(req.query.kind || 'favicon');
+    const url = kind === 'logo'
+      ? t.school?.logo_url
+      : (t.school?.favicon_url || t.settings?.branding?.faviconUrl || t.school?.logo_url);
+    await proxySchoolAssetImage(url, res, 'Icon');
+  } catch (e) { next(e); }
+});
+
+publicSiteRouter.get('/manifest.webmanifest', async (req, res) => {
+  res.set({ Vary: 'Host', 'Cache-Control': 'no-store', 'Content-Type': 'application/manifest+json; charset=utf-8' });
+  let published = null;
+  if (req.tenant?.mode === 'school' && req.tenant.school?.id && env.configured) {
+    published = await db()?.from('school_website_configs')
+      .select('published_snapshot').eq('school_id', req.tenant.school.id).eq('status', 'published')
+      .maybeSingle().then((r) => r.data).catch(() => null);
+  }
+  res.send(JSON.stringify(buildTenantManifest(req.tenant, published)));
 });
 
 /** GET /api/v1/public/site/news — Strictly public announcements (`is_public = true` & `status = published`). */
@@ -427,6 +545,17 @@ export function buildSitemapXml(tenant, publishedConfig = null) {
     '',
   ].join('\n');
 }
+
+seoRouter.get('/manifest.webmanifest', async (req, res) => {
+  res.set({ Vary: 'Host', 'Cache-Control': 'no-store', 'Content-Type': 'application/manifest+json; charset=utf-8' });
+  let published = null;
+  if (req.tenant?.mode === 'school' && req.tenant.school?.id && env.configured) {
+    published = await db()?.from('school_website_configs')
+      .select('published_snapshot').eq('school_id', req.tenant.school.id).eq('status', 'published')
+      .maybeSingle().then((r) => r.data).catch(() => null);
+  }
+  res.send(JSON.stringify(buildTenantManifest(req.tenant, published)));
+});
 
 seoRouter.get('/robots.txt', async (req, res) => {
   let published = null;

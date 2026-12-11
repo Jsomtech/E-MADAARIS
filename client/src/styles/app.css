@@ -319,6 +319,39 @@ textarea.form-control { min-height: 70px; resize: vertical; }
   border-right: 1px solid rgba(255, 255, 255, 0.06);
   z-index: 1045;
 }
+.app-shell.school-branded .app-sidebar {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--school-secondary, #0a2b5c) 90%, #050914) 0%,
+    var(--school-secondary, #0a2b5c) 100%
+  );
+  color: #e2e8f0;
+}
+.app-shell.school-branded .app-sidebar .role-label,
+.app-shell.school-branded .app-nav-group > span,
+.app-shell.school-branded .sidebar-user .small {
+  color: rgba(255, 255, 255, 0.65);
+}
+.app-shell.school-branded .app-nav-link {
+  color: rgba(255, 255, 255, 0.82);
+}
+.app-shell.school-branded .app-nav-link.active {
+  background: linear-gradient(
+    135deg,
+    var(--school-primary, #0f4ea3) 0%,
+    color-mix(in srgb, var(--school-primary, #0f4ea3) 82%, #000000) 100%
+  );
+  color: var(--school-primary-ink, #ffffff);
+  box-shadow: 0 8px 20px color-mix(in srgb, var(--school-primary, #0f4ea3) 36%, transparent);
+}
+.app-shell.school-branded .plan-pill {
+  background: color-mix(in srgb, var(--school-primary, #0f4ea3) 26%, transparent);
+  border-color: color-mix(in srgb, var(--school-accent, #38bdf8) 40%, transparent);
+  color: #f8fafc;
+}
+.app-shell.school-branded .avatar {
+  background: linear-gradient(135deg, var(--school-primary, #0f4ea3), var(--school-secondary, #0a2b5c));
+}
 .app-sidebar .brand { display: flex; align-items: center; gap: 0.65rem; padding: 0.3rem 0.5rem 1rem; }
 .app-sidebar .brand .brand-mark {
   width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center;

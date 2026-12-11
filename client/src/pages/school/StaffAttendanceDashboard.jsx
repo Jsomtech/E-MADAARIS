@@ -14,6 +14,7 @@ import { apiPost } from '../../api/client.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { EmptyState, ErrorState, Spinner, StatusBadge, dateOnly } from '../../components/ui/Basics.jsx';
+import { SchoolIdentityRibbon } from '../../components/brand/SchoolIdentityBanner.jsx';
 
 const pad = (n) => String(n).padStart(2, '0');
 const localDate = (offsetDays = 0) => {
@@ -242,6 +243,7 @@ export default function StaffAttendanceDashboard({ query = {} }) {
 
   return (
     <div className="teacher-dashboard">
+      <SchoolIdentityRibbon sectionLabel="Attendance Management" className="mb-3" />
       {/* ============ 1. Welcome Header ============ */}
       <div className="td-welcome-bar">
         <div className="d-flex flex-wrap align-items-center justify-content-between gap-3">

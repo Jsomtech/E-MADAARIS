@@ -101,7 +101,7 @@ export async function loadAuthContext(user) {
     supabase.from('school_user_roles').select('role_id').eq('user_id', su.id),
     supabase.from('school_domains').select('domain, is_primary, verification_status')
       .eq('school_id', su.school_id).order('is_primary', { ascending: false }).limit(20),
-    supabase.from('school_settings').select('limits_override').eq('school_id', su.school_id).maybeSingle(),
+    supabase.from('school_settings').select('limits_override, branding').eq('school_id', su.school_id).maybeSingle(),
   ]);
   const roleIds = (roleLinks || []).map((l) => l.role_id);
   let roleNames = [];
@@ -136,8 +136,21 @@ export async function loadAuthContext(user) {
     }
   }
 
+  const br = settingsRow?.branding || {};
+  const explicitPrimary = school.primary_color || br.primaryColor || br.primary_color || null;
+  const explicitSecondary = school.secondary_color || br.secondaryColor || br.secondary_color || null;
+  const explicitAccent = school.accent_color || br.accentColor || br.accent_color || null;
   const enrichedSchool = {
     ...school,
+    short_name: school.short_name || br.shortName || school.school_name,
+    favicon_url: school.favicon_url || br.faviconUrl || br.favicon_url || null,
+    primary_color: explicitPrimary,
+    secondary_color: explicitSecondary,
+    accent_color: explicitAccent,
+    slogan: school.slogan || br.slogan || br.motto || null,
+    use_logo_colors: br.useLogoColors !== undefined
+      ? Boolean(br.useLogoColors)
+      : !(explicitPrimary || explicitSecondary),
     limits_override: settingsRow?.limits_override || {},
     canonicalOrigin: schoolCanonicalOrigin(school, domains || []),
   };

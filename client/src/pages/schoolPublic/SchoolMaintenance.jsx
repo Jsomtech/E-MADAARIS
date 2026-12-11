@@ -18,7 +18,13 @@ export default function SchoolMaintenance() {
         </div>
         <div className="small text-uppercase fw-bold mb-1" style={{ color: '#64748b' }}>{school?.school_name || 'School Portal'}</div>
         <h2 className="fw-bold mb-3" style={{ color: '#0f172a' }}>
-          {isSuspended ? 'School Portal Suspended' : 'Scheduled Maintenance in Progress'}
+          {isSuspended
+            ? (school?.status === 'pending_approval'
+              ? 'School Portal Pending Approval'
+              : school?.status === 'expired'
+                ? 'School Subscription Expired'
+                : 'School Portal Suspended')
+            : 'Scheduled Maintenance in Progress'}
         </h2>
         <p className="mb-3" style={{ color: '#475569' }}>
           {isSuspended

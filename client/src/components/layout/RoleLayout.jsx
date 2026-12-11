@@ -13,6 +13,7 @@ import { useApi } from '../../hooks/useApi.js';
 import { useNotificationStream } from '../../hooks/useNotificationStream.js';
 import { humanize } from '../../config/resources.jsx';
 import BrandLogo from '../brand/BrandLogo.jsx';
+import { useSchoolBranding } from '../../utils/schoolBranding.js';
 import { isRunningStandalone, promptInstall, watchInstallable, watchOnline } from '../../services/pwa.js';
 import AcknowledgmentGate from '../notifications/AcknowledgmentGate.jsx';
 
@@ -142,13 +143,14 @@ function NotificationBell() {
 function Sidebar({ groups, config, open, collapsed, onToggleCollapse, onNavigate }) {
   const { t } = useTranslation();
   const { profile } = useAuth();
+  const branding = useSchoolBranding();
   const label = (item) => t(`modules.${item.key}`, { defaultValue: humanize(item.key) });
   return (
     <aside className={clsx('app-sidebar', open && 'show', collapsed && 'collapsed')}>
       <div className="brand">
-        <BrandLogo school={profile?.school} tile />
+        <BrandLogo school={branding.school} logoUrl={branding.logoUrl} tile />
         <div className="min-width-0">
-          <strong className="text-truncate d-block">{profile?.school?.school_name || 'E-MADAARIS'}</strong>
+          <strong className="text-truncate d-block">{branding.name}</strong>
           <div className="role-label">{config.label}</div>
         </div>
         <button type="button" className="sidebar-toggle d-none d-lg-grid" onClick={onToggleCollapse}
@@ -157,10 +159,15 @@ function Sidebar({ groups, config, open, collapsed, onToggleCollapse, onNavigate
           {collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
         </button>
       </div>
-      {profile?.school && (
+      {branding.isSchool && (
         <div className="sidebar-tenant">
-          <div className="tenant-name text-truncate">{profile.school.school_name}</div>
-          {profile.subscription?.plan && (
+          <div className="tenant-name text-truncate">{branding.name}</div>
+          {branding.slogan && (
+            <div className="small text-truncate" style={{ color: 'rgba(255,255,255,.74)', fontSize: '.72rem' }}>
+              {branding.slogan}
+            </div>
+          )}
+          {profile?.subscription?.plan && (
             <span className="plan-pill">{profile.subscription.plan.name} · {humanize(profile.subscription.status)}</span>
           )}
         </div>
@@ -209,6 +216,7 @@ function Sidebar({ groups, config, open, collapsed, onToggleCollapse, onNavigate
 export default function RoleLayout() {
   const { t, i18n } = useTranslation();
   const { profile, logout } = useAuth();
+  const branding = useSchoolBranding();
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -227,7 +235,7 @@ export default function RoleLayout() {
   const install = async () => {
     const outcome = await promptInstall();
     if (outcome === 'accepted') {
-      toast.success(t('pwa.installing', { defaultValue: 'E-MADAARIS is being added to this device' }));
+      toast.success(t('pwa.installing', { school: branding.shortName, defaultValue: `${branding.shortName} is being added to this device` }));
     }
   };
 
@@ -296,8 +304,16 @@ export default function RoleLayout() {
       ? t('common.notifications')
       : t(`modules.${pageKey}`, { defaultValue: humanize(pageKey) });
 
+  const shellStyle = branding.isSchool ? {
+    '--school-primary': branding.primaryColor,
+    '--school-secondary': branding.secondaryColor,
+    '--school-accent': branding.accentColor,
+    '--school-primary-ink': branding.primaryInk,
+    '--school-accent-ink': branding.accentInk,
+  } : undefined;
+
   return (
-    <div className="app-shell">
+    <div className={clsx('app-shell', branding.isSchool && 'school-branded')} style={shellStyle}>
       <Sidebar groups={groups} config={config} open={mobileOpen} collapsed={collapsed}
         onToggleCollapse={toggleCollapsed} onNavigate={() => setMobileOpen(false)} />
       {mobileOpen && (
@@ -310,10 +326,12 @@ export default function RoleLayout() {
           <button type="button" className="btn-icon d-lg-none" onClick={() => setMobileOpen((o) => !o)} aria-label="Menu">
             {mobileOpen ? <X size={17} /> : <Menu size={17} />}
           </button>
-          <BrandLogo school={profile?.school} tile className="d-lg-none" />
+          <BrandLogo school={branding.school} logoUrl={branding.logoUrl} tile className="d-lg-none" />
           <div className="flex-grow-1 min-width-0">
             <div className="topbar-title text-truncate">{topTitle}</div>
-            <div className="topbar-sub text-truncate">{profile?.school?.school_name || profile?.email}</div>
+            <div className="topbar-sub text-truncate">
+              {branding.isSchool ? `${branding.name}${branding.slogan ? ` · ${branding.slogan}` : ''}` : (profile?.email || branding.name)}
+            </div>
           </div>
           <form className="topbar-search d-none d-md-block"
             onSubmit={(e) => {
@@ -335,7 +353,7 @@ export default function RoleLayout() {
           )}
           {installable && (
             <button type="button" className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1" onClick={install}
-              title={t('pwa.installHint', { defaultValue: 'Put E-MADAARIS on this device and open it in its own window' })}>
+              title={t('pwa.installHint', { school: branding.shortName, defaultValue: `Put ${branding.shortName} on this device and open it in its own window` })}>
               <Download size={14} /> <span className="d-none d-lg-inline">{t('pwa.install', { defaultValue: 'Install app' })}</span>
             </button>
           )}

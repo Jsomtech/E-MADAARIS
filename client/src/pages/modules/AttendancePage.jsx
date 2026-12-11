@@ -12,6 +12,7 @@ import { apiPost } from '../../api/client.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { EmptyState, ErrorState, PageHeader, Spinner, StatCard, StatusBadge } from '../../components/ui/Basics.jsx';
+import { SchoolIdentityRibbon } from '../../components/brand/SchoolIdentityBanner.jsx';
 import StaffAttendanceDashboard from '../school/StaffAttendanceDashboard.jsx';
 import StudentAttendanceView from '../../components/student/StudentAttendanceView.jsx';
 
@@ -254,6 +255,7 @@ function PersonalAttendancePage({ query = {} }) {
 
   return (
     <>
+      <SchoolIdentityRibbon sectionLabel={t('modules.attendance', { defaultValue: 'Attendance' })} className="mb-3" />
       <PageHeader
         title={t('modules.attendance', { defaultValue: 'Attendance' })}
         subtitle={personal

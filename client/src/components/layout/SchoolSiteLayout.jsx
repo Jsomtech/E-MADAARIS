@@ -7,36 +7,28 @@ import {
 } from 'lucide-react';
 import { useTenant } from '../../context/TenantContext.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { DEFAULT_LOGO } from '../brand/BrandLogo.jsx';
 
 function SchoolCrest({ school, size = 44 }) {
   const [imgErr, setImgErr] = useState(false);
-  const initials = (school?.short_name || school?.school_name || 'SC')
-    .split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('');
-  if (school?.logo_url && !imgErr) {
-    return (
-      <img
-        src={school.logo_url}
-        alt={school.school_name}
-        width={size}
-        height={size}
-        onError={() => setImgErr(true)}
-        style={{ width: size, height: size, objectFit: 'contain', borderRadius: 12 }}
-        className="bg-white p-1 border flex-shrink-0 shadow-xs"
-      />
-    );
-  }
+  useEffect(() => { setImgErr(false); }, [school?.logo_url]);
+  const src = school?.logo_url && !imgErr ? school.logo_url : DEFAULT_LOGO;
   return (
-    <span
-      aria-hidden="true"
-      className="d-inline-flex align-items-center justify-content-center fw-bold flex-shrink-0 shadow-xs"
+    <img
+      src={src}
+      alt={school?.school_name || 'E-MADAARIS'}
+      width={size}
+      height={size}
+      onError={() => { if (src !== DEFAULT_LOGO) setImgErr(true); }}
       style={{
-        width: size, height: size, borderRadius: 12, fontSize: Math.round(size * 0.36),
-        background: 'var(--school-primary, #0f4ea3)',
-        color: 'var(--school-primary-ink, #ffffff)',
+        width: size,
+        height: size,
+        objectFit: 'contain',
+        borderRadius: 12,
+        borderColor: 'var(--school-primary, #e2e8f0)',
       }}
-    >
-      {initials || 'SC'}
-    </span>
+      className="bg-white p-1 border flex-shrink-0 shadow-xs"
+    />
   );
 }
 

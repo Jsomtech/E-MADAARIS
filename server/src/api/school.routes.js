@@ -10,7 +10,7 @@ import { derivePrimaryRole, assignRole } from '../services/provisioning.js';
 import { isPortalOnly, portalClassIds, visibleStudentIds } from '../services/scopes.js';
 import { sendMail } from '../services/mailer.js';
 import { sanitizeSearch } from '../core/crud.js';
-import { IMAGE_MIME, sniffImage } from '../core/images.js';
+import { IMAGE_MIME, FAVICON_MIME, sniffFavicon, sniffImage } from '../core/images.js';
 import { credentialFlags, getIssuedCredential, setIssuedCredential } from '../services/credentialVault.js';
 import { createBackup, listBackups, getBackupPayload } from '../services/backups.js';
 import { clearSchoolData } from '../services/schoolData.js';
@@ -21,8 +21,9 @@ import { listTeacherStaff } from '../services/staffRoles.js';
 import { sendAccountConfirmation } from '../services/accountEmails.js';
 import { alertUsers } from '../services/notify.js';
 import {
-  multiTenantSchemaReady, notificationOpsReady, timetableMgmtSchemaReady, timetablePeriodConfigColumns,
+  multiTenantSchemaReady, notificationOpsReady, schoolBrandingColumns, timetableMgmtSchemaReady, timetablePeriodConfigColumns,
 } from '../services/schemaSupport.js';
+import { invalidateTenantCache } from '../services/tenantDomains.js';
 import {
   calculateTeacherWorkload, effectivePeriodSlotsForTimetable, normalizeSchoolDays, parseTimeHHMM, sortLessons,
 } from '../services/timetableValidation.js';
@@ -30,30 +31,201 @@ import { env } from '../config/env.js';
 
 export const schoolRouter = Router();
 
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const BRANDING_BUCKET = 'school-branding';
+const FAVICON_MAX_BYTES = 1 * 1024 * 1024;
+const FAVICON_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/x-icon', 'image/vnd.microsoft.icon'];
+
+const faviconUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: FAVICON_MAX_BYTES, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    const ok = FAVICON_MIMES.includes(file.mimetype);
+    cb(ok ? null : new ApiError(400, 'Favicon must be a PNG, JPG, WebP, or ICO icon.'), ok);
+  },
+});
+
+async function ensureBrandingStorageBucket(supabase) {
+  const { data: buckets, error } = await supabase.storage.listBuckets();
+  if (error) throw new ApiError(502, `Storage is not reachable: ${error.message}`);
+  if (!(buckets || []).some((b) => b.name === BRANDING_BUCKET)) {
+    const { error: createError } = await supabase.storage.createBucket(BRANDING_BUCKET, {
+      public: true, fileSizeLimit: 3 * 1024 * 1024,
+    });
+    if (createError && !/already exists/i.test(createError.message)) throw new ApiError(502, createError.message);
+  }
+}
+
+function brandingPathFromUrl(url) {
+  const marker = `/object/public/${BRANDING_BUCKET}/`;
+  const index = String(url || '').indexOf(marker);
+  if (index === -1) return null;
+  return decodeURIComponent(String(url).slice(index + marker.length).split('?')[0]);
+}
+
+async function mergeSchoolBrandingSettings(supabase, schoolId, brandingPatch) {
+  const { data: cur } = await supabase.from('school_settings')
+    .select('id, branding').eq('school_id', schoolId).maybeSingle();
+  const nextBranding = { ...(cur?.branding || {}), ...brandingPatch };
+  if (cur) {
+    await supabase.from('school_settings').update({ branding: nextBranding }).eq('id', cur.id);
+  } else {
+    await supabase.from('school_settings').insert({ school_id: schoolId, branding: nextBranding });
+  }
+  return nextBranding;
+}
+
 // ── Profile ─────────────────────────────────────────────────────
 schoolRouter.get('/profile', requirePermission('school.view'), async (req, res, next) => {
   try {
-    const { data } = await requireDb().from('schools').select('*').eq('id', req.auth.schoolId).maybeSingle();
-    res.json({ data });
+    const supabase = requireDb();
+    const [{ data: school }, { data: settings }] = await Promise.all([
+      supabase.from('schools').select('*').eq('id', req.auth.schoolId).maybeSingle(),
+      supabase.from('school_settings').select('branding').eq('school_id', req.auth.schoolId).maybeSingle(),
+    ]);
+    if (!school) return res.json({ data: null });
+    const br = settings?.branding || {};
+    const primary_color = school.primary_color || br.primaryColor || br.primary_color || null;
+    const secondary_color = school.secondary_color || br.secondaryColor || br.secondary_color || null;
+    const accent_color = school.accent_color || br.accentColor || br.accent_color || null;
+    res.json({
+      data: {
+        ...school,
+        short_name: school.short_name || br.shortName || school.school_name,
+        favicon_url: school.favicon_url || br.faviconUrl || br.favicon_url || null,
+        primary_color,
+        secondary_color,
+        accent_color,
+        slogan: school.slogan || br.slogan || br.motto || null,
+        use_logo_colors: br.useLogoColors !== undefined
+          ? Boolean(br.useLogoColors)
+          : !(primary_color || secondary_color),
+        branding: br,
+      },
+    });
   } catch (e) { next(e); }
 });
 
 schoolRouter.patch('/profile', requirePermission('school.edit'), async (req, res, next) => {
   try {
-    const payload = z.object({
-      school_name: z.string().trim().min(2).optional(),
-      email: z.string().email().optional(), phone: z.string().trim().optional(),
-      country: z.string().trim().optional(), region: z.string().trim().optional(),
-      city: z.string().trim().optional(), address: z.string().trim().optional(),
+    const raw = z.object({
+      school_name: z.string().trim().min(2).max(160).optional(),
+      short_name: z.string().trim().min(1).max(60).optional().nullable(),
+      slogan: z.string().trim().max(180).optional().nullable(),
+      description: z.string().trim().max(800).optional().nullable(),
+      email: z.string().email().optional().or(z.literal('')),
+      phone: z.string().trim().max(40).optional(),
+      country: z.string().trim().max(80).optional(),
+      region: z.string().trim().max(80).optional(),
+      city: z.string().trim().max(80).optional(),
+      address: z.string().trim().max(240).optional(),
       school_type: z.enum(['primary', 'secondary', 'primary_secondary', 'integrated']).optional(),
-      logo_url: z.string().url().optional(),
+      logo_url: z.string().url().optional().nullable(),
+      favicon_url: z.string().url().optional().nullable(),
+      primary_color: z.string().trim().regex(HEX_COLOR_RE, 'Use #RRGGBB hex color').optional().nullable(),
+      secondary_color: z.string().trim().regex(HEX_COLOR_RE, 'Use #RRGGBB hex color').optional().nullable(),
+      accent_color: z.string().trim().regex(HEX_COLOR_RE, 'Use #RRGGBB hex color').optional().nullable(),
+      use_logo_colors: z.boolean().optional(),
     }).parse(req.body);
-    if (!Object.keys(payload).length) throw new ApiError(400, 'No fields');
-    const { data, error } = await requireDb().from('schools').update(payload)
-      .eq('id', req.auth.schoolId).select().maybeSingle();
-    if (error) throw new ApiError(500, error.message);
-    await audit(req, { module: 'school', action: 'updated', recordId: req.auth.schoolId, summary: 'School profile updated' });
-    res.json({ data });
+    if (!Object.keys(raw).length) throw new ApiError(400, 'No fields');
+
+    const supabase = requireDb();
+    const [hasMultiTenant, hasBrandingCols] = await Promise.all([
+      multiTenantSchemaReady().catch(() => false),
+      schoolBrandingColumns().catch(() => false),
+    ]);
+
+    const schoolPatch = {};
+    for (const k of ['school_name', 'phone', 'country', 'region', 'city', 'address', 'school_type', 'logo_url']) {
+      if (raw[k] !== undefined) schoolPatch[k] = raw[k];
+    }
+    if (raw.email) schoolPatch.email = raw.email;
+    if (hasMultiTenant) {
+      if (raw.short_name !== undefined) schoolPatch.short_name = raw.short_name || null;
+      if (raw.description !== undefined) schoolPatch.description = raw.description || null;
+    }
+    if (hasBrandingCols) {
+      if (raw.favicon_url !== undefined) schoolPatch.favicon_url = raw.favicon_url || null;
+      if (raw.primary_color !== undefined) schoolPatch.primary_color = raw.primary_color ? raw.primary_color.toLowerCase() : null;
+      if (raw.secondary_color !== undefined) schoolPatch.secondary_color = raw.secondary_color ? raw.secondary_color.toLowerCase() : null;
+      if (raw.accent_color !== undefined) schoolPatch.accent_color = raw.accent_color ? raw.accent_color.toLowerCase() : null;
+      if (raw.slogan !== undefined) schoolPatch.slogan = raw.slogan || null;
+    }
+
+    let updatedSchool = null;
+    if (Object.keys(schoolPatch).length) {
+      const { data, error } = await supabase.from('schools').update(schoolPatch)
+        .eq('id', req.auth.schoolId).select().maybeSingle();
+      if (error) throw new ApiError(500, error.message);
+      updatedSchool = data;
+    } else {
+      const { data } = await supabase.from('schools').select('*').eq('id', req.auth.schoolId).maybeSingle();
+      updatedSchool = data;
+    }
+
+    const brandingPatch = {};
+    if (raw.short_name !== undefined) brandingPatch.shortName = raw.short_name || null;
+    if (raw.slogan !== undefined) {
+      brandingPatch.slogan = raw.slogan || null;
+      brandingPatch.motto = raw.slogan || null;
+    }
+    if (raw.primary_color !== undefined) brandingPatch.primaryColor = raw.primary_color ? raw.primary_color.toLowerCase() : null;
+    if (raw.secondary_color !== undefined) brandingPatch.secondaryColor = raw.secondary_color ? raw.secondary_color.toLowerCase() : null;
+    if (raw.accent_color !== undefined) brandingPatch.accentColor = raw.accent_color ? raw.accent_color.toLowerCase() : null;
+    if (raw.favicon_url !== undefined) brandingPatch.faviconUrl = raw.favicon_url || null;
+    if (raw.use_logo_colors !== undefined) brandingPatch.useLogoColors = Boolean(raw.use_logo_colors);
+
+    const savedBranding = Object.keys(brandingPatch).length
+      ? await mergeSchoolBrandingSettings(supabase, req.auth.schoolId, brandingPatch)
+      : (req.auth.settings?.branding || {});
+
+    // Keep published public website theme/motto synchronized when branding changes
+    if (hasMultiTenant && Object.keys(brandingPatch).length) {
+      const { data: cfg } = await supabase.from('school_website_configs')
+        .select('id, status, draft_content, published_snapshot')
+        .eq('school_id', req.auth.schoolId).maybeSingle();
+      if (cfg) {
+        const patchConfig = {};
+        if (cfg.draft_content) {
+          patchConfig.draft_content = {
+            ...cfg.draft_content,
+            theme: {
+              ...(cfg.draft_content.theme || {}),
+              ...(brandingPatch.primaryColor !== undefined ? { primaryColor: brandingPatch.primaryColor || '#0f4ea3' } : {}),
+              ...(brandingPatch.secondaryColor !== undefined ? { secondaryColor: brandingPatch.secondaryColor || '#0a2b5c' } : {}),
+              ...(brandingPatch.accentColor !== undefined ? { accentColor: brandingPatch.accentColor || '#38bdf8' } : {}),
+              ...(brandingPatch.faviconUrl !== undefined ? { faviconUrl: brandingPatch.faviconUrl || updatedSchool?.logo_url || '' } : {}),
+              ...(brandingPatch.useLogoColors !== undefined ? { useLogoColors: brandingPatch.useLogoColors } : {}),
+            },
+            homepage: {
+              ...(cfg.draft_content.homepage || {}),
+              ...(brandingPatch.slogan ? { motto: brandingPatch.slogan } : {}),
+            },
+          };
+        }
+        if (cfg.published_snapshot) {
+          patchConfig.published_snapshot = {
+            ...cfg.published_snapshot,
+            theme: {
+              ...(cfg.published_snapshot.theme || {}),
+              ...(patchConfig.draft_content?.theme || {}),
+            },
+            homepage: {
+              ...(cfg.published_snapshot.homepage || {}),
+              ...(brandingPatch.slogan ? { motto: brandingPatch.slogan } : {}),
+            },
+          };
+        }
+        if (Object.keys(patchConfig).length) {
+          await supabase.from('school_website_configs').update(patchConfig).eq('id', cfg.id);
+        }
+      }
+    }
+
+    invalidateTenantCache(req.auth.schoolId);
+    invalidateTenantCache(req.auth.school?.subdomain);
+    await audit(req, { module: 'school', action: 'updated', recordId: req.auth.schoolId, summary: 'School profile and branding updated' });
+    res.json({ data: { ...updatedSchool, branding: savedBranding } });
   } catch (e) { next(e); }
 });
 
@@ -120,9 +292,11 @@ schoolRouter.post('/logo', requirePermission('school.edit'), logoUpload.single('
     if (error) throw new ApiError(500, error.message);
 
     const oldPath = logoPathFromUrl(previous?.logo_url);
-    if (oldPath && oldPath !== path) {
+    if (oldPath && oldPath !== path && oldPath.startsWith(`${req.auth.schoolId}/`)) {
       try { await supabase.storage.from(LOGO_BUCKET).remove([oldPath]); } catch { /* best effort */ }
     }
+    invalidateTenantCache(req.auth.schoolId);
+    invalidateTenantCache(req.auth.school?.subdomain);
     await audit(req, { module: 'school', action: 'logo_updated', recordId: req.auth.schoolId, summary: 'School logo uploaded' });
     res.status(201).json({ data });
   } catch (e) { next(e); }
@@ -137,10 +311,75 @@ schoolRouter.delete('/logo', requirePermission('school.edit'), async (req, res, 
       .eq('id', req.auth.schoolId);
     if (error) throw new ApiError(500, error.message);
     const oldPath = logoPathFromUrl(current?.logo_url);
-    if (oldPath) {
+    if (oldPath && oldPath.startsWith(`${req.auth.schoolId}/`)) {
       try { await supabase.storage.from(LOGO_BUCKET).remove([oldPath]); } catch { /* best effort */ }
     }
+    invalidateTenantCache(req.auth.schoolId);
+    invalidateTenantCache(req.auth.school?.subdomain);
     await audit(req, { module: 'school', action: 'logo_removed', recordId: req.auth.schoolId, summary: 'School logo removed' });
+    res.json({ data: { ok: true } });
+  } catch (e) { next(e); }
+});
+
+// ── School favicon upload & delete (strictly isolated under `${schoolId}/`) ──
+schoolRouter.post('/favicon', requirePermission('school.edit'), faviconUpload.single('file'), async (req, res, next) => {
+  try {
+    if (!req.file) throw new ApiError(400, 'Attach a favicon icon image (PNG, JPG, WebP, or ICO).');
+    const ext = sniffFavicon(req.file.buffer);
+    if (!ext) throw new ApiError(400, 'File signature is not a supported PNG, JPG, WebP, or ICO icon.');
+    const supabase = requireDb();
+    await ensureBrandingStorageBucket(supabase);
+
+    const path = `${req.auth.schoolId}/favicon-${randomUUID()}.${ext}`;
+    const { error: uploadError } = await supabase.storage.from(BRANDING_BUCKET).upload(path, req.file.buffer, {
+      contentType: FAVICON_MIME[ext], cacheControl: '31536000', upsert: false,
+    });
+    if (uploadError) throw new ApiError(502, `Favicon upload failed: ${uploadError.message}`);
+    const { data: pub } = supabase.storage.from(BRANDING_BUCKET).getPublicUrl(path);
+
+    const hasBrandingCols = await schoolBrandingColumns().catch(() => false);
+    let oldUrl = null;
+    if (hasBrandingCols) {
+      const { data: prev } = await supabase.from('schools').select('favicon_url').eq('id', req.auth.schoolId).maybeSingle();
+      oldUrl = prev?.favicon_url || null;
+      await supabase.from('schools').update({ favicon_url: pub.publicUrl }).eq('id', req.auth.schoolId);
+    }
+    const { data: curSet } = await supabase.from('school_settings').select('branding').eq('school_id', req.auth.schoolId).maybeSingle();
+    if (!oldUrl) oldUrl = curSet?.branding?.faviconUrl || null;
+    await mergeSchoolBrandingSettings(supabase, req.auth.schoolId, { faviconUrl: pub.publicUrl });
+
+    const oldPath = brandingPathFromUrl(oldUrl);
+    if (oldPath && oldPath !== path && oldPath.startsWith(`${req.auth.schoolId}/`)) {
+      try { await supabase.storage.from(BRANDING_BUCKET).remove([oldPath]); } catch { /* best effort */ }
+    }
+    invalidateTenantCache(req.auth.schoolId);
+    invalidateTenantCache(req.auth.school?.subdomain);
+    await audit(req, { module: 'school', action: 'favicon_updated', recordId: req.auth.schoolId, summary: 'School favicon uploaded' });
+    res.status(201).json({ data: { favicon_url: pub.publicUrl } });
+  } catch (e) { next(e); }
+});
+
+schoolRouter.delete('/favicon', requirePermission('school.edit'), async (req, res, next) => {
+  try {
+    const supabase = requireDb();
+    const hasBrandingCols = await schoolBrandingColumns().catch(() => false);
+    let oldUrl = null;
+    if (hasBrandingCols) {
+      const { data: prev } = await supabase.from('schools').select('favicon_url').eq('id', req.auth.schoolId).maybeSingle();
+      oldUrl = prev?.favicon_url || null;
+      await supabase.from('schools').update({ favicon_url: null }).eq('id', req.auth.schoolId);
+    }
+    const { data: curSet } = await supabase.from('school_settings').select('branding').eq('school_id', req.auth.schoolId).maybeSingle();
+    if (!oldUrl) oldUrl = curSet?.branding?.faviconUrl || null;
+    await mergeSchoolBrandingSettings(supabase, req.auth.schoolId, { faviconUrl: null });
+
+    const oldPath = brandingPathFromUrl(oldUrl);
+    if (oldPath && oldPath.startsWith(`${req.auth.schoolId}/`)) {
+      try { await supabase.storage.from(BRANDING_BUCKET).remove([oldPath]); } catch { /* best effort */ }
+    }
+    invalidateTenantCache(req.auth.schoolId);
+    invalidateTenantCache(req.auth.school?.subdomain);
+    await audit(req, { module: 'school', action: 'favicon_removed', recordId: req.auth.schoolId, summary: 'School favicon removed' });
     res.json({ data: { ok: true } });
   } catch (e) { next(e); }
 });

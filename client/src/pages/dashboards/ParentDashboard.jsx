@@ -3,10 +3,13 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Users, Wallet, Megaphone, FileCheck2 } from 'lucide-react';
 import { useApi } from '../../hooks/useApi.js';
-import { PageHeader, Spinner, ErrorState, EmptyState, StatusBadge, dateOnly } from '../../components/ui/Basics.jsx';
+import { Spinner, ErrorState, EmptyState, StatusBadge, dateOnly } from '../../components/ui/Basics.jsx';
+import BrandLogo from '../../components/brand/BrandLogo.jsx';
+import { useSchoolBranding } from '../../utils/schoolBranding.js';
 
 export default function ParentDashboard() {
   const { t } = useTranslation();
+  const branding = useSchoolBranding();
   const { data, loading, error, reload } = useApi('/school/dashboard');
   const announcements = useApi('/announcements', { pageSize: 5 });
 
@@ -17,11 +20,35 @@ export default function ParentDashboard() {
 
   return (
     <>
-      <PageHeader
-        title={t('dashboards.parentHome', { defaultValue: 'My family' })}
-        subtitle={data?.school?.school_name}
-        actions={<Link to="/school/my-fees" className="btn btn-sm btn-primary d-flex align-items-center gap-1"><Wallet size={14} /> {t('dashboards.fees', { defaultValue: 'Fees' })}</Link>}
-      />
+      <div
+        className="rounded-4 border p-3 mb-3 d-flex flex-wrap align-items-center justify-content-between gap-3"
+        style={{
+          background: `linear-gradient(115deg, ${branding.primaryColor}14 0%, ${branding.secondaryColor}08 60%, #ffffff 100%)`,
+          borderColor: `${branding.primaryColor}33`,
+        }}
+      >
+        <div className="d-flex align-items-center gap-3 min-width-0">
+          <BrandLogo school={branding.school} logoUrl={branding.logoUrl} tile />
+          <div className="min-width-0">
+            <div className="small fw-semibold text-uppercase text-truncate" style={{ color: branding.primaryColor, letterSpacing: '0.04em' }}>
+              {branding.name}
+            </div>
+            <h1 className="h4 fw-bold mb-0" style={{ color: '#0f172a' }}>
+              {t('dashboards.parentHome', { defaultValue: 'My family' })}
+            </h1>
+            <div className="small text-muted text-truncate">
+              {branding.slogan || t('dashboards.parentPortalHint', { defaultValue: 'Track your children’s attendance, timetables, results, and fees.' })}
+            </div>
+          </div>
+        </div>
+        <Link
+          to="/school/my-fees"
+          className="btn btn-sm d-inline-flex align-items-center gap-1 fw-semibold"
+          style={{ background: branding.primaryColor, borderColor: branding.primaryColor, color: branding.primaryInk }}
+        >
+          <Wallet size={14} /> {t('dashboards.fees', { defaultValue: 'Fees' })}
+        </Link>
+      </div>
 
       {children.length === 0 ? (
         <EmptyState

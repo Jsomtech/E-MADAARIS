@@ -185,6 +185,26 @@ create policy "tenant folder write" on storage.objects
     and (split_part(name, '/', 1) = app.current_school_id()::text or app.is_super_admin())
   );
 
+drop policy if exists "tenant folder update" on storage.objects;
+create policy "tenant folder update" on storage.objects
+  for update to authenticated
+  using (
+    bucket_id in ('school-documents','learning-materials','payment-evidence','avatars','staff-avatars','school-logos','school-branding')
+    and (split_part(name, '/', 1) = app.current_school_id()::text or app.is_super_admin())
+  )
+  with check (
+    bucket_id in ('school-documents','learning-materials','payment-evidence','avatars','staff-avatars','school-logos','school-branding')
+    and (split_part(name, '/', 1) = app.current_school_id()::text or app.is_super_admin())
+  );
+
+drop policy if exists "tenant folder delete" on storage.objects;
+create policy "tenant folder delete" on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id in ('school-documents','learning-materials','payment-evidence','avatars','staff-avatars','school-logos','school-branding')
+    and (split_part(name, '/', 1) = app.current_school_id()::text or app.is_super_admin())
+  );
+
 drop policy if exists "tenant folder access" on storage.objects;
 create policy "tenant folder access" on storage.objects
   for select to authenticated

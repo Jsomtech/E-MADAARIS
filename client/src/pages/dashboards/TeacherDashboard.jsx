@@ -12,6 +12,8 @@ import {
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useApi } from '../../hooks/useApi.js';
 import { Spinner, ErrorState, EmptyState, Badge, StatusBadge, dateOnly } from '../../components/ui/Basics.jsx';
+import BrandLogo from '../../components/brand/BrandLogo.jsx';
+import { useSchoolBranding } from '../../utils/schoolBranding.js';
 import { CompletionBar, SheetStatus } from '../../components/marks/MarksStatus.jsx';
 import { nowMinutes, lessonLiveStatus } from '../../components/timetable/timetableUtils.js';
 import {
@@ -49,6 +51,7 @@ function classSectionText(l) {
 export default function TeacherDashboard() {
   const { t } = useTranslation();
   const { profile } = useAuth();
+  const branding = useSchoolBranding();
 
   const teacherId = profile?.userId || profile?.id || '';
   const teacherName = profile?.fullName || profile?.full_name || 'Teacher';
@@ -231,13 +234,30 @@ export default function TeacherDashboard() {
   return (
     <div className="teacher-dashboard">
       {/* ============ 1. Welcome Banner Header ============ */}
-      <div className="td-welcome-bar">
+      <div
+        className="td-welcome-bar"
+        style={branding.isSchool ? {
+          borderLeft: `4px solid ${branding.primaryColor}`,
+          background: `linear-gradient(120deg, ${branding.primaryColor}10 0%, ${branding.secondaryColor}08 55%, #ffffff 100%)`,
+        } : undefined}
+      >
         <div className="d-flex flex-wrap align-items-center justify-content-between gap-3">
           <div className="d-flex align-items-center gap-3 min-width-0">
             <div className="td-avatar-lg">
               {avatarUrl ? <img src={avatarUrl} alt={teacherName} /> : initialsOf(teacherName)}
             </div>
             <div className="min-width-0">
+              {branding.isSchool && (
+                <div className="d-flex align-items-center gap-2 mb-1">
+                  <BrandLogo school={branding.school} logoUrl={branding.logoUrl} tile style={{ width: 22, height: 22, borderRadius: 6 }} />
+                  <span className="small fw-semibold text-truncate" style={{ color: branding.primaryColor }}>
+                    {branding.name}
+                  </span>
+                  {branding.slogan ? (
+                    <span className="small text-muted text-truncate d-none d-md-inline">· {branding.slogan}</span>
+                  ) : null}
+                </div>
+              )}
               <h1 className="h3 fw-bold mb-0 text-truncate" style={{ color: '#0b2554' }}>
                 Welcome back, {teacherName}
               </h1>
@@ -249,7 +269,7 @@ export default function TeacherDashboard() {
 
           <div className="td-date-pill no-print">
             <span className="d-inline-flex align-items-center gap-2">
-              <Calendar size={16} style={{ color: '#0b3c7c' }} />
+              <Calendar size={16} style={{ color: branding.primaryColor }} />
               <span className="fw-medium">{dateLabel}</span>
             </span>
             <span style={{ color: '#cbd5e1' }}>|</span>

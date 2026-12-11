@@ -8,6 +8,7 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { useApi } from '../../hooks/useApi.js';
 import { downloadFile } from '../../api/client.js';
 import { EmptyState, ErrorState, PageHeader, Spinner } from '../../components/ui/Basics.jsx';
+import { SchoolIdentityRibbon } from '../../components/brand/SchoolIdentityBanner.jsx';
 import { fmtTimeHHMM, subjectColorClass } from '../../components/timetable/TimetableWorkspaceModals.jsx';
 import { StudentBreadcrumb, StudentHeroBanner, StudentKpiStrip, hexToRgba, useStudentBrand } from '../../components/student/StudentPortalPrimitives.jsx';
 
@@ -300,32 +301,35 @@ export default function MyTimetablePage() {
           {studentStats && <StudentKpiStrip items={studentStats} idPrefix="stt" />}
         </>
       ) : (
-        <PageHeader
-          title={isTeacher ? 'My Teaching Timetable' : 'Class Timetable'}
-          subtitle={
-            isTeacher
-              ? 'Weekly teaching schedule and workload summary across your published classes'
-              : student
-                ? `${student.full_name || `${student.first_name || ''} ${student.last_name || ''}`.trim()} · ${student.classes?.name || 'Class'}${student.sections?.name ? ` (${student.sections.name})` : ''}`
-                : 'Published weekly class schedule'
-          }
-          actions={(
-            <div className="d-flex align-items-center gap-2 flex-wrap">
-              <div className="ttm-segmented">
-                <button type="button" className={`ttm-seg-btn ${viewMode === 'weekly' ? 'active' : ''}`} onClick={() => setViewMode('weekly')}>Weekly View</button>
-                <button type="button" className={`ttm-seg-btn ${viewMode === 'daily' ? 'active' : ''}`} onClick={() => setViewMode('daily')}>Daily View</button>
-              </div>
-              {(isTeacher || ttMeta?.id) && (
-                <button type="button" className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1" onClick={handleExportPdf}>
-                  <Download size={14} /> Export PDF
+        <>
+          <SchoolIdentityRibbon sectionLabel={isTeacher ? 'My Teaching Timetable' : 'Class Timetable'} className="mb-3" />
+          <PageHeader
+            title={isTeacher ? 'My Teaching Timetable' : 'Class Timetable'}
+            subtitle={
+              isTeacher
+                ? 'Weekly teaching schedule and workload summary across your published classes'
+                : student
+                  ? `${student.full_name || `${student.first_name || ''} ${student.last_name || ''}`.trim()} · ${student.classes?.name || 'Class'}${student.sections?.name ? ` (${student.sections.name})` : ''}`
+                  : 'Published weekly class schedule'
+            }
+            actions={(
+              <div className="d-flex align-items-center gap-2 flex-wrap">
+                <div className="ttm-segmented">
+                  <button type="button" className={`ttm-seg-btn ${viewMode === 'weekly' ? 'active' : ''}`} onClick={() => setViewMode('weekly')}>Weekly View</button>
+                  <button type="button" className={`ttm-seg-btn ${viewMode === 'daily' ? 'active' : ''}`} onClick={() => setViewMode('daily')}>Daily View</button>
+                </div>
+                {(isTeacher || ttMeta?.id) && (
+                  <button type="button" className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1" onClick={handleExportPdf}>
+                    <Download size={14} /> Export PDF
+                  </button>
+                )}
+                <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 no-print" onClick={() => window.print()}>
+                  <Printer size={14} /> Print
                 </button>
-              )}
-              <button type="button" className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 no-print" onClick={() => window.print()}>
-                <Printer size={14} /> Print
-              </button>
-            </div>
-          )}
-        />
+              </div>
+            )}
+          />
+        </>
       )}
 
       {/* Parent Multi-Child Switcher */}

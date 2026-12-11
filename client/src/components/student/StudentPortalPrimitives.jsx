@@ -5,12 +5,20 @@
  */
 import { Link } from 'react-router-dom';
 import { Home } from 'lucide-react';
-import { useTenant } from '../../context/TenantContext.jsx';
+import { useSchoolBranding } from '../../utils/schoolBranding.js';
+import BrandLogo from '../brand/BrandLogo.jsx';
 
 export function useStudentBrand() {
-  const { activeColors, branding } = useTenant();
-  const brandColor = activeColors?.primaryColor || '#2563eb';
-  return { brandColor, activeColors, branding };
+  const b = useSchoolBranding();
+  return {
+    brandColor: b.primaryColor || '#2563eb',
+    secondaryColor: b.secondaryColor || '#0a2b5c',
+    accentColor: b.accentColor || '#38bdf8',
+    school: b.school,
+    schoolName: b.name,
+    slogan: b.slogan,
+    logoUrl: b.logoUrl,
+  };
 }
 
 export function hexToRgba(hex, alpha = 1) {
@@ -43,14 +51,23 @@ export function Spark({ idPrefix, color, path }) {
 }
 
 export function StudentBreadcrumb({ current }) {
+  const { school, isSchool, name, logoUrl, primaryColor } = useSchoolBranding();
   return (
-    <div className="ttm-breadcrumb small text-muted no-print mb-1">
-      <Link to="/student" className="text-decoration-none text-muted d-inline-flex align-items-center gap-1">
-        <Home size={13} />
-        <span>Dashboard</span>
-      </Link>
-      <span>›</span>
-      <strong className="text-dark">{current}</strong>
+    <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 no-print mb-1">
+      <div className="ttm-breadcrumb small text-muted">
+        <Link to="/student" className="text-decoration-none text-muted d-inline-flex align-items-center gap-1">
+          <Home size={13} />
+          <span>Dashboard</span>
+        </Link>
+        <span>›</span>
+        <strong className="text-dark">{current}</strong>
+      </div>
+      {isSchool && (
+        <div className="d-inline-flex align-items-center gap-1 px-2 py-1 rounded-pill bg-white border" style={{ fontSize: 11.5 }}>
+          <BrandLogo school={school} logoUrl={logoUrl} tile style={{ width: 18, height: 18, borderRadius: 4 }} />
+          <span className="fw-semibold text-truncate" style={{ color: primaryColor, maxWidth: 180 }}>{name}</span>
+        </div>
+      )}
     </div>
   );
 }

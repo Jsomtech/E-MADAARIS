@@ -11,6 +11,7 @@ import {
 import { useApi } from '../../hooks/useApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { Spinner, ErrorState, EmptyState, money } from '../../components/ui/Basics.jsx';
+import BrandLogo from '../../components/brand/BrandLogo.jsx';
 import {
   DAY_SHORT, DAYS, initials, minuteOfDay, nowMinutes, subjectColor, timeText, todayName,
 } from '../../components/timetable/timetableUtils.js';
@@ -134,7 +135,7 @@ function CardHeaderBar({ icon: Icon, title, to, linkLabel, brandColor }) {
 export default function StudentDashboard() {
   const { t } = useTranslation();
   const { profile } = useAuth();
-  const { brandColor } = useStudentBrand();
+  const { brandColor, secondaryColor, school, schoolName, slogan, logoUrl } = useStudentBrand();
   const { data, loading, error, reload } = useApi('/school/dashboard');
 
   if (loading && !data) return <Spinner label={t('common.loading')} />;
@@ -265,8 +266,12 @@ export default function StudentDashboard() {
           <div className="d-flex align-items-center gap-3 min-width-0">
             <WelcomeAvatar name={name} url={student.photo_url} brandColor={brandColor} />
             <div className="min-width-0">
-              <div className="small fw-semibold mb-1" style={{ color: brandColor }}>
-                {data?.school?.school_name || profile?.school?.school_name || 'Student Portal'}
+              <div className="d-flex align-items-center gap-2 mb-1">
+                <BrandLogo school={school} logoUrl={logoUrl} tile style={{ width: 22, height: 22, borderRadius: 6 }} />
+                <span className="small fw-semibold text-truncate" style={{ color: secondaryColor || brandColor }}>
+                  {data?.school?.school_name || schoolName}
+                </span>
+                {slogan ? <span className="small text-muted text-truncate d-none d-md-inline">· {slogan}</span> : null}
               </div>
               <h1 className="h3 fw-bold mb-1 text-dark">
                 {t('studentDash.welcomeBack', { defaultValue: 'Welcome back, {{name}}!', name })}

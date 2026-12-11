@@ -27,8 +27,21 @@ function workerUrl() {
   // A dev server hands out a different module graph on every restart, so the worker must not keep a
   // copy of the previous one. Production gets no flag and caches the shell exactly as before.
   if (import.meta.env.DEV) params.set('dev', '1');
+  if (typeof window !== 'undefined') params.set('host', window.location.host);
   const query = params.toString();
   return query ? `/sw.js?${query}` : '/sw.js';
+}
+
+export async function clearTenantPwaCache() {
+  try {
+    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_TENANT_CACHE' });
+    }
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter((k) => k.startsWith('emadaaris-')).map((k) => caches.delete(k)));
+    }
+  } catch { /* non-fatal */ }
 }
 
 let registrationPromise = null;

@@ -11,6 +11,7 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { useApi } from '../../hooks/useApi.js';
 import { apiGet, apiPatch, apiPost, downloadFile } from '../../api/client.js';
 import { ErrorState, Spinner } from '../../components/ui/Basics.jsx';
+import { SchoolIdentityRibbon } from '../../components/brand/SchoolIdentityBanner.jsx';
 import { isTeacherOnlyAccount } from '../../components/timetable/teacherTimetable.js';
 import TeacherTimetablePage from './TeacherTimetablePage.jsx';
 import {
@@ -573,6 +574,7 @@ function TimetableManagementWorkspace({ initialPerspective, initialTeacherId } =
 
   return (
     <div className="ttm-page">
+      <SchoolIdentityRibbon sectionLabel="Timetable Management" className="mb-3" />
       {/* Top Page Header + Breadcrumb */}
       <div className="ttm-topbar">
         <div className="ttm-title-wrap">

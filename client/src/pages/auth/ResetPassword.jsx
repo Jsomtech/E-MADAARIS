@@ -6,8 +6,8 @@ import { KeyRound, ShieldCheck, ArrowLeft, Ticket, Eye, EyeOff } from 'lucide-re
 import { apiPost } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { Spinner } from '../../components/ui/Basics.jsx';
-
-const BRAND = '#6027ff';
+import BrandLogo from '../../components/brand/BrandLogo.jsx';
+import { useSchoolBranding } from '../../utils/schoolBranding.js';
 
 /** PKCE password reset: exchange the emailed code for a session, then set a new password. */
 export default function ResetPassword() {
@@ -15,6 +15,7 @@ export default function ResetPassword() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const { adoptSession, profile } = useAuth();
+  const branding = useSchoolBranding();
 
   const code = (params.get('code') || '').trim();
   const [manual, setManual] = useState('');
@@ -86,17 +87,24 @@ export default function ResetPassword() {
       <div className="container">
         <div className="row justify-content-center">
           <div className="col-12 col-md-8 col-lg-6 col-xl-5">
-            <div className="card-soft p-4 p-lg-5">
-              <div className="d-flex align-items-center gap-2 mb-3">
-                <span className="stat-icon" style={{ background: BRAND, color: '#fff' }}><KeyRound size={18} /></span>
-                <div className="fw-bold" style={{ color: '#130c2d' }}>{t('auth.reset')}</div>
+            <div className="card-soft p-4 p-lg-5" style={branding.isSchool ? { borderTop: `4px solid ${branding.primaryColor}` } : undefined}>
+              <div className="d-flex align-items-center gap-3 pb-3 mb-3 border-bottom">
+                <BrandLogo school={branding.school} logoUrl={branding.logoUrl} tile />
+                <div className="min-width-0">
+                  <div className="fw-bold text-truncate" style={{ color: '#130c2d' }}>{branding.name}</div>
+                  <div className="small text-muted d-flex align-items-center gap-1">
+                    <KeyRound size={13} style={{ color: branding.primaryColor }} />
+                    <span>{t('auth.reset')}</span>
+                    {branding.slogan ? <span className="text-truncate"> · {branding.slogan}</span> : null}
+                  </div>
+                </div>
               </div>
 
               {phase === 'need-code' || phase === 'invalid-code' ? (
                 <>
                   <h1 className="h5 fw-bold mb-2">{t('reset.title', { defaultValue: 'Set a new password' })}</h1>
                   <p className="small text-muted">
-                    {t('reset.needCodeBody', { defaultValue: 'Open the reset link on the device you use for E-MADAARIS. It redirects here with a single-use code and the change happens automatically. If your mail client shows the link but does not follow it with the code, copy the code from the end of the link and paste it below.' })}
+                    {t('reset.needCodeBody', { school: branding.shortName, defaultValue: `Open the reset link on the device you use for ${branding.shortName}. It redirects here with a single-use code and the change happens automatically. If your mail client shows the link but does not follow it with the code, copy the code from the end of the link and paste it below.` })}
                   </p>
 
                   {phase === 'invalid-code' ? <div className="alert alert-danger py-2 small">{message}</div> : null}

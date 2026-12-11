@@ -2,12 +2,13 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import { useLocation } from 'react-router-dom';
 import { API_BASE, apiGet } from '../api/client.js';
 import { contrastInkFor, extractLogoPalette } from '../utils/logoPalette.js';
+import { clearTenantPwaCache } from '../services/pwa.js';
 
 const TenantContext = createContext(null);
 
 const PRIVATE_PREFIXES = [
   '/login', '/student/login', '/parent/login', '/teacher/login', '/staff/login', '/admin/login',
-  '/dashboard', '/account', '/notifications', '/super-admin', '/school-admin', '/teacher',
+  '/dashboard', '/account', '/notifications', '/super-admin', '/platform-support', '/school-admin', '/teacher',
   '/student', '/parent', '/finance', '/registrar', '/hr', '/librarian', '/school', '/m/', '/auth/',
 ];
 
@@ -79,6 +80,15 @@ export function TenantProvider({ children }) {
     loadBootstrap();
   }, [loadBootstrap, location.search]);
 
+  useEffect(() => {
+    const onUpdated = () => {
+      clearTenantPwaCache();
+      loadBootstrap();
+    };
+    window.addEventListener('emadaaris:tenant-branding-updated', onUpdated);
+    return () => window.removeEventListener('emadaaris:tenant-branding-updated', onUpdated);
+  }, [loadBootstrap]);
+
   // Automatically extract brand colors from school logo whenever logo_url exists and auto-logo colors are active.
   useEffect(() => {
     let alive = true;
@@ -99,7 +109,31 @@ export function TenantProvider({ children }) {
     return () => { alive = false; };
   }, [tenant?.school?.logo_url, tenant?.school?.id]);
 
-  // Apply school CSS variables, document metadata, favicon, robots & JSON-LD
+  // Compute resolved colors consistently across website, dashboards, CSS variables, and PWA metadata.
+  const activeColors = useMemo(() => {
+    const school = tenant?.school;
+    const theme = tenant?.website?.theme || {};
+    const useAutoLogo = (school?.use_logo_colors ?? theme?.useLogoColors) !== false && Boolean(logoPalette);
+    const primaryColor = useAutoLogo
+      ? logoPalette.primaryColor
+      : (school?.primary_color || theme?.primaryColor || '#0f4ea3');
+    const secondaryColor = useAutoLogo
+      ? logoPalette.secondaryColor
+      : (school?.secondary_color || theme?.secondaryColor || '#0a2b5c');
+    const accentColor = useAutoLogo
+      ? logoPalette.accentColor
+      : (school?.accent_color || theme?.accentColor || '#38bdf8');
+    return {
+      primaryColor,
+      secondaryColor,
+      accentColor,
+      accentInk: contrastInkFor(accentColor),
+      primaryInk: contrastInkFor(primaryColor),
+      fromLogo: useAutoLogo,
+    };
+  }, [tenant?.school, tenant?.website?.theme, logoPalette]);
+
+  // Apply school CSS variables, document metadata, favicon, manifest, theme-color & JSON-LD
   useEffect(() => {
     const root = document.documentElement;
     const isSchoolHost = ['school', 'portal_only', 'maintenance', 'suspended'].includes(tenant?.mode);
@@ -110,42 +144,42 @@ export function TenantProvider({ children }) {
     const isPrivate = PRIVATE_PREFIXES.some((p) => pathname === p || pathname.startsWith(p));
 
     if (isSchoolHost && school) {
-      const useAutoLogo = theme?.useLogoColors !== false && Boolean(logoPalette);
-      const primary = useAutoLogo ? logoPalette.primaryColor : (theme?.primaryColor || '#0f4ea3');
-      const secondary = useAutoLogo ? logoPalette.secondaryColor : (theme?.secondaryColor || '#0a2b5c');
-      const accent = useAutoLogo ? logoPalette.accentColor : (theme?.accentColor || '#38bdf8');
-      const accentInk = contrastInkFor(accent);
-      const primaryInk = contrastInkFor(primary);
-
-      root.style.setProperty('--school-primary', primary);
-      root.style.setProperty('--school-secondary', secondary);
-      root.style.setProperty('--school-accent', accent);
-      root.style.setProperty('--school-accent-ink', accentInk);
-      root.style.setProperty('--school-primary-ink', primaryInk);
+      root.style.setProperty('--school-primary', activeColors.primaryColor);
+      root.style.setProperty('--school-secondary', activeColors.secondaryColor);
+      root.style.setProperty('--school-accent', activeColors.accentColor);
+      root.style.setProperty('--school-accent-ink', activeColors.accentInk);
+      root.style.setProperty('--school-primary-ink', activeColors.primaryInk);
       if (theme?.fontFamily) {
         root.style.setProperty('--school-font', `${theme.fontFamily}, Inter, system-ui, sans-serif`);
       }
 
+      const shortName = school.short_name || school.school_name || 'School Portal';
       const title = isPrivate
-        ? `${school.short_name || school.school_name} Portal`
+        ? `${shortName} Portal`
         : (seo?.title || `${school.school_name} — Official Website`);
       const description = seo?.description || school.description || `${school.school_name} official website and portals.`;
       const origin = school.canonicalOrigin || window.location.origin;
       const canonical = `${origin}${pathname === '/' ? '' : pathname}`;
       const allowIndex = tenant.mode === 'school' && !isPrivate && seo?.indexingEnabled !== false;
+      const iconHref = school.favicon_url || theme?.faviconUrl || school.logo_url || '/favicon.svg';
+      const manifestVersion = encodeURIComponent(
+        [school.id, school.favicon_url || '', school.logo_url || '', activeColors.primaryColor].join(':'),
+      );
 
       document.title = title;
       upsertMeta('name', 'description', description);
       upsertMeta('name', 'robots', allowIndex ? 'index, follow' : 'noindex, nofollow');
+      upsertMeta('name', 'theme-color', activeColors.primaryColor);
+      upsertMeta('name', 'apple-mobile-web-app-title', shortName);
       upsertMeta('property', 'og:type', 'website');
       upsertMeta('property', 'og:title', title);
       upsertMeta('property', 'og:description', description);
       upsertMeta('property', 'og:url', canonical);
       upsertMeta('property', 'og:image', seo?.ogImage || school.banner_url || school.logo_url || '');
       upsertLink('canonical', canonical);
-      if (theme?.faviconUrl || school.logo_url) {
-        upsertLink('icon', theme?.faviconUrl || school.logo_url);
-      }
+      upsertLink('icon', iconHref);
+      upsertLink('apple-touch-icon', school.favicon_url || school.logo_url || '/apple-touch-icon.png');
+      upsertLink('manifest', `/manifest.webmanifest?s=${encodeURIComponent(school.id)}&v=${manifestVersion}`);
 
       if (allowIndex) {
         const contact = tenant?.website?.contact_info || {};
@@ -177,27 +211,16 @@ export function TenantProvider({ children }) {
       root.style.removeProperty('--school-font');
       document.title = 'E-MADAARIS — Smart Multi-Tenant School SaaS';
       upsertMeta('name', 'robots', isPrivate ? 'noindex, nofollow' : 'index, follow');
+      upsertMeta('name', 'theme-color', '#6027ff');
+      upsertMeta('name', 'apple-mobile-web-app-title', 'E-MADAARIS');
       upsertMeta('property', 'og:image', '');
+      upsertLink('icon', '/favicon.svg');
+      upsertLink('apple-touch-icon', '/apple-touch-icon.png');
+      upsertLink('manifest', '/manifest.webmanifest');
       upsertLink('canonical', null);
       upsertJsonLd(null);
     }
-  }, [tenant, location.pathname]);
-
-  const activeColors = useMemo(() => {
-    const theme = tenant?.website?.theme || {};
-    const useAutoLogo = theme?.useLogoColors !== false && Boolean(logoPalette);
-    const primaryColor = useAutoLogo ? logoPalette.primaryColor : (theme?.primaryColor || '#0f4ea3');
-    const secondaryColor = useAutoLogo ? logoPalette.secondaryColor : (theme?.secondaryColor || '#0a2b5c');
-    const accentColor = useAutoLogo ? logoPalette.accentColor : (theme?.accentColor || '#38bdf8');
-    return {
-      primaryColor,
-      secondaryColor,
-      accentColor,
-      accentInk: contrastInkFor(accentColor),
-      primaryInk: contrastInkFor(primaryColor),
-      fromLogo: useAutoLogo,
-    };
-  }, [tenant?.website?.theme, logoPalette]);
+  }, [tenant, activeColors, location.pathname]);
 
   const value = useMemo(() => ({
     tenant,
@@ -220,4 +243,8 @@ export function useTenant() {
   const ctx = useContext(TenantContext);
   if (!ctx) throw new Error('useTenant must be used inside TenantProvider');
   return ctx;
+}
+
+export function useOptionalTenant() {
+  return useContext(TenantContext);
 }

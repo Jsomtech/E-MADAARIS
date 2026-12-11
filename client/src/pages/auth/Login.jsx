@@ -233,7 +233,7 @@ export default function Login({ portalRole = null }) {
   // ── SCHOOL SUBDOMAIN MOCKUP-MATCHED PORTAL LOGIN VIEW ─────────────────────
   if (isSchoolHost && school) {
     const hp = website?.homepage || {};
-    const motto = hp.motto || 'Learn • Excel • Lead';
+    const motto = school.slogan || hp.motto || 'Learn • Excel • Lead';
     const banner = hp.bannerUrl || school.banner_url || '';
     const parentDisabled = capabilities?.parentPortal === false;
 
@@ -360,7 +360,7 @@ export default function Login({ portalRole = null }) {
           </svg>
           <div className="position-relative" style={{ zIndex: 2 }}>
             <div className="fst-italic fw-semibold fs-6" style={{ color: 'var(--school-accent, #38bdf8)' }}>
-              {hp.loginWaveTagline || 'Building a Brighter Future'}
+              {school.slogan || hp.loginWaveTagline || 'Building a Brighter Future'}
             </div>
             <div className="small text-white-50">Together</div>
           </div>

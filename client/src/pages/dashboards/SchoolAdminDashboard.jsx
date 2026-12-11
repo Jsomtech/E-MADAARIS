@@ -12,7 +12,7 @@ import { useApi } from '../../hooks/useApi.js';
 import { apiSweep, sweepFailure } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useTenant } from '../../context/TenantContext.jsx';
-import { extractLogoPalette } from '../../utils/logoPalette.js';
+import { useSchoolBranding } from '../../utils/schoolBranding.js';
 import { getSchoolAccessUrl } from '../../utils/tenantUrl.js';
 import { Modal } from '../../components/ui/Modal.jsx';
 import { EmptyState, ErrorState, Spinner, money } from '../../components/ui/Basics.jsx';
@@ -146,9 +146,9 @@ function TrendSplineChart({ series, primaryColor }) {
 export default function SchoolAdminDashboard() {
   const { t } = useTranslation();
   const { profile } = useAuth();
-  const { website, activeColors } = useTenant();
+  const { website } = useTenant();
+  const branding = useSchoolBranding();
   const { data, loading, error, reload } = useApi('/school/dashboard');
-  const [fallbackPalette, setFallbackPalette] = useState(null);
 
   const [quickOpen, setQuickOpen] = useState(false);
   const quickRef = useRef(null);
@@ -165,17 +165,6 @@ export default function SchoolAdminDashboard() {
   const school = data?.school || profile?.school || {};
   const schoolName = school?.school_name || '';
 
-  useEffect(() => {
-    let alive = true;
-    if (activeColors?.fromLogo || !school?.logo_url) {
-      setFallbackPalette(null);
-      return undefined;
-    }
-    extractLogoPalette(school.logo_url).then((pal) => {
-      if (alive && pal) setFallbackPalette(pal);
-    });
-    return () => { alive = false; };
-  }, [activeColors?.fromLogo, school?.logo_url]);
 
   const clearAllData = async () => {
     setClearing(true);
@@ -260,10 +249,10 @@ export default function SchoolAdminDashboard() {
   const usedStudents = Number(usage.students ?? data?.students ?? 0);
   const usagePct = maxStudents > 0 ? Math.min(100, Math.round((usedStudents / maxStudents) * 100)) : 0;
 
-  const primaryColor = (activeColors?.fromLogo ? activeColors.primaryColor : fallbackPalette?.primaryColor) || activeColors?.primaryColor || '#0f4ea3';
-  const secondaryColor = (activeColors?.fromLogo ? activeColors.secondaryColor : fallbackPalette?.secondaryColor) || activeColors?.secondaryColor || '#0a2b5c';
+  const primaryColor = branding.primaryColor;
+  const secondaryColor = branding.secondaryColor;
   const bannerImg = website?.homepage?.bannerUrl || school?.banner_url || '';
-  const motto = website?.homepage?.loginWaveTagline || website?.homepage?.motto || 'Building a Brighter Future Together';
+  const motto = branding.slogan || website?.homepage?.loginWaveTagline || 'Building a Brighter Future Together';
   const siteUrl = getSchoolAccessUrl(school, '/');
 
   const kpis = [

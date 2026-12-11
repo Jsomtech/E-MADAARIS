@@ -11,14 +11,14 @@
  * network, untouched — a shared staff tablet must not be able to read another school's records out of a
  * cache, and third-party responses are not ours to keep. */
 
-const VERSION = 'emadaaris-v3';
-const SHELL_CACHE = `${VERSION}-shell`;
-const ASSETS_CACHE = `${VERSION}-assets`;
+const HOST_SCOPE = String(self.location.host || 'default').toLowerCase().replace(/[^a-z0-9.-]/g, '_');
+const VERSION = 'emadaaris-v4';
+const SHELL_CACHE = `${VERSION}-${HOST_SCOPE}-shell`;
+const ASSETS_CACHE = `${VERSION}-${HOST_SCOPE}-assets`;
 
 const SHELL_FILES = [
   '/',
   '/index.html',
-  '/manifest.webmanifest',
   '/favicon.svg',
   '/icon-192.png',
   '/icon-512.png',
@@ -98,7 +98,7 @@ if (messaging) {
     const title = notification.title || data.title || 'E-MADAARIS';
     self.registration.showNotification(title, {
       body: notification.body || data.body || '',
-      icon: '/icon-192.png',
+      icon: notification.icon || data.icon || '/icon-192.png',
       badge: '/icon-192.png',
       tag: data.tag || 'emadaaris',
       data: { url: data.url || data.link || '/notifications' },
@@ -125,7 +125,7 @@ self.addEventListener('push', (event) => {
   event.waitUntil((async () => {
     await self.registration.showNotification(message.title || 'E-MADAARIS', {
       body: message.body || '',
-      icon: '/icon-192.png',
+      icon: message.icon || '/icon-192.png',
       badge: '/icon-192.png',
       tag: message.tag || 'emadaaris',
       renotify: Boolean(message.tag),
@@ -167,6 +167,16 @@ self.addEventListener('notificationclick', (event) => {
   })());
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'CLEAR_TENANT_CACHE') {
+    event.waitUntil((async () => {
+      for (const key of await caches.keys()) {
+        if (key.startsWith('emadaaris-')) await caches.delete(key);
+      }
+    })());
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   if (DEV_MODE) return;
   const { request } = event;
@@ -177,6 +187,7 @@ self.addEventListener('fetch', (event) => {
   // is this app's own files, and somebody else's response is not ours to keep or to fail on behalf of.
   if (url.origin !== self.location.origin) return;
   if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return;
+  if (url.pathname === '/manifest.webmanifest' || url.pathname === '/robots.txt' || url.pathname === '/sitemap.xml') return;
 
   if (request.mode === 'navigate') {
     event.respondWith(serveShell(request));

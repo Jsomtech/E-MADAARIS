@@ -14,6 +14,7 @@ import { useApi } from '../../hooks/useApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { EmptyState, ErrorState, Spinner } from '../../components/ui/Basics.jsx';
 import { ConfirmDialog, Modal } from '../../components/ui/Modal.jsx';
+import { SchoolIdentityRibbon } from '../../components/brand/SchoolIdentityBanner.jsx';
 import {
   StudentBreadcrumb,
   StudentHeroBanner,
@@ -880,6 +881,7 @@ export default function AnnouncementsDashboardPage() {
       }}
     >
       {/* ============ 1. Breadcrumb & Hero Banner ============ */}
+      <SchoolIdentityRibbon sectionLabel="Announcements" className="mb-3" />
       <div className="ttm-breadcrumb small text-muted no-print">
         <Link to={profile?.dashboardRoute || '/'} className="text-decoration-none text-muted d-inline-flex align-items-center gap-1">
           <Home size={13} />

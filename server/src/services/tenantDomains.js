@@ -10,6 +10,7 @@ export const SUBDOMAIN_RE = /^[a-z0-9]([a-z0-9-]{1,38}[a-z0-9])?$/;
 const HOSTNAME_RE = /^[a-z0-9.-]{1,253}$/;
 
 export const SCHOOL_SELECT_FULL = 'id, school_name, short_name, subdomain, registration_number, logo_url, banner_url, description, educational_levels, school_type, email, phone, country, region, city, address, status, maintenance_mode, maintenance_message, maintenance_eta, feature_overrides';
+export const SCHOOL_SELECT_WITH_BRANDING = `${SCHOOL_SELECT_FULL}, favicon_url, primary_color, secondary_color, accent_color, slogan`;
 export const SCHOOL_SELECT_LEGACY = 'id, school_name, registration_number, logo_url, school_type, email, phone, country, region, city, address, status';
 
 const tenantCache = new Map();
@@ -23,8 +24,15 @@ export function invalidateTenantCache(key = null) {
     return;
   }
   const needle = String(key).toLowerCase();
-  for (const k of tenantCache.keys()) {
-    if (k.includes(needle)) tenantCache.delete(k);
+  for (const [k, entry] of tenantCache.entries()) {
+    const val = entry?.value;
+    const matchKey = k.toLowerCase().includes(needle);
+    const matchId = val?.school?.id && String(val.school.id).toLowerCase() === needle;
+    const matchSub = val?.school?.subdomain && String(val.school.subdomain).toLowerCase() === needle;
+    const matchDom = Array.isArray(val?.domains) && val.domains.some((d) => String(d.domain || '').toLowerCase().includes(needle));
+    if (matchKey || matchId || matchSub || matchDom) {
+      tenantCache.delete(k);
+    }
   }
   verifiedDomainOrigins.delete(needle);
 }
@@ -119,15 +127,23 @@ export function buildDefaultWebsiteContent(school, settings = null) {
         ? ['Secondary School']
         : ['Primary School', 'Secondary School']);
   const brandColors = settings?.branding || {};
+  const explicitPrimary = school?.primary_color || brandColors.primaryColor || brandColors.primary_color || '';
+  const explicitSecondary = school?.secondary_color || brandColors.secondaryColor || brandColors.secondary_color || '';
+  const explicitAccent = school?.accent_color || brandColors.accentColor || brandColors.accent_color || '';
+  const useLogoColors = brandColors.useLogoColors !== undefined
+    ? Boolean(brandColors.useLogoColors)
+    : !(explicitPrimary || explicitSecondary);
+  const resolvedSlogan = school?.slogan || brandColors.slogan || brandColors.motto || 'Learn • Excel • Lead';
+  const resolvedFavicon = school?.favicon_url || brandColors.faviconUrl || brandColors.favicon_url || school?.logo_url || '';
 
   return {
     theme: {
-      primaryColor: brandColors.primaryColor || '#0f4ea3',
-      secondaryColor: brandColors.secondaryColor || '#0a2b5c',
-      accentColor: brandColors.accentColor || '#38bdf8',
-      useLogoColors: brandColors.useLogoColors !== false,
+      primaryColor: explicitPrimary || '#0f4ea3',
+      secondaryColor: explicitSecondary || '#0a2b5c',
+      accentColor: explicitAccent || '#38bdf8',
+      useLogoColors,
       fontFamily: brandColors.fontFamily || 'Inter',
-      faviconUrl: brandColors.faviconUrl || school?.logo_url || '',
+      faviconUrl: resolvedFavicon,
       footerText: brandColors.footerText || `© ${new Date().getFullYear()} ${name}. All rights reserved.`,
       showPoweredBy: brandColors.showPoweredBy !== false,
     },
@@ -147,7 +163,7 @@ export function buildDefaultWebsiteContent(school, settings = null) {
       showPortals: true,
     },
     homepage: {
-      motto: 'Learn • Excel • Lead',
+      motto: resolvedSlogan,
       welcomeBadge: 'Quality Education for a Better Future',
       headline: `Welcome to ${name}`,
       intro: school?.description || 'Empowering students with knowledge, skills and values to build a brighter tomorrow.',
@@ -203,15 +219,22 @@ export function buildDefaultWebsiteContent(school, settings = null) {
   };
 }
 
-/** Ensures a school query still works cleanly if migration 0033 has not been executed yet. */
+/** Ensures a school query still works cleanly if migration 0033 or 0034 has not been executed yet. */
 export async function fetchSchoolSafe(supabase, column, value) {
-  const full = await supabase.from('schools').select(SCHOOL_SELECT_FULL).eq(column, value).maybeSingle();
-  if (!full.error) return { data: full.data, schemaReady: true };
-  if (!/could not find|does not exist|schema cache|unknown column/i.test(full.error.message || '')) {
-    return { data: null, error: full.error, schemaReady: true };
+  const branded = await supabase.from('schools').select(SCHOOL_SELECT_WITH_BRANDING).eq(column, value).maybeSingle();
+  if (!branded.error) return { data: branded.data, schemaReady: true, brandingReady: true };
+  if (!/could not find|does not exist|schema cache|unknown column/i.test(branded.error.message || '')) {
+    return { data: null, error: branded.error, schemaReady: true, brandingReady: true };
   }
+
+  const full = await supabase.from('schools').select(SCHOOL_SELECT_FULL).eq(column, value).maybeSingle();
+  if (!full.error) return { data: full.data, schemaReady: true, brandingReady: false };
+  if (!/could not find|does not exist|schema cache|unknown column/i.test(full.error.message || '')) {
+    return { data: null, error: full.error, schemaReady: true, brandingReady: false };
+  }
+
   const legacy = await supabase.from('schools').select(SCHOOL_SELECT_LEGACY).eq(column, value).maybeSingle();
-  return { data: legacy.data, error: legacy.error, schemaReady: false };
+  return { data: legacy.data, error: legacy.error, schemaReady: false, brandingReady: false };
 }
 
 /** Merges subscription plan features with per-school feature_overrides (overrides always win). */

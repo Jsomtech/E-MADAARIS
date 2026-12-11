@@ -15,6 +15,7 @@ import { apiPost } from '../../api/client.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { Badge, EmptyState, PageHeader, Spinner, StatusBadge, dateOnly, dateTime } from '../../components/ui/Basics.jsx';
+import { SchoolIdentityRibbon } from '../../components/brand/SchoolIdentityBanner.jsx';
 import { Modal } from '../../components/ui/Modal.jsx';
 import DataTable from '../../components/ui/DataTable.jsx';
 import EntityPage from '../../components/EntityPage.jsx';
@@ -227,6 +228,7 @@ function AdminExaminationsPage({ query = {} }) {
 
   return (
     <>
+      <SchoolIdentityRibbon sectionLabel={t('modules.examinations', { defaultValue: 'Examinations' })} className="mb-3" />
       <PageHeader
         title={t('modules.examinations', { defaultValue: 'Examinations' })}
         subtitle={t('modules.examinationsHint', { defaultValue: 'Configure the examination, its class/section/subject scopes, assessment components, grading scale and submission deadline in one place.' })}

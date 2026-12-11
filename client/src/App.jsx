@@ -7,6 +7,8 @@ import SchoolSiteLayout from './components/layout/SchoolSiteLayout.jsx';
 import RoleLayout from './components/layout/RoleLayout.jsx';
 import { RequireAuth, RequirePlatform, RequireSchool } from './components/RouteGuards.jsx';
 import { Spinner } from './components/ui/Basics.jsx';
+import BrandLogo from './components/brand/BrandLogo.jsx';
+import { useSchoolBranding } from './utils/schoolBranding.js';
 import ModulePage from './pages/ModulePage.jsx';
 import SchoolSectionPage from './pages/school/SchoolSectionPage.jsx';
 import PlatformSectionPage from './pages/platform/PlatformSectionPage.jsx';
@@ -79,6 +81,42 @@ function StaffRoleDashboard() {
   return Page ? <Page /> : <NotFound />;
 }
 
+function BrandedSplash({ school = null }) {
+  const name = school?.school_name || 'E-MADAARIS';
+  const slogan = school?.slogan || '';
+  return (
+    <div className="min-vh-100 d-flex flex-column align-items-center justify-content-center p-4 text-center">
+      <div className="mb-3">
+        <BrandLogo school={school} tile />
+      </div>
+      <div className="fw-bold text-dark mb-1">{name}</div>
+      {slogan ? <div className="small text-muted mb-2">{slogan}</div> : null}
+      <Spinner label="Loading workspace…" />
+    </div>
+  );
+}
+
+/** Keeps document title, favicon, theme-color, and CSS brand variables synchronized for signed-in school accounts. */
+function AuthenticatedBrandSync() {
+  const branding = useSchoolBranding();
+  const titleName = branding.shortName;
+  if (typeof document !== 'undefined' && branding.isSchool && branding.school) {
+    const root = document.documentElement;
+    root.style.setProperty('--school-primary', branding.primaryColor);
+    root.style.setProperty('--school-secondary', branding.secondaryColor);
+    root.style.setProperty('--school-accent', branding.accentColor);
+    root.style.setProperty('--school-primary-ink', branding.primaryInk);
+    root.style.setProperty('--school-accent-ink', branding.accentInk);
+    const metaTheme = document.head.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', branding.primaryColor);
+    const appleTitle = document.head.querySelector('meta[name="apple-mobile-web-app-title"]');
+    if (appleTitle) appleTitle.setAttribute('content', titleName);
+    const iconLink = document.head.querySelector('link[rel="icon"]');
+    if (iconLink && branding.faviconUrl) iconLink.setAttribute('href', branding.faviconUrl);
+  }
+  return null;
+}
+
 export default function App() {
   const { profile } = useAuth();
   const { mode: tenantMode, loading: tenantLoading, school } = useTenant();
@@ -87,12 +125,12 @@ export default function App() {
   const sessionScope = `${tenantMode}:${school?.id || 'platform'}:${profile?.school?.id || 'anon'}:${profile?.userId || profile?.email || ''}`;
 
   if (tenantLoading) {
-    return <div className="min-vh-100 d-flex align-items-center justify-content-center"><Spinner /></div>;
+    return <BrandedSplash school={school || profile?.school} />;
   }
 
   if (tenantMode === 'unknown' || tenantMode === 'reserved') {
     return (
-      <Suspense fallback={<div className="p-5 text-center"><Spinner /></div>}>
+      <Suspense fallback={<BrandedSplash />}>
         <TenantNotFound />
       </Suspense>
     );
@@ -100,14 +138,15 @@ export default function App() {
 
   if (tenantMode === 'maintenance' || tenantMode === 'suspended') {
     return (
-      <Suspense fallback={<div className="p-5 text-center"><Spinner /></div>}>
+      <Suspense fallback={<BrandedSplash school={school} />}>
         <SchoolMaintenance />
       </Suspense>
     );
   }
 
   return (
-    <Suspense key={sessionScope} fallback={<div className="p-5 text-center"><Spinner /></div>}>
+    <Suspense key={sessionScope} fallback={<BrandedSplash school={school || profile?.school} />}>
+      <AuthenticatedBrandSync />
       <Routes>
         {tenantMode === 'school' ? (
           <>

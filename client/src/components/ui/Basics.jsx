@@ -1,11 +1,14 @@
 import { Loader2, Inbox, AlertTriangle } from 'lucide-react';
 import clsx from 'clsx';
+import { useOptionalTenant } from '../../context/TenantContext.jsx';
 
 export function Spinner({ label }) {
+  const tenant = useOptionalTenant();
+  const accent = tenant?.activeColors?.primaryColor || undefined;
   return (
     <div className="d-flex align-items-center justify-content-center gap-2 text-muted py-4" style={{ fontSize: '.85rem' }}>
-      <Loader2 size={18} className="animate-spin" />
-      {label || 'Loading…'}
+      <Loader2 size={18} className="animate-spin" style={accent ? { color: accent } : undefined} />
+      <span>{label || (tenant?.school?.school_name ? `Loading ${tenant.school.school_name}…` : 'Loading…')}</span>
     </div>
   );
 }
@@ -21,14 +24,26 @@ export function EmptyState({ title = 'No records found', hint, icon: Icon = Inbo
 }
 
 export function ErrorState({ error, onRetry }) {
+  const tenant = useOptionalTenant();
+  const schoolName = tenant?.school?.school_name || '';
+  const accent = tenant?.activeColors?.primaryColor || '';
   return (
-    <div className="state-alert">
-      <AlertTriangle size={18} className="mt-1 flex-shrink-0" />
+    <div className="state-alert" style={accent ? { borderLeft: `4px solid ${accent}` } : undefined}>
+      <AlertTriangle size={18} className="mt-1 flex-shrink-0" style={accent ? { color: accent } : undefined} />
       <div className="flex-grow-1">
-        <div className="fw-semibold">Request failed</div>
+        <div className="fw-semibold">{schoolName ? `${schoolName} · Request failed` : 'Request failed'}</div>
         <div className="small">{String(error?.message || error)}</div>
       </div>
-      {onRetry && <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onRetry}>Retry</button>}
+      {onRetry && (
+        <button
+          type="button"
+          className="btn btn-sm btn-outline-secondary"
+          style={accent ? { borderColor: accent, color: accent } : undefined}
+          onClick={onRetry}
+        >
+          Retry
+        </button>
+      )}
     </div>
   );
 }

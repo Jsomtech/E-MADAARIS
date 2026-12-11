@@ -24,6 +24,12 @@ export function requireSuperAdmin(req, res, next) {
 export function checkTenantOperationalState(auth) {
   if (!auth || auth.type !== 'school' || !auth.school) return null;
   const s = auth.school.status;
+  if (s === 'pending_approval') {
+    return { status: 403, error: 'School account is pending approval and not yet active.' };
+  }
+  if (s === 'expired') {
+    return { status: 403, error: 'School subscription has expired. Contact your administrator.' };
+  }
   if (s === 'suspended' || s === 'archived' || s === 'cancelled') {
     return { status: 403, error: 'School account is suspended or inactive' };
   }

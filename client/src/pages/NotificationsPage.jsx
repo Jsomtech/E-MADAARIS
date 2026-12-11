@@ -35,6 +35,7 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { humanize } from '../config/resources.jsx';
 import { EmptyState, ErrorState, Spinner } from '../components/ui/Basics.jsx';
 import { Modal } from '../components/ui/Modal.jsx';
+import { SchoolIdentityRibbon } from '../components/brand/SchoolIdentityBanner.jsx';
 import { hexToRgba, useStudentBrand } from '../components/student/StudentPortalPrimitives.jsx';
 
 const DEFAULT_PAGE_SIZE = 6;
@@ -380,6 +381,7 @@ export default function NotificationsPage() {
       } : undefined}
     >
       {/* ============ 1. Breadcrumb & Hero Banner ============ */}
+      <SchoolIdentityRibbon sectionLabel={t('common.notifications', { defaultValue: 'Notifications' })} className="mb-3" />
       <div className="ttm-breadcrumb small text-muted no-print">
         <Link to={isStudentView ? '/student' : (profile?.dashboardRoute || '/dashboard')} className="text-decoration-none text-muted d-inline-flex align-items-center gap-1">
           <Home size={13} />

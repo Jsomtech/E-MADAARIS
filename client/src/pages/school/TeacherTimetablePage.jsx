@@ -13,6 +13,7 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { useApi } from '../../hooks/useApi.js';
 import { downloadFile } from '../../api/client.js';
 import { Spinner, ErrorState, EmptyState } from '../../components/ui/Basics.jsx';
+import { OfficialReportCardHeader, SchoolIdentityRibbon } from '../../components/brand/SchoolIdentityBanner.jsx';
 import {
   normDay, dayShort, todayNameTz, todayISOTz, schoolWeekWindow,
 } from '../../components/timetable/teacherTimetable.js';
@@ -83,10 +84,14 @@ export default function TeacherTimetablePage() {
 
   return (
     <div className="teacher-timetable-page">
+      <SchoolIdentityRibbon sectionLabel="Teaching Timetable" className="mb-3" />
       {/* Print-only header */}
       <div className="d-none d-print-block mb-3">
-        <h1 className="h4">My Teaching Timetable</h1>
-        <p className="small text-muted">{teacherName}{data?.academic_year?.name ? ` · ${data.academic_year.name}` : ''} · Week {week.label}</p>
+        <OfficialReportCardHeader
+          title="My Teaching Timetable"
+          statusText={data?.academic_year?.name || ''}
+        />
+        <p className="small text-muted">{teacherName} · Week {week.label}</p>
       </div>
 
       {/* ============ Page header ============ */}

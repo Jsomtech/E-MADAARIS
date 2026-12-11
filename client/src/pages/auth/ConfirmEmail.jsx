@@ -4,13 +4,14 @@ import { useTranslation } from 'react-i18next';
 import { BadgeCheck, Mail, ShieldAlert, Ticket, ArrowLeft } from 'lucide-react';
 import { apiPost } from '../../api/client.js';
 import { Spinner } from '../../components/ui/Basics.jsx';
-
-const BRAND = '#6027ff';
+import BrandLogo from '../../components/brand/BrandLogo.jsx';
+import { useSchoolBranding } from '../../utils/schoolBranding.js';
 
 /** Email confirmation for a newly created account: redeems the signed token from the confirmation mail. */
 export default function ConfirmEmail() {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
+  const branding = useSchoolBranding();
 
   const token = (params.get('token') || '').trim();
   const [manual, setManual] = useState('');
@@ -51,10 +52,17 @@ export default function ConfirmEmail() {
       <div className="container">
         <div className="row justify-content-center">
           <div className="col-12 col-md-8 col-lg-6 col-xl-5">
-            <div className="card-soft p-4 p-lg-5">
-              <div className="d-flex align-items-center gap-2 mb-3">
-                <span className="stat-icon" style={{ background: BRAND, color: '#fff' }}><BadgeCheck size={18} /></span>
-                <div className="fw-bold" style={{ color: '#130c2d' }}>{t('auth.confirmEmail', { defaultValue: 'Confirm your email' })}</div>
+            <div className="card-soft p-4 p-lg-5" style={branding.isSchool ? { borderTop: `4px solid ${branding.primaryColor}` } : undefined}>
+              <div className="d-flex align-items-center gap-3 pb-3 mb-3 border-bottom">
+                <BrandLogo school={branding.school} logoUrl={branding.logoUrl} tile />
+                <div className="min-width-0">
+                  <div className="fw-bold text-truncate" style={{ color: '#130c2d' }}>{branding.name}</div>
+                  <div className="small text-muted d-flex align-items-center gap-1">
+                    <BadgeCheck size={13} style={{ color: branding.primaryColor }} />
+                    <span>{t('auth.confirmEmail', { defaultValue: 'Confirm your email' })}</span>
+                    {branding.slogan ? <span className="text-truncate"> · {branding.slogan}</span> : null}
+                  </div>
+                </div>
               </div>
 
               {phase === 'confirmed' ? (

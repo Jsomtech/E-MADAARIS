@@ -285,3 +285,22 @@ export async function publicAnnouncementColumns() {
   }
   return true;
 }
+
+/**
+ * Migration 0034 adds favicon_url, primary_color, secondary_color, accent_color, and slogan
+ * directly on `schools`. Never caches false permanently so running 0034 unlocks columns live.
+ */
+let schoolBrandingCols = null;
+
+export async function schoolBrandingColumns() {
+  if (schoolBrandingCols === true) return true;
+  const { error } = await requireDb()
+    .from('schools')
+    .select('id, favicon_url, primary_color, secondary_color, accent_color, slogan')
+    .limit(1);
+  if (!error) { schoolBrandingCols = true; return true; }
+  if (/could not find|does not exist|schema cache|unknown column/i.test(error.message || '')) {
+    return false;
+  }
+  return true;
+}

@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useApi } from '../../hooks/useApi.js';
 import { EmptyState, ErrorState, Spinner, dateOnly } from '../../components/ui/Basics.jsx';
+import { SchoolIdentityRibbon } from '../../components/brand/SchoolIdentityBanner.jsx';
 import { Modal } from '../../components/ui/Modal.jsx';
 
 const SUBMITTED_STATES = new Set(['submitted', 'under_review', 'resubmitted']);
@@ -98,6 +99,7 @@ export default function TeacherExaminationsPage() {
 
   return (
     <div className="teacher-dashboard">
+      <SchoolIdentityRibbon sectionLabel="Examinations & Marks" className="mb-3" />
       {/* ============ 1. Breadcrumb & Lavender Hero Banner ============ */}
       <div className="ttm-breadcrumb small text-muted no-print">
         <Link to="/teacher" className="text-decoration-none text-muted">Dashboard</Link>

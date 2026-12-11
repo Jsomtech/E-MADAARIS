@@ -8,6 +8,7 @@ import { apiGet } from '../../api/client.js';
 import { useApi } from '../../hooks/useApi.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { EmptyState, PageHeader, Spinner } from '../../components/ui/Basics.jsx';
+import { OfficialReportCardHeader } from '../../components/brand/SchoolIdentityBanner.jsx';
 import StudentReportCardView from '../../components/student/StudentReportCardView.jsx';
 
 const pct = (obtained, maximum) => (Number(maximum) > 0 ? Math.round((Number(obtained) / Number(maximum)) * 1000) / 10 : null);
@@ -212,16 +213,10 @@ export default function ReportCardPage({ query = {} }) {
         </div>
       ) : card ? (
         <div className="card-soft rc-print p-4">
-          <div className="d-flex justify-content-between align-items-start border-bottom pb-3 mb-3">
-            <div>
-              <div className="h5 mb-0 fw-bold">{profile?.school?.school_name || t('brand.name', { defaultValue: 'E-MADAARIS' })}</div>
-              <div className="small text-muted">{profile?.school?.motto || profile?.school?.address || ''}</div>
-            </div>
-            <div className="text-end">
-              <div className="fw-semibold">{t('modules.reportCardTitle', { defaultValue: 'Report card' })}</div>
-              <div className="small text-muted">{card.examination?.status ? String(card.examination.status).toUpperCase() : ''}</div>
-            </div>
-          </div>
+          <OfficialReportCardHeader
+            title={t('modules.reportCardTitle', { defaultValue: 'Report card' })}
+            statusText={card.examination?.status ? String(card.examination.status).toUpperCase() : ''}
+          />
 
           <div className="row g-2 mb-3 small">
             <div className="col-6 col-md-3">

@@ -6,8 +6,8 @@ import { KeyRound, Mail, ShieldCheck, Ticket, ArrowLeft, UserPlus } from 'lucide
 import { apiPost } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { Spinner } from '../../components/ui/Basics.jsx';
-
-const BRAND = '#6027ff';
+import BrandLogo from '../../components/brand/BrandLogo.jsx';
+import { useSchoolBranding } from '../../utils/schoolBranding.js';
 
 /** Invitation acceptance: redeems the emailed token, adopts the session and captures a password. */
 export default function AcceptInvite() {
@@ -15,6 +15,7 @@ export default function AcceptInvite() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const { adoptSession, profile } = useAuth();
+  const branding = useSchoolBranding();
 
   const token = (params.get('token') || '').trim();
   const [manual, setManual] = useState('');
@@ -70,7 +71,7 @@ export default function AcceptInvite() {
     setSaving(true);
     try {
       await apiPost('/auth/update-password', { password });
-      toast.success(t('invite.passwordSet', { defaultValue: 'Password saved. Welcome to E-MADAARIS.' }));
+      toast.success(t('invite.passwordSet', { school: branding.shortName, defaultValue: `Password saved. Welcome to ${branding.shortName}.` }));
       setPhase('done');
       setTimeout(() => navigate(profile?.dashboardRoute || '/dashboard', { replace: true }), 900);
     } catch (error) {
@@ -86,10 +87,17 @@ export default function AcceptInvite() {
       <div className="container">
         <div className="row justify-content-center">
           <div className="col-12 col-md-8 col-lg-6 col-xl-5">
-            <div className="card-soft p-4 p-lg-5">
-              <div className="d-flex align-items-center gap-2 mb-3">
-                <span className="stat-icon" style={{ background: BRAND, color: '#fff' }}><UserPlus size={18} /></span>
-                <div className="fw-bold" style={{ color: '#130c2d' }}>{t('auth.acceptInvite')}</div>
+            <div className="card-soft p-4 p-lg-5" style={branding.isSchool ? { borderTop: `4px solid ${branding.primaryColor}` } : undefined}>
+              <div className="d-flex align-items-center gap-3 pb-3 mb-3 border-bottom">
+                <BrandLogo school={branding.school} logoUrl={branding.logoUrl} tile />
+                <div className="min-width-0">
+                  <div className="fw-bold text-truncate" style={{ color: '#130c2d' }}>{branding.name}</div>
+                  <div className="small text-muted d-flex align-items-center gap-1">
+                    <UserPlus size={13} style={{ color: branding.primaryColor }} />
+                    <span>{t('auth.acceptInvite')}</span>
+                    {branding.slogan ? <span className="text-truncate"> · {branding.slogan}</span> : null}
+                  </div>
+                </div>
               </div>
 
               {/* ── token needed / token rejected ── */}

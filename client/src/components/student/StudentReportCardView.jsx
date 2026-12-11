@@ -15,6 +15,7 @@ import {
   StudentBreadcrumb, StudentHeroBanner, StudentKpiStrip, StudentProgressDonut,
   hexToRgba, useStudentBrand,
 } from './StudentPortalPrimitives.jsx';
+import { OfficialReportCardHeader } from '../brand/SchoolIdentityBanner.jsx';
 
 const pct = (obtained, maximum) => (Number(maximum) > 0 ? Math.round((Number(obtained) / Number(maximum)) * 1000) / 10 : null);
 
@@ -296,16 +297,10 @@ export default function StudentReportCardView({ query = {} }) {
 
           {/* Official Printable Report Card Transcript */}
           <div className="bg-white rounded-4 border rc-print p-4 shadow-xs">
-            <div className="d-flex justify-content-between align-items-start border-bottom pb-3 mb-3">
-              <div>
-                <div className="h5 mb-0 fw-bold">{profile?.school?.school_name || 'E-MADAARIS'}</div>
-                <div className="small text-muted">{profile?.school?.motto || profile?.school?.address || ''}</div>
-              </div>
-              <div className="text-end">
-                <div className="fw-bold" style={{ color: brandColor }}>{t('modules.reportCardTitle', { defaultValue: 'OFFICIAL REPORT CARD' })}</div>
-                <div className="small text-muted text-uppercase">{card.examination?.status || ''}</div>
-              </div>
-            </div>
+            <OfficialReportCardHeader
+              title={t('modules.reportCardTitle', { defaultValue: 'OFFICIAL REPORT CARD' })}
+              statusText={card.examination?.status ? String(card.examination.status).toUpperCase() : ''}
+            />
 
             <div className="row g-2 mb-3 small">
               <div className="col-6 col-md-3">

@@ -7,4 +7,15 @@ export function sniffImage(buffer) {
   return null;
 }
 
+/** Favicon uploads permit PNG/JPG/WebP plus standard binary .ico icons (blocking untrusted SVG scripts). */
+export function sniffFavicon(buffer) {
+  const img = sniffImage(buffer);
+  if (img) return img;
+  if (buffer && buffer.length >= 6 && buffer[0] === 0x00 && buffer[1] === 0x00 && buffer[2] === 0x01 && buffer[3] === 0x00) {
+    return 'ico';
+  }
+  return null;
+}
+
 export const IMAGE_MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+export const FAVICON_MIME = { ...IMAGE_MIME, ico: 'image/x-icon' };

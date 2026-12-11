@@ -5,7 +5,10 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
-    proxy: { '/api': { target: 'http://localhost:4000', changeOrigin: true, xfwd: true } },
+    proxy: {
+      '/api': { target: 'http://localhost:4000', changeOrigin: true, xfwd: true },
+      '/manifest.webmanifest': { target: 'http://localhost:4000', changeOrigin: true, xfwd: true },
+    },
   },
   build: { outDir: 'dist', sourcemap: false, chunkSizeWarningLimit: 900 },
 });
