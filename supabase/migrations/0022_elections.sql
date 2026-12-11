@@ -230,12 +230,21 @@ begin
     limit 1;
   if v_student_id is null then return jsonb_build_object('ok', false, 'error', 'not_eligible'); end if;
 
-  -- A complete ballot answers every seat exactly once — no skipping the vice-president and no
-  -- second vote for president.
-  select count(*) into v_required from election_positions where election_id = p_election_id;
+  -- Every seat that actually has >= 1 approved, published candidate must be answered once.
+  -- Positions with zero published candidates cannot be chosen and must not block voters.
+  select count(*) into v_required
+    from election_positions p
+   where p.election_id = p_election_id
+     and exists (
+       select 1 from election_candidates c
+        where c.election_id = p_election_id
+          and c.position_id = p.id
+          and c.application_status = 'approved'
+          and c.is_published
+     );
   select count(*), count(distinct (e->>'position_id')) into v_answered, v_distinct
     from jsonb_array_elements(p_selections) e;
-  if v_answered <> v_required or v_distinct <> v_answered then
+  if v_required < 1 or v_answered <> v_required or v_distinct <> v_answered then
     return jsonb_build_object('ok', false, 'error', 'incomplete_ballot',
       'positions_required', v_required, 'positions_answered', v_distinct);
   end if;

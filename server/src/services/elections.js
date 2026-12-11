@@ -262,6 +262,59 @@ export async function electionsEnabled(supabase, schoolId) {
   return config.enabled !== false;
 }
 
+/**
+ * Validates learner ballot selections strictly against positions that actually have published
+ * standing candidates, enforcing one selection per contested seat and rejecting bogus swaps.
+ */
+export function validateContestableSelections({ positions = [], publishedCandidates = [], selections = [] }) {
+  if (!Array.isArray(selections) || !selections.length) {
+    return { ok: false, error: 'incomplete_ballot' };
+  }
+  const standingById = new Map(
+    (publishedCandidates || [])
+      .filter((c) => c.application_status === 'approved' && c.is_published)
+      .map((c) => [c.id, c]),
+  );
+  const contestablePositions = new Set(
+    (positions || [])
+      .filter((p) => (publishedCandidates || []).some(
+        (c) => c.position_id === p.id && c.application_status === 'approved' && c.is_published,
+      ))
+      .map((p) => p.id),
+  );
+  const validPositionIds = new Set((positions || []).map((p) => p.id));
+
+  if (!contestablePositions.size) {
+    return { ok: false, error: 'incomplete_ballot' };
+  }
+
+  const seenPositions = new Set();
+  for (const sel of selections) {
+    if (!validPositionIds.has(sel.position_id)) {
+      return { ok: false, error: 'unknown_position' };
+    }
+    if (seenPositions.has(sel.position_id)) {
+      return { ok: false, error: 'incomplete_ballot' };
+    }
+    seenPositions.add(sel.position_id);
+
+    const cand = standingById.get(sel.candidate_id);
+    if (!cand || cand.position_id !== sel.position_id) {
+      return { ok: false, error: 'candidate_not_standing' };
+    }
+  }
+
+  if (seenPositions.size !== contestablePositions.size) {
+    return { ok: false, error: 'incomplete_ballot' };
+  }
+  for (const pid of contestablePositions) {
+    if (!seenPositions.has(pid)) {
+      return { ok: false, error: 'incomplete_ballot' };
+    }
+  }
+  return { ok: true, positionsAnswered: seenPositions.size };
+}
+
 /** Plain sentences for the verdicts election_cast_ballot() can return. */
 export const BALLOT_MESSAGES = {
   not_found: ['Election not found', 404],
@@ -270,7 +323,7 @@ export const BALLOT_MESSAGES = {
   cancelled: ['This election was cancelled, so no ballot can be accepted.', 409],
   ended: ['Voting has officially ended. The election submission period is now closed. You can view the election results.', 410],
   not_eligible: ['Your account is not linked to an active learner in this school, so you cannot vote.', 403],
-  incomplete_ballot: ['Answer every seat on the ballot before confirming.', 422],
+  incomplete_ballot: ['Answer every open seat with candidates on the ballot before confirming.', 422],
   bad_selection: ['The ballot names candidates this election does not run.', 422],
   unknown_position: ['The ballot names a position this election does not run.', 422],
   candidate_not_standing: ['One of the candidates you picked does not stand for that position, or is not published.', 422],

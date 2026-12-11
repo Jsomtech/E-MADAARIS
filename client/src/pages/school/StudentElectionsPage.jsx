@@ -107,15 +107,42 @@ export default function StudentElectionsPage() {
     rows: candidates.filter((c) => c.position_id === position.id),
   })), [positions, candidates]);
 
-  const answered = positions.filter((p) => selected[p.id]).length;
-  const complete = answered === positions.length && positions.length > 0;
+  const contestablePositions = useMemo(
+    () => byPosition.filter((g) => g.rows.length > 0).map((g) => g.position),
+    [byPosition],
+  );
+  const emptyPositionsCount = positions.length - contestablePositions.length;
+
+  const answered = contestablePositions.filter((p) => Boolean(selected[p.id])).length;
+  const complete = contestablePositions.length > 0 && answered === contestablePositions.length;
+
+  const toggleSelection = (positionId, candidateId) => {
+    setSelected((prev) => {
+      if (prev[positionId] === candidateId) {
+        const next = { ...prev };
+        delete next[positionId];
+        return next;
+      }
+      return { ...prev, [positionId]: candidateId };
+    });
+  };
+
+  const clearSelectionForPosition = (positionId) => {
+    setSelected((prev) => {
+      if (!prev[positionId]) return prev;
+      const next = { ...prev };
+      delete next[positionId];
+      return next;
+    });
+  };
 
   const cast = async () => {
     setBusy(true);
     try {
-      const res = await apiPost(`/school/elections/${election.id}/ballot`, {
-        selections: positions.map((p) => ({ position_id: p.id, candidate_id: selected[p.id] })),
-      });
+      const selections = contestablePositions
+        .filter((p) => Boolean(selected[p.id]))
+        .map((p) => ({ position_id: p.id, candidate_id: selected[p.id] }));
+      const res = await apiPost(`/school/elections/${election.id}/ballot`, { selections });
       const receipt = res?.data || {};
       setSealed({ student_id: myBallot?.student_id || null, has_voted: true, submitted_at: receipt.submitted_at || new Date().toISOString() });
       setReviewOpen(false);
@@ -190,7 +217,7 @@ export default function StudentElectionsPage() {
     {
       label: t('elections.ballotState', { defaultValue: 'My Ballot Status' }),
       value: hasVoted ? 'Sealed' : isOpen ? 'Open' : ended ? 'Closed' : 'Upcoming',
-      sub: hasVoted ? 'Vote recorded' : isOpen ? `${answered}/${positions.length} picked` : election.status,
+      sub: hasVoted ? 'Vote recorded' : isOpen ? `${answered}/${contestablePositions.length} picked` : election.status,
       icon: hasVoted ? CheckCircle2 : Vote,
       color: hasVoted ? '#16a34a' : brandColor,
       tint: hasVoted ? '#ecfdf5' : hexToRgba(brandColor, 0.08),
@@ -393,9 +420,22 @@ export default function StudentElectionsPage() {
                   <Trophy size={18} style={{ color: '#d97706' }} />
                   <h2 className="h6 fw-bold mb-0 text-dark">{position.position_name}</h2>
                 </div>
-                <span className="badge rounded-pill bg-light text-dark border">
-                  {rows.length} candidate{rows.length === 1 ? '' : 's'}
-                </span>
+                <div className="d-flex align-items-center gap-2">
+                  {canVote && selected[position.id] && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline-secondary rounded-pill py-0 px-2"
+                      style={{ fontSize: 11.5 }}
+                      onClick={() => clearSelectionForPosition(position.id)}
+                    >
+                      <X size={12} className="me-1" />
+                      Unselect
+                    </button>
+                  )}
+                  <span className="badge rounded-pill bg-light text-dark border">
+                    {rows.length} candidate{rows.length === 1 ? '' : 's'}
+                  </span>
+                </div>
               </div>
 
               {rows.length === 0 ? (
@@ -410,8 +450,8 @@ export default function StudentElectionsPage() {
                         <div
                           role={canVote ? 'button' : undefined}
                           tabIndex={canVote ? 0 : -1}
-                          onKeyDown={(e) => { if (canVote && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setSelected((c) => ({ ...c, [position.id]: row.id })); } }}
-                          onClick={canVote ? () => setSelected((c) => ({ ...c, [position.id]: row.id })) : undefined}
+                          onKeyDown={(e) => { if (canVote && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleSelection(position.id, row.id); } }}
+                          onClick={canVote ? () => toggleSelection(position.id, row.id) : undefined}
                           className="rounded-4 border p-3 h-100 d-flex flex-column justify-content-between bg-white"
                           style={{
                             borderColor: isPicked ? brandColor : undefined,
@@ -479,12 +519,15 @@ export default function StudentElectionsPage() {
                             </button>
 
                             {canVote && (
-                              <span
-                                className={`badge rounded-pill px-3 py-2 fw-semibold ${isPicked ? 'text-white' : 'bg-light text-dark border'}`}
-                                style={isPicked ? { background: brandColor } : undefined}
+                              <button
+                                type="button"
+                                className={`btn btn-sm rounded-pill px-3 fw-semibold ${isPicked ? 'text-white' : 'btn-light border text-dark'}`}
+                                style={isPicked ? { background: brandColor, borderColor: brandColor } : undefined}
+                                title={isPicked ? 'Click to unselect this candidate' : 'Select this candidate'}
+                                onClick={(e) => { e.stopPropagation(); toggleSelection(position.id, row.id); }}
                               >
-                                {isPicked ? '✓ Selected' : 'Select'}
-                              </span>
+                                {isPicked ? '✓ Selected (Unselect)' : 'Select'}
+                              </button>
                             )}
                           </div>
                         </div>
@@ -498,27 +541,51 @@ export default function StudentElectionsPage() {
         </div>
       )}
 
-      {canVote && (
+      {canVote && contestablePositions.length > 0 && (
         <div
           className="rounded-4 border p-3 p-lg-4 bg-white shadow-sm d-flex flex-wrap align-items-center justify-content-between gap-3 sticky-bottom"
-          style={{ borderColor: hexToRgba(brandColor, 0.35), zIndex: 10 }}
+          style={{ borderColor: hexToRgba(brandColor, 0.35), bottom: 12, zIndex: 20 }}
         >
           <div>
             <div className="fw-bold text-dark">
-              {t('elections.answeredSeats', { defaultValue: '{{done}} of {{total}} seats chosen', done: answered, total: positions.length })}
+              {t('elections.answeredSeats', {
+                defaultValue: '{{done}} of {{total}} seats chosen',
+                done: answered,
+                total: contestablePositions.length,
+              })}
+              {emptyPositionsCount > 0 ? (
+                <span className="small fw-normal text-muted ms-2">
+                  ({emptyPositionsCount} seat{emptyPositionsCount === 1 ? '' : 's'} with no candidates skipped)
+                </span>
+              ) : null}
             </div>
-            <div className="small text-muted">{t('elections.oneVoteOnly', { defaultValue: 'Once confirmed, your ballot cannot be changed — every student votes once.' })}</div>
+            <div className="small text-muted">
+              {complete
+                ? t('elections.readyToSubmit', { defaultValue: 'Ready! Click Review & Submit Vote to confirm your secret ballot.' })
+                : t('elections.selectToSubmitHint', { defaultValue: 'Pick one candidate in every open seat above to enable vote submission (click Selected again to unselect).' })}
+            </div>
           </div>
-          <button
-            type="button"
-            className="btn text-white rounded-3 px-4 py-2 fw-semibold d-inline-flex align-items-center gap-2 shadow-xs"
-            style={{ background: complete ? brandColor : '#94a3b8' }}
-            disabled={!complete}
-            onClick={() => setReviewOpen(true)}
-          >
-            <Vote size={16} />
-            <span>{t('elections.reviewBallot', { defaultValue: 'Review & Cast My Ballot' })}</span>
-          </button>
+          <div className="d-flex flex-wrap align-items-center gap-2">
+            {answered > 0 && (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary rounded-3 px-3 py-2 fw-semibold"
+                onClick={() => setSelected({})}
+              >
+                Unselect all
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn text-white rounded-3 px-4 py-2 fw-semibold d-inline-flex align-items-center gap-2 shadow-xs"
+              style={{ background: complete ? brandColor : '#94a3b8' }}
+              disabled={!complete}
+              onClick={() => setReviewOpen(true)}
+            >
+              <Vote size={16} />
+              <span>{t('elections.reviewBallot', { defaultValue: 'Review & Submit Vote' })}</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -563,13 +630,18 @@ export default function StudentElectionsPage() {
           )}
         >
           {positions.map((position) => {
+            const hasCandidates = byPosition.some((g) => g.position.id === position.id && g.rows.length > 0);
             const chosen = candidates.find((c) => c.id === selected[position.id]);
             return (
               <div key={position.id} className="d-flex justify-content-between align-items-start gap-3 py-2 border-bottom">
                 <div className="small text-muted fw-semibold">{position.position_name}</div>
                 <div className="text-end">
-                  <div className="fw-bold text-dark">{chosen?.full_name || '—'}</div>
-                  <div className="small text-muted">{chosen?.campaign_title || chosen?.class_name || ''}</div>
+                  <div className="fw-bold text-dark">
+                    {hasCandidates ? (chosen?.full_name || '—') : 'No candidate standing (Skipped)'}
+                  </div>
+                  <div className="small text-muted">
+                    {hasCandidates ? (chosen?.campaign_title || chosen?.class_name || '') : 'This seat has no approved candidates.'}
+                  </div>
                 </div>
               </div>
             );

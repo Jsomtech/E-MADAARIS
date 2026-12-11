@@ -26,7 +26,8 @@ import { buildElectionWorkbook, participationRows, positionRows, sendCsv, stream
 import {
   BALLOT_MESSAGES, DEFAULT_POSITIONS, ELECTION_MIGRATION, POSITION_KEYS, adminUserIds, buildResults,
   eligibleStudents, electionsEnabled, loadElection, electionPositions, notifyRecipients,
-  participationStats, saveResults, studentUserIds, votableStudents, votedStudentIds,
+  participationStats, saveResults, studentUserIds, validateContestableSelections,
+  votableStudents, votedStudentIds,
 } from '../../services/elections.js';
 
 export const electionsRouter = Router();
@@ -891,16 +892,86 @@ electionsRouter.get('/:id/ballot', requirePermission('elections.view', 'election
   } catch (e) { next(e); }
 });
 
+/** Legacy RPC fallback when 0035_election_contestable_ballots.sql has not been applied yet and a seat has 0 candidates. */
+async function castContestableBallotFallback(supabase, { schoolId, election, positions, userId, selections }) {
+  const now = new Date();
+  if (election.status !== 'active') {
+    throw ballotFailure(election.status === 'scheduled' ? 'not_open' : election.status === 'paused' ? 'paused' : election.status === 'cancelled' ? 'cancelled' : 'ended');
+  }
+  if (now < new Date(election.start_at)) throw ballotFailure('not_open');
+  if (now >= new Date(election.end_at)) throw ballotFailure('ended');
+
+  const { data: students } = await supabase.from('students')
+    .select('id')
+    .eq('school_id', schoolId)
+    .eq('user_id', userId)
+    .eq('status', 'active')
+    .order('admission_number')
+    .limit(1);
+  const studentId = students?.[0]?.id;
+  if (!studentId) throw ballotFailure('not_eligible');
+
+  const { data: published, error: cErr } = await supabase.from('election_candidates')
+    .select('id, position_id, application_status, is_published')
+    .eq('election_id', election.id)
+    .eq('application_status', 'approved')
+    .eq('is_published', true);
+  if (cErr) throw new ApiError(500, cErr.message);
+
+  const check = validateContestableSelections({
+    positions,
+    publishedCandidates: published || [],
+    selections,
+  });
+  if (!check.ok) throw ballotFailure(check.error);
+
+  const { data: part, error: partErr } = await supabase.from('election_voter_participation')
+    .insert({ election_id: election.id, school_id: schoolId, student_id: studentId })
+    .select('id, submitted_at')
+    .single();
+  if (partErr) {
+    if (partErr.code === '23505') throw ballotFailure('already_voted');
+    throw new ApiError(500, partErr.message);
+  }
+
+  const { data: ballot, error: ballotErr } = await supabase.from('election_ballots')
+    .insert({ election_id: election.id, school_id: schoolId })
+    .select('id')
+    .single();
+  if (ballotErr) {
+    await supabase.from('election_voter_participation').delete().eq('id', part.id);
+    throw new ApiError(500, ballotErr.message);
+  }
+
+  const { error: selErr } = await supabase.from('election_ballot_selections')
+    .insert(selections.map((s) => ({
+      ballot_id: ballot.id,
+      election_id: election.id,
+      position_id: s.position_id,
+      candidate_id: s.candidate_id,
+    })));
+  if (selErr) {
+    await supabase.from('election_ballots').delete().eq('id', ballot.id);
+    await supabase.from('election_voter_participation').delete().eq('id', part.id);
+    throw new ApiError(500, selErr.message);
+  }
+
+  return {
+    submitted_at: part.submitted_at || new Date().toISOString(),
+    positions_answered: check.positionsAnswered,
+  };
+}
+
 electionsRouter.post('/:id/ballot', requirePermission('elections.submit'), async (req, res, next) => {
   try {
     const body = z.object({
-      selections: z.array(z.object({ position_id: uuid, candidate_id: uuid })).min(1).max(2),
+      selections: z.array(z.object({ position_id: uuid, candidate_id: uuid })).min(1).max(20),
     }).parse(req.body);
 
     const supabase = requireDb();
     const schoolId = req.auth.schoolId;
     await requireEnabled(supabase, schoolId);
-    const { election } = await loadScoped(supabase, schoolId, req.params.id);
+    const { election, positions } = await loadScoped(supabase, schoolId, req.params.id);
 
     const { data: verdict, error } = await supabase.rpc('election_cast_ballot', {
       p_election_id: election.id,
@@ -909,17 +980,31 @@ electionsRouter.post('/:id/ballot', requirePermission('elections.submit'), async
       p_selections: body.selections,
     });
     if (error) throw new ApiError(500, error.message);
-    if (!verdict?.ok) throw ballotFailure(verdict?.error);
+
+    let accepted = verdict;
+    if (!verdict?.ok) {
+      if (verdict?.error === 'incomplete_ballot' && body.selections.length < positions.length) {
+        accepted = await castContestableBallotFallback(supabase, {
+          schoolId,
+          election,
+          positions,
+          userId: req.auth.userId,
+          selections: body.selections,
+        });
+      } else {
+        throw ballotFailure(verdict?.error);
+      }
+    }
 
     // The audit entry records that a ballot was accepted — never which candidates were chosen.
     await audit(req, {
       module: 'elections', action: 'ballot_cast', recordId: election.id,
-      summary: 'A ballot was recorded', metadata: { positions_answered: verdict.positions_answered },
+      summary: 'A ballot was recorded', metadata: { positions_answered: accepted.positions_answered },
     });
     res.status(201).json({
       data: {
         election_id: election.id,
-        submitted_at: verdict.submitted_at,
+        submitted_at: accepted.submitted_at,
         message: 'Your ballot is recorded. Each learner votes once, so it cannot be changed.',
       },
     });
