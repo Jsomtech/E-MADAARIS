@@ -116,8 +116,9 @@ export function resourceRouter(def) {
         .order(orderBy.split('.')[0], { ascending: !orderBy.endsWith('.desc') })
         .range((page - 1) * pageSize, page * pageSize - 1);
       if (error) throw new ApiError(500, error.message);
+      const rows = def.afterRead ? await def.afterRead(data || [], req) : (data || []);
       // Remote PostgREST occasionally omits the count while still returning rows; never report 0-of-N.
-      res.json({ data: data || [], total: count ?? (data || []).length, page, pageSize });
+      res.json({ data: rows, total: count ?? rows.length, page, pageSize });
     } catch (e) { next(e); }
   });
 
@@ -133,7 +134,8 @@ export function resourceRouter(def) {
       const { data, error } = await q.maybeSingle();
       if (error) throw new ApiError(500, error.message);
       if (!data) throw new ApiError(404, `${def.table} not found`);
-      res.json({ data });
+      const enriched = def.afterRead ? ((await def.afterRead([data], req))?.[0] || data) : data;
+      res.json({ data: enriched });
     } catch (e) { next(e); }
   });
 

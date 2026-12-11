@@ -15,6 +15,7 @@ import { isPortalOnly } from '../../services/scopes.js';
 import { sendMail } from '../../services/mailer.js';
 import { reclaimIdentity, temporaryPassword } from '../../services/authIdentity.js';
 import { setIssuedCredential } from '../../services/credentialVault.js';
+import { attachStudentPhotos } from '../../services/studentPhotos.js';
 
 export const guardiansAdminRouter = Router();
 guardiansAdminRouter.use(requireStaff());
@@ -61,7 +62,7 @@ async function loadEnrichedGuardians(schoolId) {
       .order('created_at', { ascending: false })
       .limit(5000),
     supabase.from('student_guardians')
-      .select('id, student_id, guardian_id, relationship, is_primary, students(id, full_name, first_name, middle_name, last_name, admission_number, photo_url, status, classes(id, name), sections(id, name))')
+      .select('id, student_id, guardian_id, relationship, is_primary, students(id, user_id, full_name, first_name, middle_name, last_name, admission_number, photo_url, updated_at, status, classes(id, name), sections(id, name))')
       .eq('school_id', schoolId)
       .limit(10000),
     supabase.from('school_invitations')
@@ -93,6 +94,13 @@ async function loadEnrichedGuardians(schoolId) {
     if (key && !invitesByEmail.has(key)) invitesByEmail.set(key, inv);
   }
 
+  const enrichedStudents = await attachStudentPhotos(
+    supabase,
+    schoolId,
+    (linkRes.data || []).map((l) => l.students).filter(Boolean),
+  );
+  const studentPhotoMap = new Map(enrichedStudents.map((s) => [s.id, s.photo_url || null]));
+
   const studentsByGuardian = new Map();
   for (const link of linkRes.data || []) {
     if (!link.students) continue;
@@ -102,7 +110,7 @@ async function loadEnrichedGuardians(schoolId) {
       student_id: link.student_id,
       full_name: studentFullName(link.students),
       admission_number: link.students.admission_number || null,
-      photo_url: link.students.photo_url || null,
+      photo_url: studentPhotoMap.get(link.students.id) ?? link.students.photo_url ?? null,
       status: link.students.status || 'active',
       class_name: link.students.classes?.name || null,
       section_name: link.students.sections?.name || null,

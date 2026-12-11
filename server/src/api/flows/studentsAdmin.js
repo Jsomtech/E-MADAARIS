@@ -11,6 +11,7 @@ import { audit } from '../../services/audit.js';
 import { checkEntitlement } from '../../services/entitlement.js';
 import { admissionNumberSequence, formatAdmissionNumber, isPortalOnly } from '../../services/scopes.js';
 import { provisionStudentAccounts, setStudentPassword, studentInitialPassword } from '../../services/studentAccounts.js';
+import { attachStudentPhotos } from '../../services/studentPhotos.js';
 import { studentsProfileColumns } from '../../services/schemaSupport.js';
 import { attendanceByStudent } from '../../services/studentMetrics.js';
 import { buildStudentPack } from '../../services/studentPack.js';
@@ -398,15 +399,18 @@ studentAdminRouter.get('/records', requirePermission('students.view'), async (re
     const ids = students.map((s) => s.id);
     let guardianLinks = [];
     let attendance = {};
+    let photoResolvedStudents = students;
     if (ids.length) {
-      const [gRes, att] = await Promise.all([
+      const [gRes, att, withPhotos] = await Promise.all([
         supabase.from('student_guardians')
           .select('student_id, guardian_id, relationship, is_primary, guardians(id, full_name, phone, relationship)')
           .eq('school_id', schoolId).in('student_id', ids),
         attendanceByStudent(schoolId, ids),
+        attachStudentPhotos(supabase, schoolId, students),
       ]);
       guardianLinks = gRes.data || [];
       attendance = att;
+      photoResolvedStudents = withPhotos;
     }
 
     const [totalRes, activeRes, inactiveRes, transferredRes, withdrawnRes, graduatedRes] = await statusStatQueries;
@@ -433,7 +437,7 @@ studentAdminRouter.get('/records', requirePermission('students.view'), async (re
       guardiansByStudent.set(link.student_id, list);
     }
 
-    const enriched = students.map((row) => {
+    const enriched = photoResolvedStudents.map((row) => {
       const list = guardiansByStudent.get(row.id) || [];
       const primary = list.find((g) => g.is_primary) || list[0] || null;
       return {
@@ -735,7 +739,7 @@ studentAdminRouter.post('/provision-accounts', requirePermission('students.creat
     const schoolId = req.auth.schoolId;
 
     let q = supabase.from('students')
-      .select('id, admission_number, first_name, middle_name, last_name, user_id')
+      .select('id, admission_number, first_name, middle_name, last_name, user_id, photo_url')
       .eq('school_id', schoolId).is('user_id', null)
       .order('created_at').limit(body.limit);
     if (body.student_ids?.length) q = q.in('id', body.student_ids);

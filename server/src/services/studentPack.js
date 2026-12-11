@@ -1,5 +1,6 @@
 import { requireDb } from '../config/supabase.js';
 import { ApiError } from '../middleware/error.js';
+import { attachStudentPhotos } from './studentPhotos.js';
 
 /**
  * One student's complete school record, flattened to plain JSON.
@@ -177,9 +178,10 @@ export async function buildStudentPack(schoolId, studentId, { issuedBy = null } 
   });
 
   const { data: schoolRow } = school;
+  const [enrichedStudent] = await attachStudentPhotos(db, schoolId, [student]);
 
   return {
-    student: Object.fromEntries(PROFILE_FIELDS.map((k) => [k, student[k] ?? null])),
+    student: Object.fromEntries(PROFILE_FIELDS.map((k) => [k, enrichedStudent?.[k] ?? null])),
     enrolment: {
       admission_number: student.admission_number || null,
       hemis_id: student.hemis_id || null,

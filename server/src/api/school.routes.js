@@ -18,6 +18,7 @@ import { TRASH_MODULE } from '../services/trash.js';
 import { assertSchoolRefs } from '../services/tenantRefs.js';
 import { reclaimIdentity, temporaryPassword } from '../services/authIdentity.js';
 import { listTeacherStaff } from '../services/staffRoles.js';
+import { attachStudentPhotos, attachUserStudentAvatars, syncLinkedStudentPhoto } from '../services/studentPhotos.js';
 import { sendAccountConfirmation } from '../services/accountEmails.js';
 import { alertUsers } from '../services/notify.js';
 import {
@@ -443,9 +444,10 @@ schoolRouter.post('/users/:id/avatar', requirePermission('users.edit'), staffAva
     if (uploadError) throw new ApiError(502, `Photo upload failed: ${uploadError.message}`);
     const { data: pub } = supabase.storage.from(STAFF_AVATAR_BUCKET).getPublicUrl(path);
 
-    const { error } = await supabase.from('school_users').update({ avatar_url: pub.publicUrl })
+    const { error } = await supabase.from('school_users').update({ avatar_url: pub.publicUrl, updated_at: new Date().toISOString() })
       .eq('id', su.id).eq('school_id', req.auth.schoolId);
     if (error) throw new ApiError(500, error.message);
+    await syncLinkedStudentPhoto(supabase, { schoolId: req.auth.schoolId, userId: su.id, url: pub.publicUrl });
     const oldPath = publicPathFromUrl(su.avatar_url, STAFF_AVATAR_BUCKET);
     if (oldPath && oldPath !== path) {
       try { await supabase.storage.from(STAFF_AVATAR_BUCKET).remove([oldPath]); } catch { /* best effort */ }
@@ -787,7 +789,8 @@ schoolRouter.get('/users', requirePermission('users.view'), async (req, res, nex
         if (name) (rolesBy[l.user_id] ||= []).push(name);
       }
     }
-    res.json({ data: (data || []).map((u) => ({ ...u, roles: rolesBy[u.id] || [] })), total: count, page, pageSize });
+    const enrichedUsers = await attachUserStudentAvatars(requireDb(), req.auth.schoolId, data || []);
+    res.json({ data: enrichedUsers.map((u) => ({ ...u, roles: rolesBy[u.id] || [] })), total: count, page, pageSize });
   } catch (e) { next(e); }
 });
 
@@ -2009,9 +2012,10 @@ async function buildDashboard(req, role) {  const supabase = requireDb();
       };
     }
     case 'student': {
-      const { data: student } = await supabase.from('students').select('*, classes(name), sections(name)')
+      const { data: rawStudent } = await supabase.from('students').select('*, classes(name), sections(name)')
         .eq('school_id', schoolId).eq('user_id', req.auth.userId).maybeSingle();
-      if (!student) return { ...base, student: null };
+      if (!rawStudent) return { ...base, student: null };
+      const [student] = await attachStudentPhotos(supabase, schoolId, [rawStudent]);
 
       const emptyId = '00000000-0000-0000-0000-000000000000';
       const [
@@ -2141,7 +2145,8 @@ async function buildDashboard(req, role) {  const supabase = requireDb();
       const { data: children } = sids.length
         ? await supabase.from('students').select('*, classes(name), sections(name)').in('id', sids)
         : { data: [] };
-      return { ...base, children: children || [] };
+      const enrichedChildren = await attachStudentPhotos(supabase, schoolId, children || []);
+      return { ...base, children: enrichedChildren };
     }
     default: {
       // staff-type roles: announcements + minimal context
@@ -2235,7 +2240,7 @@ schoolRouter.get('/teacher/students', requirePermission('students.view'), async 
 
     let listQuery = applyScope(
       supabase.from('students')
-        .select('id, admission_number, full_name, first_name, middle_name, last_name, gender, date_of_birth, photo_url, status, class_id, section_id, academic_year_id, emergency_contact, address, classes(id, name), sections(id, name), academic_years(id, name)', { count: 'exact' })
+        .select('id, user_id, admission_number, full_name, first_name, middle_name, last_name, gender, date_of_birth, photo_url, updated_at, status, class_id, section_id, academic_year_id, emergency_contact, address, classes(id, name), sections(id, name), academic_years(id, name)', { count: 'exact' })
         .eq('school_id', schoolId),
     ).order('full_name', { ascending: true });
 
@@ -2245,8 +2250,9 @@ schoolRouter.get('/teacher/students', requirePermission('students.view'), async 
     if (search) listQuery = listQuery.or(`full_name.ilike.%${search}%,admission_number.ilike.%${search}%`);
 
     const from = (page - 1) * limit;
-    const { data: students, count, error: sErr } = await listQuery.range(from, from + limit - 1);
+    const { data: rawStudents, count, error: sErr } = await listQuery.range(from, from + limit - 1);
     if (sErr) throw new ApiError(500, sErr.message);
+    const students = await attachStudentPhotos(supabase, schoolId, rawStudents || []);
 
     // Subject performance averages across teacher's classes (and subjects when assigned).
     const perfMap = new Map();
@@ -2461,7 +2467,7 @@ schoolRouter.get('/teacher/assignments', requirePermission('learning.view'), asy
     const [{ data: submissions }, { data: classStudents }] = await Promise.all([
       assignmentIds.length
         ? supabase.from('assignment_submissions')
-          .select('id, assignment_id, student_id, note, file_path, file_name, submitted_at, is_late, students(id, full_name, admission_number, photo_url), assignment_grades(id, marks, feedback)')
+          .select('id, assignment_id, student_id, note, file_path, file_name, submitted_at, is_late, students(id, user_id, full_name, admission_number, photo_url, updated_at), assignment_grades(id, marks, feedback)')
           .eq('school_id', schoolId).in('assignment_id', assignmentIds)
           .order('submitted_at', { ascending: false }).limit(500)
         : Promise.resolve({ data: [] }),
@@ -2471,13 +2477,23 @@ schoolRouter.get('/teacher/assignments', requirePermission('learning.view'), asy
         : Promise.resolve({ data: [] }),
     ]);
 
+    const subStudents = await attachStudentPhotos(
+      supabase,
+      schoolId,
+      (submissions || []).map((s) => s.students).filter(Boolean),
+    );
+    const subStudentMap = new Map(subStudents.map((s) => [s.id, s]));
+    const enrichedSubmissions = (submissions || []).map((sub) => (
+      sub.students?.id ? { ...sub, students: subStudentMap.get(sub.students.id) || sub.students } : sub
+    ));
+
     const classCountMap = new Map();
     for (const s of classStudents || []) {
       classCountMap.set(s.class_id, (classCountMap.get(s.class_id) || 0) + 1);
     }
     const subCountMap = new Map();
     const subsByAssignment = new Map();
-    for (const sub of submissions || []) {
+    for (const sub of enrichedSubmissions) {
       subCountMap.set(sub.assignment_id, (subCountMap.get(sub.assignment_id) || 0) + 1);
       if (!subsByAssignment.has(sub.assignment_id)) subsByAssignment.set(sub.assignment_id, []);
       subsByAssignment.get(sub.assignment_id).push(sub);

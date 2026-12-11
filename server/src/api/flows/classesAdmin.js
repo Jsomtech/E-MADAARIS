@@ -13,6 +13,7 @@ import { classesExtraColumns, classesHeaderColorColumn, classesShiftColumn } fro
 import { holdsTeacherRole, listTeacherStaff } from '../../services/staffRoles.js';
 import { sanitizeSearch } from '../../core/crud.js';
 import { attendanceByStudent } from '../../services/studentMetrics.js';
+import { attachStudentPhotos } from '../../services/studentPhotos.js';
 
 /**
  * Class management flow: card overview, class detail with enrolled + unassigned students,
@@ -439,7 +440,7 @@ classAdminRouter.delete('/:id', requirePermission('students.delete'), async (req
   } catch (e) { next(e); }
 });
 
-const UNASSIGNED_SELECT = 'id, admission_number, full_name, first_name, middle_name, last_name, gender, photo_url, status, admission_date, academic_year_id, academic_years(name), phone';
+const UNASSIGNED_SELECT = 'id, user_id, admission_number, full_name, first_name, middle_name, last_name, gender, photo_url, status, admission_date, academic_year_id, academic_years(name), phone, updated_at';
 
 const CLASS_HEADER_ALIASES = {
   name: ['name', 'classname', 'class', 'grade'],
@@ -655,7 +656,7 @@ classAdminRouter.get('/:id', requirePermission('students.view'), async (req, res
 
     const [enrolled, unassigned, fallbackShifts] = await Promise.all([
       supabase.from('students')
-        .select('id, admission_number, full_name, first_name, middle_name, last_name, gender, photo_url, status, phone, date_of_birth, admission_date, academic_year_id, academic_years(name)')
+        .select('id, user_id, admission_number, full_name, first_name, middle_name, last_name, gender, photo_url, status, phone, date_of_birth, admission_date, academic_year_id, academic_years(name), updated_at')
         .eq('school_id', schoolId).eq('class_id', cls.id).order('full_name'),
       supabase.from('students')
         .select(UNASSIGNED_SELECT)
@@ -665,7 +666,12 @@ classAdminRouter.get('/:id', requirePermission('students.view'), async (req, res
     if (enrolled.error) throw new ApiError(500, enrolled.error.message);
     if (unassigned.error) throw new ApiError(500, unassigned.error.message);
 
-    const attendance = await attendanceByStudent(schoolId, (enrolled.data || []).map((s) => s.id));
+    const [enrichedEnrolled, enrichedUnassigned] = await Promise.all([
+      attachStudentPhotos(supabase, schoolId, enrolled.data || []),
+      attachStudentPhotos(supabase, schoolId, unassigned.data || []),
+    ]);
+
+    const attendance = await attendanceByStudent(schoolId, enrichedEnrolled.map((s) => s.id));
     const homerooms = await homeroomTeachers(schoolId, [cls.id]);
     const columnTeacher = extras && cls.teacher_id ? await readAssignedTeacher(schoolId, cls.teacher_id) : null;
     const homeroom = homerooms.get(cls.id);
@@ -683,10 +689,10 @@ classAdminRouter.get('/:id', requirePermission('students.view'), async (req, res
           teacher_avatar: columnTeacher?.avatar_url || homeroom?.avatar_url || null,
         },
         capabilities: { room: Boolean(extras), teacher: true, shift: true },
-        students: (enrolled.data || []).map((student) => ({
+        students: enrichedEnrolled.map((student) => ({
           ...student, attendance_percent: attendance[student.id] ?? null,
         })),
-        unassigned: unassigned.data || [],
+        unassigned: enrichedUnassigned,
       },
     });
   } catch (e) { next(e); }

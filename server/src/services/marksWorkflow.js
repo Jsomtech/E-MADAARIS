@@ -1,5 +1,6 @@
 import { ApiError } from '../middleware/error.js';
 import { notify, notifyLater, userIdsWithPermission } from './notify.js';
+import { attachStudentPhotos } from './studentPhotos.js';
 
 /**
  * Examination marks workflow.
@@ -207,12 +208,12 @@ async function fetchComponents(supabase, schoolId, examClassSubjectId) {
 
 async function fetchRoster(supabase, schoolId, sheet) {
   let query = supabase.from('students')
-    .select('id, admission_number, full_name, class_id, section_id, academic_year_id, status')
+    .select('id, user_id, admission_number, full_name, class_id, section_id, academic_year_id, photo_url, updated_at, status')
     .eq('school_id', schoolId).eq('class_id', sheet.class_id).eq('status', 'active');
   if (sheet.section_id) query = query.eq('section_id', sheet.section_id);
   const { data, error } = await query.order('full_name', { ascending: true });
   if (error) throw new ApiError(500, error.message);
-  return data || [];
+  return attachStudentPhotos(supabase, schoolId, data || []);
 }
 
 async function fetchMarks(supabase, schoolId, sheetId) {

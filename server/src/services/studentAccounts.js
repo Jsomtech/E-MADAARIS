@@ -93,12 +93,15 @@ export async function provisionStudentAccount(student, { schoolId, roleId, initi
     const { data: inserted, error: me } = await supabase.from('school_users').insert({
       school_id: schoolId, auth_user_id: authUserId, full_name: fullName,
       email, status: 'active', email_verified: true,
+      ...(student.photo_url ? { avatar_url: student.photo_url } : {}),
     }).select('id, auth_user_id').single();
     if (me) throw new Error(me.message);
     membership = inserted;
   } else if (!membership.auth_user_id) {
-    await supabase.from('school_users').update({ auth_user_id: authUserId, status: 'active', email_verified: true })
-      .eq('id', membership.id);
+    await supabase.from('school_users').update({
+      auth_user_id: authUserId, status: 'active', email_verified: true,
+      ...(student.photo_url ? { avatar_url: student.photo_url } : {}),
+    }).eq('id', membership.id);
   }
 
   await supabase.from('school_user_roles').upsert({

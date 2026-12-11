@@ -8,6 +8,7 @@ import {
   alertUsers, audienceUserIds, notify, notifyLater, householdUserIdsForClasses,
 } from '../services/notify.js';
 import { provisionStudentAccount } from '../services/studentAccounts.js';
+import { attachStudentPhotos, syncLinkedUserAvatar } from '../services/studentPhotos.js';
 import { studentsProfileColumns } from '../services/schemaSupport.js';
 import {
   ensureSheetForScope, hasResultsViewPermission, hasReviewPermission, isTeacherAccount,
@@ -242,6 +243,7 @@ export function mountResources(api) {
     beforeUpdate: async (payload, req) => {
       delete payload.password;
       scrubStudentFields(payload);
+      req._studentPhotoUpdated = Object.prototype.hasOwnProperty.call(payload, 'photo_url');
       if (!(await studentsProfileColumns())) {
         delete payload.hemis_id; delete payload.phone; delete payload.notes;
       }
@@ -253,6 +255,7 @@ export function mountResources(api) {
       }
       return payload;
     },
+    afterRead: async (rows, req) => attachStudentPhotos(db(), req.auth.schoolId, rows),
     // Every admission gets a login (custom password if supplied, else the student ID); failures
     // are non-fatal and can be retried in bulk from the admissions page.
     afterCreate: async (row, req) => {
@@ -263,6 +266,15 @@ export function mountResources(api) {
         });
       } catch (error) {
         req.log?.warn({ err: error, studentId: row.id }, 'student login provisioning failed');
+      }
+    },
+    afterUpdate: async (row, req) => {
+      if (req._studentPhotoUpdated && row.user_id) {
+        await syncLinkedUserAvatar(db(), {
+          schoolId: req.auth.schoolId,
+          userId: row.user_id,
+          url: row.photo_url || null,
+        });
       }
     },
     // The login identity outlives the admission record for audit purposes, but must not stay usable.

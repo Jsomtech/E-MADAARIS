@@ -6,6 +6,7 @@ import { dbAnon, requireDb } from '../config/supabase.js';
 import { env } from '../config/env.js';
 import { ApiError } from '../middleware/error.js';
 import { audit, parseUserAgent } from '../services/audit.js';
+import { syncLinkedStudentPhoto } from '../services/studentPhotos.js';
 import { IMAGE_MIME, sniffImage } from '../core/images.js';
 import { NOTIFICATION_CATEGORIES } from '../services/notify.js';
 import { timetableMgmtSchemaReady } from '../services/schemaSupport.js';
@@ -340,9 +341,14 @@ accountSecurityRouter.post('/avatar', avatarUpload.single('file'), async (req, r
     let previousUrl = req.auth.avatarUrl || null;
     if (req.auth.type === 'school') {
       const { error } = await supabase.from('school_users')
-        .update({ avatar_url: pub.publicUrl })
+        .update({ avatar_url: pub.publicUrl, updated_at: new Date().toISOString() })
         .eq('id', req.auth.userId).eq('school_id', req.auth.schoolId);
       if (error) throw new ApiError(500, error.message);
+      await syncLinkedStudentPhoto(supabase, {
+        schoolId: req.auth.schoolId,
+        userId: req.auth.userId,
+        url: pub.publicUrl,
+      });
     } else {
       const { data: cur } = await supabase.auth.admin.getUserById(req.auth.authUserId);
       const prevMeta = cur?.user?.user_metadata || {};

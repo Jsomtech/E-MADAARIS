@@ -21,6 +21,7 @@ import { audit } from '../../services/audit.js';
 import { isPortalOnly } from '../../services/scopes.js';
 import { assertSchoolRefs } from '../../services/tenantRefs.js';
 import { electionsSchemaReady } from '../../services/schemaSupport.js';
+import { attachStudentPhotos } from '../../services/studentPhotos.js';
 import { IMAGE_MIME, sniffImage } from '../../core/images.js';
 import { buildElectionWorkbook, participationRows, positionRows, sendCsv, streamElectionPdf } from '../../services/electionReports.js';
 import {
@@ -472,13 +473,14 @@ electionsRouter.get('/:id/candidates', requirePermission('elections.view'), asyn
 
     const learnerIds = [...new Set((candidates || []).map((c) => c.student_id))];
     const [{ data: learners }, { data: classes }, { data: manifestos }] = await Promise.all([
-      supabase.from('students').select('id, full_name, admission_number, gender, class_id, photo_url, academic_year_id')
+      supabase.from('students').select('id, user_id, full_name, admission_number, gender, class_id, photo_url, updated_at, academic_year_id')
         .eq('school_id', schoolId).in('id', learnerIds.length ? learnerIds : ['00000000-0000-0000-0000-000000000000']),
       supabase.from('classes').select('id, name').eq('school_id', schoolId),
       supabase.from('candidate_manifestos').select('id, candidate_id, promise_text, display_order').limit(5000)
         .in('candidate_id', (candidates || []).length ? candidates.map((c) => c.id) : ['00000000-0000-0000-0000-000000000000']),
     ]);
-    const learnerById = new Map((learners || []).map((s) => [s.id, s]));
+    const enrichedLearners = await attachStudentPhotos(supabase, schoolId, learners || []);
+    const learnerById = new Map(enrichedLearners.map((s) => [s.id, s]));
     const classById = new Map((classes || []).map((c) => [c.id, c.name]));
     const pointsByCandidate = new Map();
     for (const m of manifestos || []) {
@@ -516,16 +518,17 @@ electionsRouter.get('/:id/eligible-candidates', requirePermission('elections.cre
     const { election } = await loadScoped(supabase, schoolId, req.params.id);
     const search = String(req.query.search || '').trim().toLowerCase();
     const [{ data: learners }, { data: classes }, { data: standing }] = await Promise.all([
-      supabase.from('students').select('id, full_name, admission_number, gender, class_id, photo_url')
+      supabase.from('students').select('id, user_id, full_name, admission_number, gender, class_id, photo_url, updated_at')
         .eq('school_id', schoolId).eq('status', 'active').order('full_name').limit(5000),
       supabase.from('classes').select('id, name').eq('school_id', schoolId),
       supabase.from('election_candidates').select('student_id').eq('election_id', election.id).limit(1000),
     ]);
     if (!learners) throw new ApiError(500, 'Learners could not be read');
+    const enrichedLearners = await attachStudentPhotos(supabase, schoolId, learners || []);
     const classById = new Map((classes || []).map((c) => [c.id, c.name]));
     const taken = new Set((standing || []).map((s) => s.student_id));
     res.json({
-      data: (learners || [])
+      data: enrichedLearners
         .filter((s) => !taken.has(s.id))
         .filter((s) => !search || `${s.full_name} ${s.admission_number}`.toLowerCase().includes(search))
         .slice(0, 60)

@@ -8,6 +8,7 @@ import { visibleStudentIds, isPortalOnly } from '../../services/scopes.js';
 import { assertSchoolRefs } from '../../services/tenantRefs.js';
 import { monthlyFeeSchemaReady } from '../../services/schemaSupport.js';
 import { notify, notifyLater, alertUsers, householdsByStudent } from '../../services/notify.js';
+import { attachStudentPhotos } from '../../services/studentPhotos.js';
 
 export const financeRouter = Router();
 financeRouter.use(requireFeature('finance'));
@@ -965,7 +966,7 @@ financeRouter.get('/dashboard', requirePermission('finance.view'), async (req, r
       catsRes, structsRes, yearRes,
     ] = await Promise.all([
       supabase.from('students')
-        .select('id, full_name, admission_number, photo_url, class_id, classes(id, name), sections(name)')
+        .select('id, user_id, full_name, admission_number, photo_url, class_id, updated_at, classes(id, name), sections(name)')
         .eq('school_id', schoolId).eq('status', 'active').order('full_name').limit(5000),
       supabase.from('classes').select('id, name, level').eq('school_id', schoolId).order('level', { ascending: true }),
       hasMonthly
@@ -975,7 +976,7 @@ financeRouter.get('/dashboard', requirePermission('finance.view'), async (req, r
         .select('id, student_id, fee_structure_id, amount, discount, paid_amount, status, created_at, students(full_name, admission_number, classes(name)), fee_structures(id, due_date, academic_year_id, fee_categories(name))')
         .eq('school_id', schoolId).order('created_at', { ascending: false }).limit(5000),
       supabase.from('fee_payments')
-        .select('id, student_id, amount, currency, payment_method, provider_reference, transaction_reference, status, reversed, period_month, paid_at, note, students(id, full_name, admission_number, photo_url, class_id, classes(name))')
+        .select('id, student_id, amount, currency, payment_method, provider_reference, transaction_reference, status, reversed, period_month, paid_at, note, students(id, user_id, full_name, admission_number, photo_url, updated_at, class_id, classes(name))')
         .eq('school_id', schoolId).order('paid_at', { ascending: false }).limit(5000),
       supabase.from('fee_categories').select('id, name, description, is_examination_fee').eq('school_id', schoolId).order('name'),
       supabase.from('fee_structures')
@@ -984,11 +985,19 @@ financeRouter.get('/dashboard', requirePermission('finance.view'), async (req, r
       supabase.from('academic_years').select('id, name, start_date, end_date').eq('school_id', schoolId).eq('is_current', true).maybeSingle(),
     ]);
 
-    const students = studentsRes.data || [];
+    const students = await attachStudentPhotos(supabase, schoolId, studentsRes.data || []);
+    const paymentStudents = await attachStudentPhotos(
+      supabase,
+      schoolId,
+      (paymentsRes.data || []).map((p) => p.students).filter(Boolean),
+    );
+    const paymentStudentMap = new Map(paymentStudents.map((s) => [s.id, s]));
     const classes = classesRes.data || [];
     const monthlyFees = feesRes.data || [];
     const assignments = assignsRes.data || [];
-    const payments = paymentsRes.data || [];
+    const payments = (paymentsRes.data || []).map((p) => (
+      p.students?.id ? { ...p, students: paymentStudentMap.get(p.students.id) || p.students } : p
+    ));
 
     const dash = computeFinanceDashboard({
       yearTarget: yearNow,
