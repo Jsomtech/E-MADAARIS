@@ -79,7 +79,7 @@ export default function SchoolHome() {
     : defaultStats;
 
   return (
-    <div className="school-home-page bg-light bg-opacity-50">
+    <div className="school-home-page" style={{ background: '#f8fafc' }}>
       {/* ── HERO SECTION WITH CURVED GOLD & WHITE WAVE ── */}
       <section className="school-hero-wrap position-relative overflow-hidden text-white">
         <div

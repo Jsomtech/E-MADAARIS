@@ -126,7 +126,7 @@ export default function SchoolSiteLayout() {
           <Link to="/" className="d-flex align-items-center gap-2 text-decoration-none text-dark" onClick={() => setOpen(false)}>
             <SchoolCrest school={school} size={46} />
             <div className="lh-sm">
-              <div className="fw-bold text-dark" style={{ fontSize: '0.98rem', maxWidth: 220 }}>{name}</div>
+              <div className="fw-bold" style={{ fontSize: '1rem', maxWidth: 230, color: '#0f172a' }}>{name}</div>
               <div className="fst-italic fw-semibold" style={{ fontSize: 12, color: 'var(--school-primary, #0f4ea3)' }}>
                 {motto}
               </div>
@@ -149,7 +149,7 @@ export default function SchoolSiteLayout() {
           <div className="d-flex align-items-center gap-2 position-relative" ref={dropRef}>
             {nav.showPortals !== false ? (
               isSameSchoolSignedIn ? (
-                <Link to={portalTarget} className="btn btn-sm school-btn-secondary d-inline-flex align-items-center gap-2 fw-semibold px-3 py-2 rounded-3">
+                <Link to={portalTarget} className="btn btn-sm school-btn-secondary d-inline-flex align-items-center gap-2 fw-semibold px-3 py-2 rounded-3 shadow-xs">
                   <LogIn size={15} /> Open Portal
                 </Link>
               ) : (
@@ -157,33 +157,54 @@ export default function SchoolSiteLayout() {
                   <button
                     type="button"
                     onClick={() => setPortalMenu((v) => !v)}
-                    className="btn btn-sm school-btn-secondary d-inline-flex align-items-center gap-2 fw-semibold px-3 py-2 rounded-3"
+                    className="btn btn-sm school-btn-secondary d-inline-flex align-items-center gap-2 fw-semibold px-3 py-2 rounded-3 shadow-xs"
                   >
                     <ShieldCheck size={15} />
                     <span>Portal Login</span>
                     <ChevronDown size={14} />
                   </button>
                   {portalMenu ? (
-                    <div className="dropdown-menu dropdown-menu-end show shadow border-0 rounded-4 p-2 mt-1" style={{ position: 'absolute', top: '100%', right: 0, minWidth: 230, zIndex: 1050 }}>
-                      <Link to="/student/login" onClick={() => setPortalMenu(false)} className="dropdown-item rounded-3 py-2 small d-flex align-items-center gap-2">
-                        <GraduationCap size={15} className="school-accent-text" /> Student Portal
+                    <div
+                      className="dropdown-menu dropdown-menu-end show shadow-lg border rounded-4 p-2 mt-2 bg-white"
+                      style={{ position: 'absolute', top: '100%', right: 0, minWidth: 256, zIndex: 1050 }}
+                    >
+                      <div className="px-2 py-1 small fw-bold text-uppercase" style={{ fontSize: 10.5, letterSpacing: '0.06em', color: '#64748b' }}>
+                        Select Your Portal
+                      </div>
+                      <Link to="/student/login" onClick={() => setPortalMenu(false)} className="dropdown-item rounded-3 py-2 px-2 small d-flex align-items-center gap-2">
+                        <span className="rounded-2 d-inline-flex align-items-center justify-content-center" style={{ width: 28, height: 28, background: '#eef2ff', color: '#4f46e5' }}>
+                          <GraduationCap size={15} />
+                        </span>
+                        <span className="fw-semibold" style={{ color: '#0f172a' }}>Student Portal</span>
                       </Link>
                       {capabilities?.parentPortal !== false ? (
-                        <Link to="/parent/login" onClick={() => setPortalMenu(false)} className="dropdown-item rounded-3 py-2 small d-flex align-items-center gap-2">
-                          <Users size={15} className="text-success" /> Parent Portal
+                        <Link to="/parent/login" onClick={() => setPortalMenu(false)} className="dropdown-item rounded-3 py-2 px-2 small d-flex align-items-center gap-2">
+                          <span className="rounded-2 d-inline-flex align-items-center justify-content-center" style={{ width: 28, height: 28, background: '#ecfdf5', color: '#059669' }}>
+                            <Users size={15} />
+                          </span>
+                          <span className="fw-semibold" style={{ color: '#0f172a' }}>Parent Portal</span>
                         </Link>
                       ) : null}
-                      <Link to="/teacher/login" onClick={() => setPortalMenu(false)} className="dropdown-item rounded-3 py-2 small d-flex align-items-center gap-2">
-                        <ShieldCheck size={15} className="text-primary" /> Teacher Portal
+                      <Link to="/teacher/login" onClick={() => setPortalMenu(false)} className="dropdown-item rounded-3 py-2 px-2 small d-flex align-items-center gap-2">
+                        <span className="rounded-2 d-inline-flex align-items-center justify-content-center" style={{ width: 28, height: 28, background: '#eff6ff', color: '#2563eb' }}>
+                          <ShieldCheck size={15} />
+                        </span>
+                        <span className="fw-semibold" style={{ color: '#0f172a' }}>Teacher Portal</span>
                       </Link>
-                      <Link to="/staff/login" onClick={() => setPortalMenu(false)} className="dropdown-item rounded-3 py-2 small d-flex align-items-center gap-2">
-                        <LogIn size={15} className="text-warning" /> Staff Portal
+                      <Link to="/staff/login" onClick={() => setPortalMenu(false)} className="dropdown-item rounded-3 py-2 px-2 small d-flex align-items-center gap-2">
+                        <span className="rounded-2 d-inline-flex align-items-center justify-content-center" style={{ width: 28, height: 28, background: '#fff7ed', color: '#d97706' }}>
+                          <LogIn size={15} />
+                        </span>
+                        <span className="fw-semibold" style={{ color: '#0f172a' }}>Staff Portal</span>
                       </Link>
-                      <Link to="/admin/login" onClick={() => setPortalMenu(false)} className="dropdown-item rounded-3 py-2 small d-flex align-items-center gap-2 fw-semibold">
-                        <ShieldCheck size={15} /> School Administration
+                      <Link to="/admin/login" onClick={() => setPortalMenu(false)} className="dropdown-item rounded-3 py-2 px-2 small d-flex align-items-center gap-2">
+                        <span className="rounded-2 d-inline-flex align-items-center justify-content-center" style={{ width: 28, height: 28, background: '#f1f5f9', color: '#0f172a' }}>
+                          <ShieldCheck size={15} />
+                        </span>
+                        <span className="fw-semibold" style={{ color: '#0f172a' }}>School Administration</span>
                       </Link>
                       <hr className="dropdown-divider my-1" />
-                      <Link to="/portals" onClick={() => setPortalMenu(false)} className="dropdown-item rounded-3 py-1 small text-center fw-semibold school-accent-text">
+                      <Link to="/portals" onClick={() => setPortalMenu(false)} className="dropdown-item rounded-3 py-2 small text-center fw-bold school-accent-text">
                         All Portals Overview →
                       </Link>
                     </div>
@@ -194,7 +215,7 @@ export default function SchoolSiteLayout() {
 
             <button
               type="button"
-              className="btn btn-light btn-sm d-xl-none"
+              className="btn btn-light border btn-sm d-xl-none"
               aria-label="Toggle navigation"
               onClick={() => setOpen((v) => !v)}
             >

@@ -74,7 +74,7 @@ export function PublicHeader() {
 export default function PublicLayout() {
   const { t } = useTranslation();
   return (
-    <div className="d-flex flex-column min-vh-100">
+    <div className="public-site-shell d-flex flex-column min-vh-100">
       <PublicHeader />
       <main className="flex-grow-1">
         <Outlet />

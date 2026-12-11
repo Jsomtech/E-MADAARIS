@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Calendar, CheckCircle2, ClipboardList, FileCheck, Loader2, Send } from 'lucide-react';
+import { Calendar, CheckCircle2, ClipboardList, FileCheck, Loader2, Send, ShieldCheck, UserPlus } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { useTenant } from '../../context/TenantContext.jsx';
 import { apiGet, apiPost } from '../../api/client.js';
+import SchoolPageHero from '../../components/school/SchoolPageHero.jsx';
 
 export default function SchoolAdmissions() {
   const { school, website, capabilities } = useTenant();
@@ -65,29 +66,37 @@ export default function SchoolAdmissions() {
   };
 
   return (
-    <div className="py-5">
-      <div className="container">
-        <div className="row g-4">
-          <div className="col-lg-5">
-            <div className="small text-uppercase fw-bold school-accent-text mb-2">Admissions</div>
-            <h1 className="fw-bold mb-3">{info.headline || `Admissions at ${school?.school_name}`}</h1>
-            {info.openingDates ? (
-              <div className="d-inline-flex align-items-center gap-2 badge text-bg-light border px-3 py-2 mb-3 text-dark">
-                <Calendar size={14} className="school-accent-text" /> {info.openingDates}
-              </div>
-            ) : null}
-            <p className="text-muted mb-4">{info.intro}</p>
+    <div className="pb-5">
+      <SchoolPageHero
+        eyebrow="Admissions"
+        icon={UserPlus}
+        title={info.headline || `Admissions at ${school?.school_name || 'Our School'}`}
+        subtitle={info.intro || `Apply online to enroll at ${school?.school_name || 'our school'}. Our registrar team reviews each application directly.`}
+        breadcrumb="Admissions"
+        chips={[
+          ...(info.openingDates ? [{ icon: Calendar, label: info.openingDates }] : []),
+          {
+            icon: ShieldCheck,
+            label: capabilities?.onlineAdmissions !== false ? 'Online Applications Open' : 'Office Applications Only',
+          },
+        ]}
+      />
 
+      <div className="container py-5">
+        <div className="row g-4 align-items-start">
+          <div className="col-lg-5 d-grid gap-4">
             {Array.isArray(info.requirements) && info.requirements.length ? (
-              <div className="card border rounded-4 p-4 mb-4">
-                <div className="d-flex align-items-center gap-2 mb-3">
-                  <ClipboardList size={18} className="school-accent-text" />
-                  <h5 className="fw-bold mb-0">Admission Requirements</h5>
+              <div className="school-elevated-card p-4">
+                <div className="d-flex align-items-center gap-2 pb-3 mb-3 border-bottom">
+                  <span className="school-icon-badge" style={{ width: 38, height: 38 }}>
+                    <ClipboardList size={18} />
+                  </span>
+                  <h2 className="h5 fw-bold mb-0" style={{ color: '#0f172a' }}>Admission Requirements</h2>
                 </div>
                 <ul className="list-unstyled d-grid gap-2 small mb-0">
                   {info.requirements.map((req, idx) => (
-                    <li key={idx} className="d-flex gap-2 align-items-start">
-                      <CheckCircle2 size={15} className="school-accent-text mt-1 flex-shrink-0" />
+                    <li key={idx} className="d-flex gap-2 align-items-start" style={{ color: '#334155', lineHeight: 1.55 }}>
+                      <CheckCircle2 size={16} className="school-accent-text mt-1 flex-shrink-0" />
                       <span>{req}</span>
                     </li>
                   ))}
@@ -95,43 +104,58 @@ export default function SchoolAdmissions() {
               </div>
             ) : null}
 
-            {info.instructions ? (
-              <div className="card border rounded-4 p-4 bg-light bg-opacity-50">
-                <div className="d-flex align-items-center gap-2 mb-2">
-                  <FileCheck size={18} className="school-accent-text" />
-                  <h6 className="fw-bold mb-0">Application Process</h6>
-                </div>
-                <p className="small text-muted mb-0">{info.instructions}</p>
+            <div className="school-elevated-card p-4" style={{ background: '#f8fafc' }}>
+              <div className="d-flex align-items-center gap-2 mb-2">
+                <span className="school-icon-badge" style={{ width: 36, height: 36 }}>
+                  <FileCheck size={17} />
+                </span>
+                <h3 className="h6 fw-bold mb-0" style={{ color: '#0f172a' }}>Application Process</h3>
               </div>
-            ) : null}
+              <p className="small mb-0" style={{ color: '#475569', lineHeight: 1.65 }}>
+                {info.instructions || 'Complete the online application form with student and parent/guardian contact details. Once verified by our admissions team, you will receive confirmation and next enrollment steps.'}
+              </p>
+            </div>
           </div>
 
           <div className="col-lg-7">
-            <div className="card border rounded-4 p-4 p-lg-5 shadow-sm bg-white">
+            <div className="school-elevated-card p-4 p-lg-5 position-relative overflow-hidden">
+              <div
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: 4,
+                  background: 'linear-gradient(90deg, var(--school-primary, #0f4ea3), var(--school-accent, #38bdf8))',
+                }}
+              />
               {!capabilities?.onlineAdmissions ? (
                 <div className="text-center py-4">
-                  <h5 className="fw-bold mb-2">Online Applications Closed</h5>
-                  <p className="small text-muted mb-0">
+                  <h3 className="h5 fw-bold mb-2" style={{ color: '#0f172a' }}>Online Applications Closed</h3>
+                  <p className="small mb-0" style={{ color: '#475569' }}>
                     Online admissions are currently disabled for this school. Contact the admissions office directly by phone or email.
                   </p>
                 </div>
               ) : submitted ? (
                 <div className="text-center py-4">
-                  <div className="school-icon-badge mx-auto mb-3"><CheckCircle2 size={26} /></div>
-                  <h4 className="fw-bold mb-2">Application Submitted!</h4>
-                  <p className="text-muted mb-3">
-                    Thank you. Your application for <strong>{submitted.first_name}{submitted.last_name ? ` ${submitted.last_name}` : ''}</strong> has been received.
-                  </p>
-                  <div className="d-inline-block px-4 py-2 rounded-3 bg-light border mb-4">
-                    <div className="small text-muted">Application Reference</div>
-                    <div className="fw-bold fs-5 font-monospace">{submitted.application_number}</div>
+                  <div className="school-icon-badge mx-auto mb-3" style={{ width: 56, height: 56 }}>
+                    <CheckCircle2 size={28} />
                   </div>
-                  <div className="small text-muted mb-4">
+                  <h3 className="h4 fw-bold mb-2" style={{ color: '#0f172a' }}>Application Submitted!</h3>
+                  <p className="mb-3" style={{ color: '#475569' }}>
+                    Thank you. Your application for <strong style={{ color: '#0f172a' }}>{submitted.first_name}{submitted.last_name ? ` ${submitted.last_name}` : ''}</strong> has been received.
+                  </p>
+                  <div className="d-inline-block px-4 py-3 rounded-4 border mb-4" style={{ background: '#f8fafc' }}>
+                    <div className="small fw-semibold" style={{ color: '#64748b' }}>Application Reference</div>
+                    <div className="fw-bold fs-5 font-monospace" style={{ color: '#0f172a' }}>{submitted.application_number}</div>
+                  </div>
+                  <div className="small mb-4" style={{ color: '#475569' }}>
                     Applications are reviewed by the school admissions office before student enrollment is finalized.
                   </div>
                   <button
                     type="button"
-                    className="btn btn-outline-secondary btn-sm"
+                    className="btn btn-light border rounded-pill px-4 btn-sm fw-semibold"
                     onClick={() => {
                       setSubmitted(null);
                       setForm({
@@ -146,17 +170,24 @@ export default function SchoolAdmissions() {
                 </div>
               ) : (
                 <form onSubmit={submit} className="row g-3">
-                  <div className="col-12">
-                    <h4 className="fw-bold mb-1">Online Admission Application</h4>
-                    <div className="small text-muted">
-                      Submitted applications are queued for verification by {school?.school_name} admissions staff.
+                  <div className="col-12 pb-2 border-bottom">
+                    <h2 className="h4 fw-bold mb-1" style={{ color: '#0f172a' }}>Online Admission Application</h2>
+                    <div className="small" style={{ color: '#475569' }}>
+                      Submitted applications are queued for verification by {school?.school_name || 'the school'} admissions staff.
                     </div>
                   </div>
 
+                  <div className="col-12 pt-1">
+                    <div className="small fw-bold text-uppercase school-accent-text" style={{ letterSpacing: '0.06em', fontSize: 11 }}>
+                      1. Student Details
+                    </div>
+                  </div>
                   <div className="col-md-4">
                     <label className="form-label small fw-semibold">First Name *</label>
                     <input
-                      className="form-control" required minLength={2}
+                      className="form-control"
+                      required
+                      minLength={2}
                       value={form.first_name}
                       onChange={(e) => setForm({ ...form, first_name: e.target.value })}
                     />
@@ -189,7 +220,8 @@ export default function SchoolAdmissions() {
                   <div className="col-md-4">
                     <label className="form-label small fw-semibold">Date of Birth</label>
                     <input
-                      type="date" className="form-control"
+                      type="date"
+                      className="form-control"
                       value={form.date_of_birth}
                       onChange={(e) => setForm({ ...form, date_of_birth: e.target.value })}
                     />
@@ -210,28 +242,25 @@ export default function SchoolAdmissions() {
                       </select>
                     ) : (
                       <input
-                        className="form-control" placeholder="e.g. Grade 7"
+                        className="form-control"
+                        placeholder="e.g. Grade 7"
                         value={form.desired_level}
                         onChange={(e) => setForm({ ...form, desired_level: e.target.value })}
                       />
                     )}
                   </div>
 
-                  <div className="col-12">
-                    <label className="form-label small fw-semibold">Previous School</label>
+                  <div className="col-12 pt-2">
+                    <div className="small fw-bold text-uppercase school-accent-text" style={{ letterSpacing: '0.06em', fontSize: 11 }}>
+                      2. Parent / Guardian Information
+                    </div>
+                  </div>
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold">Guardian Full Name *</label>
                     <input
                       className="form-control"
-                      value={form.previous_school}
-                      onChange={(e) => setForm({ ...form, previous_school: e.target.value })}
-                    />
-                  </div>
-
-                  <div className="col-12 mt-2"><hr className="my-1" /></div>
-
-                  <div className="col-md-6">
-                    <label className="form-label small fw-semibold">Parent / Guardian Full Name *</label>
-                    <input
-                      className="form-control" required minLength={2}
+                      required
+                      minLength={2}
                       value={form.guardian_name}
                       onChange={(e) => setForm({ ...form, guardian_name: e.target.value })}
                     />
@@ -239,7 +268,9 @@ export default function SchoolAdmissions() {
                   <div className="col-md-6">
                     <label className="form-label small fw-semibold">Guardian Phone *</label>
                     <input
-                      className="form-control" required minLength={5}
+                      className="form-control"
+                      required
+                      minLength={5}
                       value={form.guardian_phone}
                       onChange={(e) => setForm({ ...form, guardian_phone: e.target.value })}
                     />
@@ -247,13 +278,22 @@ export default function SchoolAdmissions() {
                   <div className="col-md-6">
                     <label className="form-label small fw-semibold">Guardian Email</label>
                     <input
-                      type="email" className="form-control"
+                      type="email"
+                      className="form-control"
                       value={form.guardian_email}
                       onChange={(e) => setForm({ ...form, guardian_email: e.target.value })}
                     />
                   </div>
                   <div className="col-md-6">
-                    <label className="form-label small fw-semibold">Residential Address</label>
+                    <label className="form-label small fw-semibold">Previous School</label>
+                    <input
+                      className="form-control"
+                      value={form.previous_school}
+                      onChange={(e) => setForm({ ...form, previous_school: e.target.value })}
+                    />
+                  </div>
+                  <div className="col-12">
+                    <label className="form-label small fw-semibold">Home Address</label>
                     <input
                       className="form-control"
                       value={form.address}
@@ -263,15 +303,21 @@ export default function SchoolAdmissions() {
                   <div className="col-12">
                     <label className="form-label small fw-semibold">Additional Notes</label>
                     <textarea
-                      rows={3} className="form-control"
+                      rows={3}
+                      className="form-control"
                       value={form.notes}
                       onChange={(e) => setForm({ ...form, notes: e.target.value })}
                     />
                   </div>
-                  <div className="col-12">
-                    <button type="submit" disabled={busy} className="btn school-btn-primary px-4 py-2 fw-semibold d-inline-flex align-items-center gap-2">
+
+                  <div className="col-12 pt-2">
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="btn school-btn-primary px-4 py-2 rounded-pill fw-semibold d-inline-flex align-items-center gap-2 shadow-sm"
+                    >
                       {busy ? <Loader2 size={16} className="spin" /> : <Send size={16} />}
-                      Submit Application
+                      Submit Admission Application
                     </button>
                   </div>
                 </form>

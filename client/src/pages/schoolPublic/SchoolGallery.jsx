@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import { useTenant } from '../../context/TenantContext.jsx';
 import { apiGet } from '../../api/client.js';
+import SchoolPageHero from '../../components/school/SchoolPageHero.jsx';
 
 const CATEGORIES = [
   { key: 'all', label: 'All' },
@@ -30,50 +31,65 @@ export default function SchoolGallery() {
   }, [school?.id, cat]);
 
   return (
-    <div className="py-5">
-      <div className="container">
-        <div className="d-flex flex-wrap justify-content-between align-items-end gap-3 mb-4">
-          <div>
-            <div className="small text-uppercase fw-bold school-accent-text mb-2">Gallery</div>
-            <h1 className="fw-bold mb-1">Campus & Activities Gallery</h1>
-            <p className="text-muted mb-0">Photos of classrooms, events, activities, and facilities at {school?.school_name}.</p>
+    <div className="pb-5">
+      <SchoolPageHero
+        eyebrow="Gallery"
+        icon={ImageIcon}
+        title="Campus & Activities Gallery"
+        subtitle={`Photos of classrooms, events, student life, and facilities at ${school?.school_name || 'our school'}.`}
+        breadcrumb="Gallery"
+        actions={(
+          <div className="d-flex flex-wrap gap-2 justify-content-lg-end">
+            {CATEGORIES.map((c) => {
+              const active = cat === c.key;
+              return (
+                <button
+                  key={c.key}
+                  type="button"
+                  onClick={() => setCat(c.key)}
+                  className={`btn btn-sm rounded-pill px-3 fw-semibold ${active ? 'school-btn-accent' : 'school-btn-glass'}`}
+                >
+                  {c.label}
+                </button>
+              );
+            })}
           </div>
-          <div className="d-flex flex-wrap gap-2">
-            {CATEGORIES.map((c) => (
-              <button
-                key={c.key}
-                type="button"
-                onClick={() => setCat(c.key)}
-                className={`btn btn-sm rounded-pill px-3 ${cat === c.key ? 'school-btn-primary' : 'btn-light border'}`}
-              >
-                {c.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        )}
+      />
 
+      <div className="container py-5">
         {loading ? (
-          <div className="text-muted small py-4">Loading gallery...</div>
+          <div className="school-elevated-card p-5 text-center small" style={{ color: '#475569' }}>
+            Loading gallery...
+          </div>
         ) : items.length === 0 ? (
-          <div className="card border rounded-4 p-5 text-center bg-white">
-            <ImageIcon size={32} className="text-muted mx-auto mb-2" />
-            <h5 className="fw-bold">No Gallery Photos Published</h5>
-            <p className="small text-muted mb-0">Campus photos uploaded by school administrators will display here.</p>
+          <div className="school-elevated-card p-5 text-center">
+            <div className="school-icon-badge mx-auto mb-3" style={{ width: 52, height: 52 }}>
+              <ImageIcon size={24} />
+            </div>
+            <h3 className="h5 fw-bold mb-1" style={{ color: '#0f172a' }}>No Gallery Photos Published</h3>
+            <p className="small mb-0" style={{ color: '#475569' }}>
+              Campus photos uploaded by school administrators will display here.
+            </p>
           </div>
         ) : (
           <div className="row g-3">
             {items.map((item) => (
               <div key={item.id} className="col-sm-6 col-md-4 col-lg-3">
                 <div
-                  className="card border rounded-4 overflow-hidden h-100 shadow-xs"
+                  className="school-elevated-card is-interactive overflow-hidden h-100"
                   style={{ cursor: 'pointer' }}
                   onClick={() => setPreview(item)}
                 >
-                  <img src={item.image_url} alt={item.title || school?.school_name} style={{ height: 200, objectFit: 'cover', width: '100%' }} />
+                  <img
+                    src={item.image_url}
+                    alt={item.title || school?.school_name}
+                    style={{ height: 210, objectFit: 'cover', width: '100%' }}
+                  />
                   {(item.title || item.caption) ? (
-                    <div className="card-body p-3">
-                      {item.title ? <div className="fw-semibold small">{item.title}</div> : null}
-                      {item.caption ? <div className="text-muted" style={{ fontSize: 12 }}>{item.caption}</div> : null}
+                    <div className="p-3">
+                      {item.title ? <div className="fw-bold small" style={{ color: '#0f172a' }}>{item.title}</div> : null}
+                      {item.caption ? <div className="mt-1" style={{ fontSize: 12, color: '#64748b' }}>{item.caption}</div> : null}
                     </div>
                   ) : null}
                 </div>
@@ -85,14 +101,20 @@ export default function SchoolGallery() {
         {preview ? (
           <div className="modal d-block bg-dark bg-opacity-75" tabIndex="-1" onClick={() => setPreview(null)}>
             <div className="modal-dialog modal-lg modal-dialog-centered" onClick={(e) => e.stopPropagation()}>
-              <div className="modal-content rounded-4 overflow-hidden">
-                <img src={preview.image_url} alt={preview.title || 'Photo'} style={{ maxHeight: '72vh', objectFit: 'contain', width: '100%', background: '#111' }} />
-                <div className="modal-footer justify-content-between">
+              <div className="modal-content rounded-4 overflow-hidden bg-white shadow-lg border">
+                <img
+                  src={preview.image_url}
+                  alt={preview.title || 'Photo'}
+                  style={{ maxHeight: '72vh', objectFit: 'contain', width: '100%', background: '#0f172a' }}
+                />
+                <div className="modal-footer justify-content-between bg-white border-top">
                   <div>
-                    <div className="fw-bold">{preview.title || school?.school_name}</div>
-                    {preview.caption ? <div className="small text-muted">{preview.caption}</div> : null}
+                    <div className="fw-bold" style={{ color: '#0f172a' }}>{preview.title || school?.school_name}</div>
+                    {preview.caption ? <div className="small" style={{ color: '#475569' }}>{preview.caption}</div> : null}
                   </div>
-                  <button type="button" className="btn btn-sm btn-secondary" onClick={() => setPreview(null)}>Close</button>
+                  <button type="button" className="btn btn-sm btn-light border fw-semibold" onClick={() => setPreview(null)}>
+                    Close
+                  </button>
                 </div>
               </div>
             </div>

@@ -5430,54 +5430,305 @@ textarea.form-control { min-height: 70px; resize: vertical; }
 }
 
 /* ── Multi-tenant Public School Website ─────────────────────────────────── */
-.school-site-shell {
+/* Isolate public marketing/school websites and explicit white surfaces from dark-mode OS overrides */
+.school-site-shell,
+.school-portals-shell,
+.school-maintenance-shell,
+.school-login-shell,
+.public-site-shell {
+  --ink: #0f172a;
+  --ink-2: #1e293b;
+  --black: #000000;
+  --muted: #475569;
+  --muted-2: #64748b;
+  --canvas: #f8fafc;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --line: #e2e8f0;
+  --line-strong: #cbd5e1;
+  --brand-soft: #f0ebff;
+  --brand-wash: #f7f4ff;
+  --bs-body-bg: #f8fafc;
+  --bs-body-color: #1e293b;
+  --bs-heading-color: #0f172a;
+  --bs-card-bg: #ffffff;
+  --bs-card-color: #1e293b;
+  --bs-card-border-color: #e2e8f0;
+  --bs-modal-bg: #ffffff;
+  --bs-modal-color: #0f172a;
+  --bs-border-color: #e2e8f0;
+  --bs-tertiary-bg: #f1f5f9;
   background: #f8fafc;
+  color: #1e293b;
+}
+
+.school-site-shell h1,
+.school-site-shell h2,
+.school-site-shell h3,
+.school-site-shell h4,
+.school-site-shell h5,
+.school-site-shell h6,
+.school-portals-shell h1,
+.school-portals-shell h2,
+.school-portals-shell h3,
+.school-portals-shell h4,
+.school-portals-shell h5,
+.school-portals-shell h6,
+.school-maintenance-shell h1,
+.school-maintenance-shell h2,
+.school-maintenance-shell h3,
+.school-login-shell h1,
+.school-login-shell h2,
+.public-site-shell h1,
+.public-site-shell h2,
+.public-site-shell h3,
+.public-site-shell h4,
+.public-site-shell h5,
+.public-site-shell h6 {
   color: #0f172a;
 }
+
+.school-site-shell .school-page-hero h1,
+.school-site-shell .school-page-hero h2,
+.school-site-shell .school-page-hero h3,
+.school-site-shell .school-hero-wrap h1,
+.school-site-shell .school-hero-wrap h2,
+.school-site-shell .school-cta-wave h2,
+.school-site-shell .school-cta-wave h3,
+.school-site-shell .school-site-footer h4,
+.school-site-shell .school-site-footer h5,
+.school-site-shell .school-site-footer h6,
+.public-site-shell .public-hero h1,
+.public-site-shell .public-hero h2,
+.public-site-shell .security-panel h2,
+.public-site-shell .security-panel h3 {
+  color: #ffffff;
+}
+
+.school-site-shell .card,
+.school-portals-shell .card,
+.school-maintenance-shell .card,
+.public-site-shell .card,
+.school-site-shell .card-soft,
+.public-site-shell .card-soft,
+.school-site-shell .modal-content,
+.school-site-shell .dropdown-menu {
+  background-color: #ffffff;
+  color: #1e293b;
+  border-color: #e2e8f0;
+}
+
+.school-site-shell .dropdown-item {
+  color: #1e293b;
+}
+.school-site-shell .dropdown-item:hover {
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+
+.school-site-shell .form-control,
+.school-site-shell .form-select,
+.school-login-shell .form-control,
+.school-login-shell .form-select,
+.public-site-shell .form-control,
+.public-site-shell .form-select {
+  background-color: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+.school-site-shell .form-control::placeholder,
+.school-login-shell .form-control::placeholder,
+.public-site-shell .form-control::placeholder {
+  color: #64748b;
+}
+.school-site-shell .form-label,
+.school-login-shell .form-label,
+.public-site-shell .form-label {
+  color: #334155;
+}
+
+.school-site-shell .border,
+.school-site-shell .border-top,
+.school-site-shell .border-bottom,
+.school-portals-shell .border,
+.school-maintenance-shell .border,
+.school-login-shell .border,
+.public-site-shell .border,
+.public-site-shell .border-top,
+.public-site-shell .border-bottom {
+  border-color: #e2e8f0 !important;
+}
+
+.school-site-shell .btn-light,
+.school-portals-shell .btn-light,
+.public-site-shell .btn-light {
+  background-color: #ffffff;
+  border-color: #e2e8f0;
+  color: #0f172a;
+}
+.school-site-shell .btn-light:hover,
+.school-portals-shell .btn-light:hover {
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+.school-site-shell .text-bg-light,
+.school-portals-shell .text-bg-light,
+.school-maintenance-shell .text-bg-light {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+/* Protect explicit white cards and KPI panels in authenticated dark mode against pale text/table contrast loss */
+[data-theme='dark'] .bg-white,
+[data-theme='dark'] .adm-kpi-card {
+  --ink: #0f172a;
+  --ink-2: #1e293b;
+  --muted: #475569;
+  --line: #e2e8f0;
+  --bs-table-bg: transparent;
+  --bs-table-color: #1e293b;
+  --bs-table-border-color: #e2e8f0;
+  color: #1e293b;
+}
+[data-theme='dark'] .bg-white h1,
+[data-theme='dark'] .bg-white h2,
+[data-theme='dark'] .bg-white h3,
+[data-theme='dark'] .bg-white h4,
+[data-theme='dark'] .bg-white h5,
+[data-theme='dark'] .bg-white h6,
+[data-theme='dark'] .bg-white .table {
+  color: #0f172a;
+}
+[data-theme='dark'] .bg-white .table > :not(caption) > * > *,
+[data-theme='dark'] .bg-white .table thead th {
+  color: #334155;
+  border-color: #e2e8f0;
+}
+[data-theme='dark'] .bg-white.border,
+[data-theme='dark'] .bg-white .border,
+[data-theme='dark'] .bg-white .border-top,
+[data-theme='dark'] .bg-white .border-bottom {
+  border-color: #e2e8f0 !important;
+}
+[data-theme='dark'] .bg-white .form-control,
+[data-theme='dark'] .bg-white .form-select {
+  background-color: #ffffff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+[data-theme='dark'] .bg-white .text-muted,
+[data-theme='dark'] .adm-kpi-card .text-muted,
+.school-site-shell .text-muted,
+.school-portals-shell .text-muted,
+.school-maintenance-shell .text-muted,
+.public-site-shell .text-muted {
+  color: #475569 !important;
+}
+[data-theme='dark'] .bg-white .bg-light,
+[data-theme='dark'] .bg-white .bg-light-subtle,
+[data-theme='dark'] .adm-kpi-card .bg-white {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+[data-theme='dark'] .bg-white .btn-light,
+[data-theme='dark'] .bg-white .btn-outline-secondary {
+  background-color: #ffffff;
+  border-color: #e2e8f0;
+  color: #0f172a;
+}
+
+.school-site-header {
+  background: rgba(255, 255, 255, 0.94) !important;
+  backdrop-filter: saturate(180%) blur(12px);
+}
 .school-top-strip {
-  background: var(--school-secondary, #130c2d);
-  color: rgba(255, 255, 255, 0.88);
+  background: var(--school-secondary, #0a2b5c);
+  color: rgba(255, 255, 255, 0.92);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
 .school-nav-link {
   color: #334155;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
 }
 .school-nav-link:hover {
-  background: rgba(91, 61, 245, 0.08);
-  color: var(--school-primary, #5b3df5);
+  background: color-mix(in srgb, var(--school-primary, #0f4ea3) 10%, #ffffff);
+  color: var(--school-primary, #0f4ea3);
 }
 .school-nav-link.active {
-  background: var(--school-primary, #5b3df5);
-  color: #fff;
+  background: var(--school-primary, #0f4ea3);
+  color: var(--school-primary-ink, #ffffff) !important;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--school-primary, #0f4ea3) 26%, transparent);
 }
 .school-btn-primary {
-  background: var(--school-primary, #5b3df5);
-  border-color: var(--school-primary, #5b3df5);
-  color: #fff;
+  background: var(--school-primary, #0f4ea3);
+  border-color: var(--school-primary, #0f4ea3);
+  color: var(--school-primary-ink, #ffffff);
 }
 .school-btn-primary:hover {
   filter: brightness(0.92);
-  color: #fff;
+  color: var(--school-primary-ink, #ffffff);
 }
 .school-hero {
-  background: linear-gradient(135deg, var(--school-secondary, #130c2d) 0%, var(--school-primary, #5b3df5) 100%);
+  background: linear-gradient(135deg, var(--school-secondary, #0a2b5c) 0%, var(--school-primary, #0f4ea3) 100%);
+}
+.school-page-hero {
+  background:
+    radial-gradient(620px 300px at 92% 8%, rgba(255, 255, 255, 0.14), transparent 62%),
+    linear-gradient(122deg, var(--school-secondary, #0a2b5c) 0%, var(--school-primary, #0f4ea3) 100%);
+  color: #ffffff;
+}
+.school-page-hero-wave {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  width: 100%;
+  height: 44px;
+  display: block;
+  z-index: 2;
+}
+.school-eyebrow-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.34rem 0.85rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+}
+.school-elevated-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 1.15rem;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.04);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+.school-elevated-card.is-interactive:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.08);
+  border-color: color-mix(in srgb, var(--school-primary, #0f4ea3) 34%, #e2e8f0);
 }
 .school-icon-badge {
-  width: 42px;
-  height: 42px;
+  width: 44px;
+  height: 44px;
   border-radius: 12px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--school-primary, #5b3df5) 12%, white);
-  color: var(--school-primary, #5b3df5);
+  background: color-mix(in srgb, var(--school-primary, #0f4ea3) 11%, #ffffff);
+  color: var(--school-primary, #0f4ea3);
 }
 .school-accent-text {
-  color: var(--school-primary, #5b3df5);
+  color: var(--school-primary, #0f4ea3);
 }
 .school-cta-band,
 .school-site-footer {
-  background: linear-gradient(135deg, var(--school-secondary, #130c2d) 0%, var(--school-primary, #5b3df5) 100%);
+  background: linear-gradient(135deg, var(--school-secondary, #0a2b5c) 0%, var(--school-primary, #0f4ea3) 100%);
 }
 .shadow-xs {
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
