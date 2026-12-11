@@ -131,24 +131,57 @@ async function applyLifecycle(stale, failing) {
   } catch { /* the next sign-in re-registers the device anyway */ }
 }
 
-function absolutizeAssetUrl(rawUrl, fallback = '/icon-192.png') {
+function shortHash(value) {
+  const s = String(value || '');
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function resolveNotificationOrigin(school = null) {
+  const configured = String(env.appBaseUrl || '').trim().replace(/\/+$/, '');
+  const baseDomain = String(env.platformBaseDomain || '').trim();
+  const nonLocalDomain = baseDomain && !/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(baseDomain);
+
+  if (school?.subdomain && nonLocalDomain) {
+    return `https://${String(school.subdomain).trim().toLowerCase()}.${baseDomain}`;
+  }
+  if (configured && !/\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(configured)) {
+    return configured;
+  }
+  if ((env.nodeEnv === 'production' || process.env.VERCEL === '1') && nonLocalDomain) {
+    return `https://${baseDomain}`;
+  }
+  return configured || 'http://localhost:5173';
+}
+
+function absolutizeAssetUrl(rawUrl, fallback = '/icon-192.png', originOverride = '') {
+  const origin = originOverride || resolveNotificationOrigin(null);
   const val = String(rawUrl || '').trim();
-  if (!val) return `${env.appBaseUrl.replace(/\/+$/, '')}${fallback}`;
+  if (!val) return `${origin}${fallback}`;
   if (/^https?:\/\//i.test(val)) return val;
-  return `${env.appBaseUrl.replace(/\/+$/, '')}/${val.replace(/^\/+/, '')}`;
+  return `${origin}/${val.replace(/^\/+/, '')}`;
 }
 
 /**
- * Resolves a single school's own logo and display name for OS/PWA push notifications.
+ * Resolves a single school's own logo, monochrome status-bar badge, and display name for OS/PWA pushes.
  * Enforces strict school_id lookup so one school's logo never leaks onto another tenant's alerts.
  */
 export async function resolveSchoolPushBranding(supabase, schoolId) {
-  const defaultIcon = absolutizeAssetUrl('/icon-192.png');
-  const fallback = { icon: defaultIcon, badge: defaultIcon, schoolName: 'E-MADAARIS' };
+  const defaultOrigin = resolveNotificationOrigin(null);
+  const fallback = {
+    origin: defaultOrigin,
+    icon: `${defaultOrigin}/icon-192.png`,
+    badge: `${defaultOrigin}/api/v1/public/site/notification-badge`,
+    schoolName: 'E-MADAARIS',
+  };
   if (!supabase || !schoolId) return fallback;
   try {
     let schoolRes = await supabase.from('schools')
-      .select('id, school_name, short_name, logo_url, favicon_url')
+      .select('id, school_name, short_name, subdomain, logo_url, favicon_url')
       .eq('id', schoolId).maybeSingle();
     if (schoolRes.error && MISSING_COLUMN.test(schoolRes.error.message || '')) {
       schoolRes = await supabase.from('schools')
@@ -157,16 +190,20 @@ export async function resolveSchoolPushBranding(supabase, schoolId) {
     }
     const s = schoolRes.data;
     if (!s) return fallback;
+    const origin = resolveNotificationOrigin(s);
     let rawIcon = s.logo_url || s.favicon_url || '';
     if (!rawIcon) {
       const { data: settings } = await supabase.from('school_settings')
         .select('branding').eq('school_id', schoolId).maybeSingle();
       rawIcon = settings?.branding?.faviconUrl || settings?.branding?.favicon_url || '';
     }
-    const resolved = rawIcon ? absolutizeAssetUrl(rawIcon) : defaultIcon;
+    const resolvedIcon = rawIcon ? absolutizeAssetUrl(rawIcon, '/icon-192.png', origin) : `${origin}/icon-192.png`;
+    const logoVersion = shortHash(rawIcon || s.short_name || s.school_name || s.id);
+    const resolvedBadge = `${origin}/api/v1/public/site/notification-badge?s=${encodeURIComponent(s.id)}&v=${logoVersion}`;
     return {
-      icon: resolved,
-      badge: resolved,
+      origin,
+      icon: resolvedIcon,
+      badge: resolvedBadge,
       schoolName: s.short_name || s.school_name || 'E-MADAARIS',
     };
   } catch {
@@ -228,18 +265,24 @@ export async function sendPushToUsers(userIds, {
     return { attempted: ids.length, sent: 0, failed: 0, skipped: 'no_registered_devices', error: null };
   }
 
+  const defaultOrigin = resolveNotificationOrigin(null);
   const brandMeta = scope === 'school' && schoolId
     ? await resolveSchoolPushBranding(db(), schoolId)
-    : { icon: absolutizeAssetUrl('/icon-192.png'), badge: absolutizeAssetUrl('/icon-192.png'), schoolName: 'E-MADAARIS' };
-  const resolvedIcon = icon ? absolutizeAssetUrl(icon) : brandMeta.icon;
-  const resolvedBadge = icon ? resolvedIcon : brandMeta.badge;
+    : {
+      origin: defaultOrigin,
+      icon: `${defaultOrigin}/icon-192.png`,
+      badge: `${defaultOrigin}/api/v1/public/site/notification-badge`,
+      schoolName: 'E-MADAARIS',
+    };
+  const resolvedIcon = icon ? absolutizeAssetUrl(icon, '/icon-192.png', brandMeta.origin) : brandMeta.icon;
+  const resolvedBadge = brandMeta.badge;
 
   const results = await pool(devices, SEND_CONCURRENCY, async (device) => {
     const notificationId = notificationIds?.get(device.user_id) || null;
     const parts = {
       title, body, link: deviceLink(link, notificationId), tag,
       icon: resolvedIcon, badge: resolvedBadge, schoolName: brandMeta.schoolName,
-      priority, category: tag, notificationId,
+      origin: brandMeta.origin, priority, category: tag, notificationId,
     };
     const result = device.provider === 'webpush'
       ? await sendWebPushToDevice(device, parts)

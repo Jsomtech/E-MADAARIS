@@ -17,6 +17,125 @@ import { useSchoolBranding } from '../../utils/schoolBranding.js';
 import { isRunningStandalone, promptInstall, watchInstallable, watchOnline } from '../../services/pwa.js';
 import AcknowledgmentGate from '../notifications/AcknowledgmentGate.jsx';
 
+const POPUP_DURATION_MS = 6200;
+
+function emitLivePopup(detail) {
+  if (!detail?.title) return;
+  window.dispatchEvent(new CustomEvent('emadaaris:popup-alert', { detail }));
+}
+
+function LivePushPopup({ branding, onNavigate }) {
+  const { t } = useTranslation();
+  const [alert, setAlert] = useState(null);
+  const [closing, setClosing] = useState(false);
+  const recentKeysRef = useRef(new Map());
+  const hideTimerRef = useRef(null);
+  const clearTimerRef = useRef(null);
+
+  useEffect(() => {
+    const clearTimers = () => {
+      clearTimeout(hideTimerRef.current);
+      clearTimeout(clearTimerRef.current);
+    };
+
+    const dismiss = () => {
+      clearTimers();
+      setClosing(true);
+      clearTimerRef.current = setTimeout(() => {
+        setAlert(null);
+        setClosing(false);
+      }, 240);
+    };
+
+    const onPopup = (event) => {
+      const detail = event?.detail;
+      if (!detail?.title) return;
+      const dedupeKey = detail.id
+        ? `id:${detail.id}`
+        : `txt:${detail.title}|${detail.body || ''}`;
+      const now = Date.now();
+      const prevTime = recentKeysRef.current.get(dedupeKey);
+      if (prevTime && now - prevTime < 8000) return;
+      recentKeysRef.current.set(dedupeKey, now);
+      if (recentKeysRef.current.size > 40) {
+        const firstKey = recentKeysRef.current.keys().next().value;
+        recentKeysRef.current.delete(firstKey);
+      }
+
+      clearTimers();
+      setClosing(false);
+      setAlert({
+        key: `${now}-${Math.random().toString(36).slice(2, 6)}`,
+        title: detail.title,
+        body: detail.body || '',
+        icon: detail.icon || branding?.logoUrl || '/icon-192.png',
+        schoolName: detail.schoolName || branding?.shortName || branding?.name || 'E-MADAARIS',
+        url: detail.url || '/notifications',
+        priority: detail.priority || 'normal',
+      });
+      hideTimerRef.current = setTimeout(dismiss, POPUP_DURATION_MS);
+    };
+
+    window.addEventListener('emadaaris:popup-alert', onPopup);
+    return () => {
+      window.removeEventListener('emadaaris:popup-alert', onPopup);
+      clearTimers();
+    };
+  }, [branding?.logoUrl, branding?.shortName, branding?.name]);
+
+  if (!alert) return null;
+
+  const closePopup = (e) => {
+    e.stopPropagation();
+    clearTimeout(hideTimerRef.current);
+    clearTimeout(clearTimerRef.current);
+    setClosing(true);
+    clearTimerRef.current = setTimeout(() => {
+      setAlert(null);
+      setClosing(false);
+    }, 240);
+  };
+
+  return (
+    <div className="em-push-popup-wrap" role="status" aria-live="polite">
+      <div
+        key={alert.key}
+        className={clsx('em-push-popup', closing && 'is-closing', alert.priority === 'urgent' && 'is-urgent')}
+        onClick={() => {
+          closePopup({ stopPropagation: () => {} });
+          onNavigate(alert.url || '/notifications');
+        }}
+      >
+        <div className="em-push-popup-avatar">
+          {alert.icon ? (
+            <img src={alert.icon} alt="" />
+          ) : (
+            <BrandLogo school={branding?.school} logoUrl={branding?.logoUrl} tile style={{ width: '100%', height: '100%' }} />
+          )}
+          <span className="em-push-popup-dot" aria-hidden="true" />
+        </div>
+        <div className="em-push-popup-body">
+          <div className="em-push-popup-meta">
+            <span className="em-push-popup-school text-truncate">{alert.schoolName}</span>
+            <span className="em-push-popup-now">{t('common.now', { defaultValue: 'now' })}</span>
+          </div>
+          <div className="em-push-popup-title text-truncate">{alert.title}</div>
+          {alert.body ? <div className="em-push-popup-text">{alert.body}</div> : null}
+        </div>
+        <button
+          type="button"
+          className="em-push-popup-close"
+          onClick={closePopup}
+          aria-label={t('common.close', { defaultValue: 'Close' })}
+        >
+          <X size={14} />
+        </button>
+        <span className="em-push-popup-progress" aria-hidden="true" />
+      </div>
+    </div>
+  );
+}
+
 function PushOptInBanner({ profile, branding }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
@@ -170,11 +289,42 @@ function NotificationBell() {
   const navigate = useNavigate();
   const { data, loading, refetch, unread: unreadTotal } = useApi('/school/notifications', { limit: 8 }, true);
   const refreshTimer = useRef(null);
+  const knownTopIdRef = useRef(null);
+  const primedRef = useRef(false);
+  const items = Array.isArray(data) ? data : [];
+
   useEffect(() => {
     const onClick = (e) => { if (!ref.current?.contains(e.target)) setOpen(false); };
     document.addEventListener('mousedown', onClick);
     return () => document.removeEventListener('mousedown', onClick);
   }, []);
+
+  useEffect(() => {
+    if (!items.length) {
+      if (!loading) primedRef.current = true;
+      return;
+    }
+    const newest = items[0];
+    if (!primedRef.current) {
+      knownTopIdRef.current = newest.id;
+      primedRef.current = true;
+      return;
+    }
+    if (newest.id && newest.id !== knownTopIdRef.current) {
+      knownTopIdRef.current = newest.id;
+      if (!newest.is_read) {
+        emitLivePopup({
+          id: newest.id,
+          title: newest.title,
+          body: newest.body || '',
+          icon: branding.logoUrl || '/icon-192.png',
+          schoolName: branding.shortName || branding.name || 'E-MADAARIS',
+          url: newest.link || `/notifications?open=${newest.id}`,
+          priority: newest.priority || 'normal',
+        });
+      }
+    }
+  }, [items, loading, branding.logoUrl, branding.shortName, branding.name]);
   // A push that lands while the tab is open has already been written to the inbox, so the badge can
   // catch up instead of waiting for the next page load.
   useEffect(() => {
@@ -190,10 +340,9 @@ function NotificationBell() {
   // A broadcast writes hundreds of rows at once, so a burst of events is coalesced into one refresh.
   const { live } = useNotificationStream(() => {
     clearTimeout(refreshTimer.current);
-    refreshTimer.current = setTimeout(refetch, 400);
+    refreshTimer.current = setTimeout(refetch, 350);
   });
   useEffect(() => () => clearTimeout(refreshTimer.current), []);
-  const items = Array.isArray(data) ? data : [];
   // The dropdown shows eight, the badge counts everything waiting.
   const unread = unreadTotal ?? items.filter((i) => !i.is_read).length;
 
@@ -219,7 +368,7 @@ function NotificationBell() {
         )}
       </button>
       {open && (
-        <div className="dropdown-panel position-absolute end-0 mt-2" style={{ width: 340, zIndex: 1090 }}>
+        <div className="dropdown-panel position-absolute end-0 mt-2" style={{ width: 'min(340px, calc(100vw - 1.5rem))', zIndex: 1090 }}>
           <div className="d-flex justify-content-between align-items-center px-2 pt-1 pb-2 gap-2">
             <span className="d-inline-flex align-items-center gap-2 min-width-0">
               {branding.isSchool && (
@@ -366,8 +515,13 @@ export default function RoleLayout() {
 
   useEffect(() => { setMobileOpen(false); }, [location.pathname]);
 
+  useEffect(() => {
+    document.body.classList.toggle('em-nav-open', mobileOpen);
+    return () => document.body.classList.remove('em-nav-open');
+  }, [mobileOpen]);
+
   // Background pushes are shown by the service worker; while the tab is focused
-  // FCM delivers to the page instead, so surface those as a toast the user can click through.
+  // FCM delivers to the page instead, so surface an animated WhatsApp-style heads-up banner.
   useEffect(() => {
     let unlisten;
     let alive = true;
@@ -382,24 +536,19 @@ export default function RoleLayout() {
           const body = notification.body || data.body || '';
           const toastIcon = notification.icon || data.icon || branding.logoUrl || '/icon-192.png';
           window.dispatchEvent(new Event('emadaaris:push'));
-          toast.info(
-            <div className="d-flex align-items-center gap-2">
-              <img src={toastIcon} alt="" style={{ width: 28, height: 28, borderRadius: 7, objectFit: 'cover', flexShrink: 0 }} />
-              <div className="min-width-0">
-                <div className="fw-semibold small text-truncate">{title}</div>
-                {body ? <div className="small text-muted text-truncate">{body}</div> : null}
-              </div>
-            </div>,
-            {
-              icon: false,
-              onClick: () => navigate(data.url || data.link || '/notifications'),
-            },
-          );
+          emitLivePopup({
+            title,
+            body,
+            icon: toastIcon,
+            schoolName: data.school_name || branding.shortName || branding.name || 'E-MADAARIS',
+            url: data.url || data.link || '/notifications',
+            priority: data.priority || 'normal',
+          });
         });
       })
       .catch(() => {});
     return () => { alive = false; if (typeof unlisten === 'function') unlisten(); };
-  }, [navigate, branding.logoUrl]);
+  }, [branding.logoUrl, branding.shortName, branding.name]);
 
   // The worker cannot mint a replacement subscription or refresh the page's own state on its own, so it
   // talks through postMessage. Web Push has no foreground delivery path of its own — this is it.
@@ -408,6 +557,9 @@ export default function RoleLayout() {
       const type = event.data?.type;
       if (type === 'emadaaris:push-received') {
         window.dispatchEvent(new Event('emadaaris:push'));
+        if (event.data?.payload?.title && document.visibilityState === 'visible') {
+          emitLivePopup(event.data.payload);
+        }
         return;
       }
       if (type === 'emadaaris:push-subscription-changed') {
@@ -441,6 +593,7 @@ export default function RoleLayout() {
 
   return (
     <div className={clsx('app-shell', branding.isSchool && 'school-branded')} style={shellStyle}>
+      <LivePushPopup branding={branding} onNavigate={(url) => navigate(url)} />
       <Sidebar groups={groups} config={config} open={mobileOpen} collapsed={collapsed}
         onToggleCollapse={toggleCollapsed} onNavigate={() => setMobileOpen(false)} />
       {mobileOpen && (

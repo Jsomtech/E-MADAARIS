@@ -152,25 +152,25 @@ export function StudentHeroBanner({
 
 export function StudentKpiStrip({ items = [], loading = false, idPrefix = 'stu' }) {
   return (
-    <div className="row g-3">
+    <div className="row g-2 g-sm-3 stu-kpi-grid">
       {items.map((k) => {
         const Icon = k.icon;
         return (
           <div key={k.label} className="col-6 col-xl-3">
-            <div className="adm-kpi-card rounded-4 border p-3 h-100 position-relative overflow-hidden" style={{ background: k.tint }}>
+            <div className="adm-kpi-card stu-kpi-card rounded-4 border p-3 h-100 position-relative overflow-hidden" style={{ background: k.tint }}>
               <div className="d-flex align-items-start justify-content-between gap-2 position-relative" style={{ zIndex: 2 }}>
                 <div className="d-flex align-items-center gap-2 gap-sm-3 min-width-0">
                   <span
-                    className="rounded-3 d-inline-flex align-items-center justify-content-center flex-shrink-0"
-                    style={{ width: 42, height: 42, background: k.iconBg, color: k.color }}
+                    className="rounded-3 d-inline-flex align-items-center justify-content-center flex-shrink-0 stu-kpi-icon"
+                    style={{ background: k.iconBg, color: k.color }}
                   >
-                    <Icon size={20} />
+                    <Icon size={19} />
                   </span>
                   <div className="min-width-0">
-                    <div className="fw-bold fs-5 lh-sm text-dark tabular-nums text-truncate">
+                    <div className="fw-bold fs-5 lh-sm text-dark tabular-nums text-truncate stu-kpi-value">
                       {loading ? '…' : k.value}
                     </div>
-                    <div className="small text-muted">{k.label}</div>
+                    <div className="small text-muted stu-kpi-label">{k.label}</div>
                   </div>
                 </div>
                 {k.sub && (

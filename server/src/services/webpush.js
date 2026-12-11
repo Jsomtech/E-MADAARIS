@@ -98,7 +98,7 @@ export function webPushSenderStatus() {
  * other string, so an "urgent" notice maps onto the loudest one it will take rather than a value from
  * the FCM vocabulary that would cost the message its delivery.
  */
-const URGENCY = { urgent: 'high', high: 'high', normal: 'normal', low: 'low' };
+const URGENCY = { urgent: 'high', high: 'high', normal: 'high', low: 'normal' };
 
 /**
  * The body a service worker can turn into a notification without any help from Firebase. `provider`
@@ -115,7 +115,7 @@ export function buildWebPushPayload({
     title: String(title ?? ''),
     body: String(body ?? ''),
     icon: safeIcon,
-    badge: String(badge || safeIcon),
+    badge: String(badge || '/api/v1/public/site/notification-badge'),
     school_name: schoolName ? String(schoolName) : undefined,
     url: String(link ?? '/'),
     tag: String(tag ?? 'general'),

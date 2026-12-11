@@ -11,6 +11,12 @@ import { resolveSchoolPushBranding } from '../src/services/pushDelivery.js';
 import { buildWebPushPayload } from '../src/services/webpush.js';
 import { buildMessage as buildFcmMessage } from '../src/services/fcm.js';
 import {
+  buildSchoolNotificationBadgePng,
+  decodePngToRgba,
+  encodeRgbaPng,
+} from '../src/services/notificationBadge.js';
+import { publicSiteRouter } from '../src/api/publicSite.routes.js';
+import {
   assertMayCompose,
   assertSectionInClasses,
   describeAudience,
@@ -316,15 +322,20 @@ test('Push notifications resolve per-school logo icon without cross-tenant leaka
 
   const brandA = await resolveSchoolPushBranding(mockSupabase, SCHOOL_ID);
   assert.equal(brandA.icon, SCHOOL_A_LOGO);
+  assert.match(brandA.badge, new RegExp(`/api/v1/public/site/notification-badge\\?s=${SCHOOL_ID}&v=`));
+  assert.notEqual(brandA.badge, brandA.icon);
   assert.equal(brandA.schoolName, 'Bedrock');
 
   const brandB = await resolveSchoolPushBranding(mockSupabase, SCHOOL_B);
   assert.equal(brandB.icon, SCHOOL_B_LOGO);
+  assert.match(brandB.badge, new RegExp(`/api/v1/public/site/notification-badge\\?s=${SCHOOL_B}&v=`));
   assert.equal(brandB.schoolName, 'Janaay');
   assert.notEqual(brandA.icon, brandB.icon);
+  assert.notEqual(brandA.badge, brandB.badge);
 
   const brandFallback = await resolveSchoolPushBranding(mockSupabase, SCHOOL_EMPTY);
   assert.match(brandFallback.icon, /\/icon-192\.png$/);
+  assert.match(brandFallback.badge, new RegExp(`/api/v1/public/site/notification-badge\\?s=${SCHOOL_EMPTY}&v=`));
 
   const webPayload = JSON.parse(buildWebPushPayload({
     title: 'Fee Receipt Issued',
@@ -336,7 +347,7 @@ test('Push notifications resolve per-school logo icon without cross-tenant leaka
   }));
   assert.equal(webPayload.provider, 'webpush');
   assert.equal(webPayload.icon, SCHOOL_A_LOGO);
-  assert.equal(webPayload.badge, SCHOOL_A_LOGO);
+  assert.equal(webPayload.badge, brandA.badge);
   assert.equal(webPayload.school_name, 'Bedrock');
 
   const fcmMsg = buildFcmMessage('fcm-token-12345678901234567890', {
@@ -346,11 +357,14 @@ test('Push notifications resolve per-school logo icon without cross-tenant leaka
     icon: brandB.icon,
     badge: brandB.badge,
     schoolName: brandB.schoolName,
+    priority: 'normal',
   });
   assert.equal(fcmMsg.message.data.icon, SCHOOL_B_LOGO);
+  assert.equal(fcmMsg.message.data.badge, brandB.badge);
   assert.equal(fcmMsg.message.data.school_name, 'Janaay');
+  assert.equal(fcmMsg.message.webpush.headers.Urgency, 'high');
   assert.equal(fcmMsg.message.webpush.notification.icon, SCHOOL_B_LOGO);
-  assert.equal(fcmMsg.message.webpush.notification.badge, SCHOOL_B_LOGO);
+  assert.equal(fcmMsg.message.webpush.notification.badge, brandB.badge);
 
   const app = express();
   app.use(express.json());
@@ -360,4 +374,77 @@ test('Push notifications resolve per-school logo icon without cross-tenant leaka
   assert.equal(typeof pubRes.json?.data?.webpushReady, 'boolean');
   assert.equal(typeof pubRes.json?.data?.fcmReady, 'boolean');
   assert.equal('privateKey' in (pubRes.json?.data || {}), false);
+});
+
+test('Notification badge generator creates 96x96 transparent monochrome alpha PNGs', () => {
+  // 1. Source PNG with solid white background & colored dark blue emblem in center
+  const w = 64;
+  const h = 64;
+  const rgba = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const idx = (y * w + x) * 4;
+      const inEmblem = Math.hypot(x - 32, y - 32) <= 18;
+      rgba[idx] = inEmblem ? 18 : 255;
+      rgba[idx + 1] = inEmblem ? 64 : 255;
+      rgba[idx + 2] = inEmblem ? 160 : 255;
+      rgba[idx + 3] = 255;
+    }
+  }
+  const sourcePng = encodeRgbaPng(rgba, w, h);
+  const monochromePng = buildSchoolNotificationBadgePng({
+    imageBuffer: sourcePng,
+    schoolName: 'Baydhabo Bedrock',
+    cacheKey: 'test-emblem',
+  });
+  assert.equal(monochromePng.subarray(0, 4).toString('hex'), '89504e47');
+
+  const decoded = decodePngToRgba(monochromePng);
+  assert.equal(decoded?.width, 96);
+  assert.equal(decoded?.height, 96);
+  // Corners must be transparent (0 alpha) while center crest pixels are pure white (alpha > 200)
+  assert.equal(decoded.rgba[3], 0);
+  assert.equal(decoded.rgba[(95 * 96 + 95) * 4 + 3], 0);
+  const centerIdx = (48 * 96 + 48) * 4;
+  assert.equal(decoded.rgba[centerIdx], 255);
+  assert.ok(decoded.rgba[centerIdx + 3] > 200);
+
+  // 2. Non-PNG / no-logo fallback generates a school monogram shield crest with cutout alpha
+  const monogramPng = buildSchoolNotificationBadgePng({
+    imageBuffer: Buffer.from('not-a-png-jpeg-bytes'),
+    schoolName: 'Baydhabo Bedrock',
+    cacheKey: 'test-jpeg-fallback',
+  });
+  const decodedMonogram = decodePngToRgba(monogramPng);
+  assert.equal(decodedMonogram?.width, 96);
+  assert.equal(decodedMonogram?.height, 96);
+  assert.equal(decodedMonogram.rgba[3], 0);
+  let opaqueCount = 0;
+  let cutoutCount = 0;
+  for (let i = 0; i < 96 * 96; i += 1) {
+    const a = decodedMonogram.rgba[i * 4 + 3];
+    if (a > 220) opaqueCount += 1;
+    else if (a === 0) cutoutCount += 1;
+  }
+  assert.ok(opaqueCount > 500 && cutoutCount > 500);
+});
+
+test('GET /notification-badge serves transparent PNG safely on platform fallback host', async () => {
+  const app = express();
+  app.use('/', publicSiteRouter);
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/notification-badge`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'image/png');
+    const body = Buffer.from(await res.arrayBuffer());
+    assert.equal(body.subarray(0, 4).toString('hex'), '89504e47');
+    const decoded = decodePngToRgba(body);
+    assert.equal(decoded?.width, 96);
+    assert.equal(decoded?.height, 96);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

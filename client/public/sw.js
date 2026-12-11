@@ -12,7 +12,7 @@
  * cache, and third-party responses are not ours to keep. */
 
 const HOST_SCOPE = String(self.location.host || 'default').toLowerCase().replace(/[^a-z0-9.-]/g, '_');
-const VERSION = 'emadaaris-v6';
+const VERSION = 'emadaaris-v7';
 const SHELL_CACHE = `${VERSION}-${HOST_SCOPE}-shell`;
 const ASSETS_CACHE = `${VERSION}-${HOST_SCOPE}-assets`;
 
@@ -97,15 +97,35 @@ if (messaging) {
     const notification = payload.notification || {};
     const title = notification.title || data.title || 'E-MADAARIS';
     const resolvedIcon = notification.icon || data.icon || '/icon-192.png';
-    const resolvedBadge = notification.badge || data.badge || resolvedIcon || '/icon-192.png';
+    const resolvedBadge = notification.badge || data.badge || '/api/v1/public/site/notification-badge';
+    const isLow = data.priority === 'low';
     self.registration.showNotification(title, {
       body: notification.body || data.body || '',
       icon: resolvedIcon,
       badge: resolvedBadge,
       tag: data.tag || 'emadaaris',
       renotify: Boolean(data.tag),
+      requireInteraction: data.priority === 'urgent',
+      silent: isLow,
+      vibrate: isLow ? undefined : [180, 90, 180],
       data: { url: data.url || data.link || '/notifications' },
     });
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        client.postMessage({
+          type: 'emadaaris:push-received',
+          payload: {
+            title,
+            body: notification.body || data.body || '',
+            icon: resolvedIcon,
+            badge: resolvedBadge,
+            schoolName: data.school_name || '',
+            url: data.url || data.link || '/notifications',
+            priority: data.priority || 'normal',
+          },
+        });
+      }
+    }).catch(() => {});
   });
 }
 
@@ -127,21 +147,36 @@ self.addEventListener('push', (event) => {
   if (!message || message.provider !== 'webpush') return;
   event.waitUntil((async () => {
     const resolvedIcon = message.icon || '/icon-192.png';
-    const resolvedBadge = message.badge || resolvedIcon || '/icon-192.png';
+    const resolvedBadge = message.badge || '/api/v1/public/site/notification-badge';
+    const isLow = message.priority === 'low';
     await self.registration.showNotification(message.title || 'E-MADAARIS', {
       body: message.body || '',
       icon: resolvedIcon,
       badge: resolvedBadge,
       tag: message.tag || 'emadaaris',
       renotify: Boolean(message.tag),
-      silent: message.priority === 'low',
+      requireInteraction: message.priority === 'urgent',
+      silent: isLow,
+      vibrate: isLow ? undefined : [180, 90, 180],
       timestamp: message.sent_at ? new Date(message.sent_at).getTime() : Date.now(),
       data: { url: message.url || '/notifications' },
     });
-    // The page is told so it can refresh the bell. It deliberately does not raise a second alert for
-    // this one — the notification that was just shown is the alert.
+    // The page is told so it can refresh the bell and surface an in-app banner if visible.
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    for (const client of clients) client.postMessage({ type: 'emadaaris:push-received' });
+    for (const client of clients) {
+      client.postMessage({
+        type: 'emadaaris:push-received',
+        payload: {
+          title: message.title || 'E-MADAARIS',
+          body: message.body || '',
+          icon: resolvedIcon,
+          badge: resolvedBadge,
+          schoolName: message.school_name || '',
+          url: message.url || '/notifications',
+          priority: message.priority || 'normal',
+        },
+      });
+    }
   })());
 });
 

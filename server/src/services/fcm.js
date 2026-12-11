@@ -154,16 +154,30 @@ async function bearerToken() {
   }
 }
 
-function linkUrl(link) {
-  const path = link || '/';
-  if (/^https?:\/\//i.test(path)) return path;
-  return `${env.appBaseUrl.replace(/\/+$/, '')}/${String(path).replace(/^\/+/, '')}`;
+function resolveBaseOrigin(originOverride = '') {
+  const custom = String(originOverride || '').trim().replace(/\/+$/, '');
+  if (custom) return custom;
+  const appBase = String(env.appBaseUrl || '').trim().replace(/\/+$/, '');
+  if (appBase && !/\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(appBase)) return appBase;
+  const domain = String(env.platformBaseDomain || '').trim();
+  if ((env.nodeEnv === 'production' || process.env.VERCEL === '1') && domain && !/^(localhost|127\.0\.0\.1)/i.test(domain)) {
+    return `https://${domain}`;
+  }
+  return appBase || 'http://localhost:5173';
 }
 
-export function buildMessage(token, { title, body, link, tag, icon, badge, priority, schoolName }) {
+function linkUrl(link, originOverride = '') {
+  const path = link || '/';
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${resolveBaseOrigin(originOverride)}/${String(path).replace(/^\/+/, '')}`;
+}
+
+export function buildMessage(token, { title, body, link, tag, icon, badge, priority, schoolName, origin }) {
   const text = (value, fallback = '') => String(value ?? fallback);
-  const resolvedIcon = linkUrl(text(icon, '/icon-192.png'));
-  const resolvedBadge = linkUrl(text(badge || icon, '/icon-192.png'));
+  const resolvedIcon = linkUrl(text(icon, '/icon-192.png'), origin);
+  const resolvedBadge = linkUrl(text(badge, '/api/v1/public/site/notification-badge'), origin);
+  const isLow = String(priority || 'normal').toLowerCase() === 'low';
+  const isUrgent = String(priority || 'normal').toLowerCase() === 'urgent';
   return {
     message: {
       token,
@@ -180,15 +194,22 @@ export function buildMessage(token, { title, body, link, tag, icon, badge, prior
         priority: text(priority, 'normal'),
       },
       webpush: {
-        headers: { TTL: '3600' },
+        headers: {
+          TTL: '3600',
+          Urgency: isLow ? 'normal' : 'high',
+        },
         notification: {
           title: text(title),
           body: text(body),
           tag: text(tag, 'general'),
           icon: resolvedIcon,
           badge: resolvedBadge,
+          renotify: Boolean(tag),
+          requireInteraction: isUrgent,
+          silent: isLow,
+          ...(isLow ? {} : { vibrate: [180, 90, 180] }),
         },
-        fcmOptions: { link: linkUrl(link) },
+        fcmOptions: { link: linkUrl(link, origin) },
       },
     },
   };

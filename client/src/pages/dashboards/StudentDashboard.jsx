@@ -92,15 +92,14 @@ function WelcomeAvatar({ name, url, brandColor }) {
       <img
         src={url}
         alt={name}
-        className="rounded-4 object-fit-cover flex-shrink-0 border border-3 border-white shadow-sm"
-        style={{ width: 88, height: 88 }}
+        className="rounded-4 object-fit-cover flex-shrink-0 border border-3 border-white shadow-sm stu-welcome-avatar"
       />
     );
   }
   return (
     <div
-      className="rounded-4 d-inline-flex align-items-center justify-content-center flex-shrink-0 border border-3 border-white shadow-sm fw-bold fs-2"
-      style={{ width: 88, height: 88, background: hexToRgba(brandColor, 0.14), color: brandColor }}
+      className="rounded-4 d-inline-flex align-items-center justify-content-center flex-shrink-0 border border-3 border-white shadow-sm fw-bold fs-2 stu-welcome-avatar"
+      style={{ background: hexToRgba(brandColor, 0.14), color: brandColor }}
       aria-hidden="true"
     >
       {initials(name)}
@@ -245,7 +244,7 @@ export default function StudentDashboard() {
   ];
 
   return (
-    <div className="d-grid gap-3">
+    <div className="d-grid gap-3 stu-dashboard-root">
       {/* ── WELCOME HERO BANNER ────────────────────────────────────────────── */}
       <section
         className="rounded-4 border p-3 p-lg-4 position-relative overflow-hidden shadow-xs"
@@ -270,7 +269,7 @@ export default function StudentDashboard() {
                 </span>
                 {slogan ? <span className="small text-muted text-truncate d-none d-md-inline">· {slogan}</span> : null}
               </div>
-              <h1 className="h3 fw-bold mb-1 text-dark">
+              <h1 className="stu-hero-greeting fw-bold mb-1 text-dark">
                 {t('studentDash.welcomeBack', { defaultValue: 'Welcome back, {{name}}!', name })}
               </h1>
               <div className="small text-muted mb-2">
@@ -334,15 +333,15 @@ export default function StudentDashboard() {
       <StudentKpiStrip items={kpis} loading={loading && !data} idPrefix="sd" />
 
       {/* ── QUICK STUDENT PORTAL ACCESS STRIP ──────────────────────────────── */}
-      <div className="bg-white rounded-4 border p-2 px-3 shadow-xs">
-        <div className="d-flex flex-wrap align-items-center gap-2">
+      <div className="bg-white rounded-4 border p-2 px-sm-3 shadow-xs stu-quick-strip">
+        <div className="d-flex flex-wrap align-items-center gap-2 stu-quick-row">
           {shortcuts.map((s) => {
             const Icon = s.icon;
             return (
               <Link
                 key={s.to}
                 to={s.to}
-                className="btn btn-sm btn-light border rounded-3 px-2 py-1 d-inline-flex align-items-center gap-1 fw-medium text-dark text-decoration-none"
+                className="btn btn-sm btn-light border rounded-3 px-2 py-1 d-inline-flex align-items-center gap-1 fw-medium text-dark text-decoration-none text-nowrap"
                 style={{ fontSize: 12 }}
               >
                 <Icon size={13} style={{ color: s.color }} />
@@ -517,7 +516,7 @@ export default function StudentDashboard() {
               linkLabel={t('studentDash.viewAll', { defaultValue: 'Report Card' })}
               brandColor={brandColor}
             />
-            <div className="p-3 d-flex align-items-center gap-3 flex-grow-1">
+            <div className="p-3 d-flex flex-column flex-sm-row align-items-center gap-3 flex-grow-1">
               <StudentProgressDonut
                 percentage={ringPct}
                 color="#10b981"
@@ -568,7 +567,7 @@ export default function StudentDashboard() {
                     const Icon = subjectIcon(subject.name);
                     const palette = subjectColor(subject.id || subject.name);
                     return (
-                      <div key={subject.id || subject.name} className="col-6">
+                      <div key={subject.id || subject.name} className="col-12 col-sm-6">
                         <Link
                           to="/m/learning-materials"
                           className="rounded-3 border bg-light-subtle p-2 d-flex align-items-center gap-2 text-decoration-none h-100"

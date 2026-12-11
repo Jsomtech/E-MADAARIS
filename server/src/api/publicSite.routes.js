@@ -9,6 +9,7 @@ import { isFeatureEnabled } from '../services/entitlement.js';
 import { alertUsers, userIdsWithRoles } from '../services/notify.js';
 import { multiTenantSchemaReady, publicAnnouncementColumns } from '../services/schemaSupport.js';
 import { buildDefaultWebsiteContent, fetchSchoolSafe } from '../services/tenantDomains.js';
+import { buildSchoolNotificationBadgePng, fetchSafeBadgeSourceImage } from '../services/notificationBadge.js';
 import { getImageMetadata } from '../core/images.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -421,6 +422,33 @@ publicSiteRouter.get('/pwa-icon', async (req, res, next) => {
       ? t.school?.logo_url
       : (t.school?.favicon_url || t.settings?.branding?.faviconUrl || t.school?.logo_url);
     await proxySchoolAssetImage(url, res, 'Icon');
+  } catch (e) { next(e); }
+});
+
+/** Transparent 96x96 monochrome alpha PNG badge for Android/desktop notification status bars. */
+publicSiteRouter.get('/notification-badge', async (req, res, next) => {
+  try {
+    const t = await resolveManifestTenant(req);
+    const isSchool = t?.mode === 'school' && Boolean(t.school?.id);
+    const schoolName = isSchool
+      ? (t.school.short_name || t.settings?.branding?.shortName || t.school.school_name || 'School')
+      : 'E-MADAARIS';
+    const logoUrl = isSchool
+      ? (t.school.logo_url || t.school.favicon_url || t.settings?.branding?.faviconUrl || '')
+      : '';
+    const cacheKey = isSchool ? `${t.school.id}:${logoUrl}` : 'platform:default';
+    const sourceBuf = logoUrl ? await fetchSafeBadgeSourceImage(logoUrl) : null;
+    const badgePng = buildSchoolNotificationBadgePng({
+      imageBuffer: sourceBuf,
+      schoolName,
+      cacheKey,
+    });
+    res.set({
+      'Content-Type': 'image/png',
+      'Cache-Control': 'public, max-age=1800, stale-while-revalidate=86400',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.send(badgePng);
   } catch (e) { next(e); }
 });
 
