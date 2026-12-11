@@ -123,12 +123,15 @@ function buildColumns(lessons = [], breaks = [], entries = [], periods = [], per
 
 export default function MyTimetablePage() {
   const { profile } = useAuth();
+  const { brandColor } = useStudentBrand();
   const [selectedChildId, setSelectedChildId] = useState('');
   const [viewMode, setViewMode] = useState('weekly');
   const [selectedDay, setSelectedDay] = useState('');
 
   const ttReq = useApi('/school/me/timetable', selectedChildId ? { student_id: selectedChildId } : undefined);
   const data = ttReq.data;
+  const isTeacher = data?.mode === 'teacher';
+  const isStudentMode = !isTeacher && (data?.mode === 'student' || profile?.primaryRole === 'student');
 
   const workingDays = useMemo(
     () => (data?.workingDays?.length ? data.workingDays.map(normDay) : ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday']),
@@ -192,31 +195,6 @@ export default function MyTimetablePage() {
     return [...dayLessons, ...dayBreaks].sort((a, b) => a.start.localeCompare(b.start));
   }, [effectiveLessons, breaks, workingDays, selectedDay]);
 
-  async function handleExportPdf() {
-    try {
-      if (data?.mode === 'teacher') {
-        await downloadFile(`/school/timetables/export?format=pdf&scope=teacher&teacher_id=${profile?.userId || ''}`, 'my-teaching-timetable.pdf');
-      } else if (data?.timetable?.id) {
-        await downloadFile(`/school/timetables/export?format=pdf&scope=weekly&timetable_id=${data.timetable.id}`, 'class-timetable.pdf');
-      } else {
-        window.print();
-      }
-    } catch (err) {
-      toast.error(err.message || 'Export failed.');
-    }
-  }
-
-  if (ttReq.loading) return <Spinner label="Loading Timetable…" />;
-  if (ttReq.error) return <ErrorState error={ttReq.error} onRetry={ttReq.reload} />;
-
-  const { brandColor } = useStudentBrand();
-  const isTeacher = data?.mode === 'teacher';
-  const isStudentMode = !isTeacher && (data?.mode === 'student' || profile?.primaryRole === 'student');
-  const wl = data?.workload || { totalLessons: 0, totalHours: 0, classesCount: 0, daysCount: 0, subjects: [], classes: [] };
-  const ttMeta = data?.timetable;
-  const student = data?.student;
-  const children = data?.children || [];
-
   const studentStats = useMemo(() => {
     if (!isStudentMode) return null;
     const todayLessonsCount = effectiveLessons.filter((l) => normDay(l.day_of_week) === clock.weekday).length;
@@ -264,6 +242,28 @@ export default function MyTimetablePage() {
       },
     ];
   }, [isStudentMode, effectiveLessons, workingDays, clock.weekday, brandColor, data?.timezone]);
+
+  async function handleExportPdf() {
+    try {
+      if (data?.mode === 'teacher') {
+        await downloadFile(`/school/timetables/export?format=pdf&scope=teacher&teacher_id=${profile?.userId || ''}`, 'my-teaching-timetable.pdf');
+      } else if (data?.timetable?.id) {
+        await downloadFile(`/school/timetables/export?format=pdf&scope=weekly&timetable_id=${data.timetable.id}`, 'class-timetable.pdf');
+      } else {
+        window.print();
+      }
+    } catch (err) {
+      toast.error(err.message || 'Export failed.');
+    }
+  }
+
+  if (ttReq.loading) return <Spinner label="Loading Timetable…" />;
+  if (ttReq.error) return <ErrorState error={ttReq.error} onRetry={ttReq.reload} />;
+
+  const wl = data?.workload || { totalLessons: 0, totalHours: 0, classesCount: 0, daysCount: 0, subjects: [], classes: [] };
+  const ttMeta = data?.timetable;
+  const student = data?.student;
+  const children = data?.children || [];
 
   return (
     <div className="ttm-page">
