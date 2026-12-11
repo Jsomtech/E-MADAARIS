@@ -316,7 +316,7 @@ export default function SchoolAdminDashboard() {
       style={{
         '--school-primary': primaryColor,
         '--school-secondary': secondaryColor,
-        '--school-primary-ink': activeColors?.primaryInk || '#ffffff',
+        '--school-primary-ink': branding.primaryInk || '#ffffff',
       }}
     >
       {/* ── WELCOME HERO BANNER WITH LOGO-DRIVEN BRAND SWOOSH ── */}
