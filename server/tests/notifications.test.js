@@ -6,6 +6,10 @@ import { DEFAULT_ROLE_PERMISSIONS } from '../src/config/roleDefaults.js';
 import { errorHandler } from '../src/middleware/error.js';
 import { notificationsOpsRouter } from '../src/api/flows/notificationComposer.js';
 import { bucketForNotification, NOTIFICATION_BUCKETS, notificationsRouter } from '../src/api/flows/extras.js';
+import { accountRouter as pushAccountRouter } from '../src/api/push.routes.js';
+import { resolveSchoolPushBranding } from '../src/services/pushDelivery.js';
+import { buildWebPushPayload } from '../src/services/webpush.js';
+import { buildMessage as buildFcmMessage } from '../src/services/fcm.js';
 import {
   assertMayCompose,
   assertSectionInClasses,
@@ -281,4 +285,79 @@ test('Inbox bucket classification and HTTP query validation for Notifications UI
   // Invalid UUID on single-notification GET returns 404 safely
   const badId = await httpRequest(app, 'GET', '/school/notifications/not-a-uuid');
   assert.equal(badId.status, 404);
+});
+
+test('Push notifications resolve per-school logo icon without cross-tenant leakage', async () => {
+  const SCHOOL_A_LOGO = 'https://cdn.example.com/branding/school-a/logo.png';
+  const SCHOOL_B_LOGO = 'https://cdn.example.com/branding/school-b/logo.png';
+  const SCHOOL_B = '11111111-1111-1111-1111-111111111112';
+  const SCHOOL_EMPTY = '11111111-1111-1111-1111-111111111113';
+
+  const schoolsById = new Map([
+    [SCHOOL_ID, { id: SCHOOL_ID, school_name: 'Baydhabo Bedrock', short_name: 'Bedrock', logo_url: SCHOOL_A_LOGO, favicon_url: null }],
+    [SCHOOL_B, { id: SCHOOL_B, school_name: 'Baydhabo Janaay', short_name: 'Janaay', logo_url: SCHOOL_B_LOGO, favicon_url: null }],
+    [SCHOOL_EMPTY, { id: SCHOOL_EMPTY, school_name: 'No Logo School', short_name: null, logo_url: null, favicon_url: null }],
+  ]);
+
+  const mockSupabase = {
+    from(table) {
+      let targetId = null;
+      const chain = {
+        select() { return chain; },
+        eq(col, val) { if (col === 'id' || col === 'school_id') targetId = val; return chain; },
+        maybeSingle() {
+          if (table === 'schools') return Promise.resolve({ data: schoolsById.get(targetId) || null, error: null });
+          return Promise.resolve({ data: null, error: null });
+        },
+      };
+      return chain;
+    },
+  };
+
+  const brandA = await resolveSchoolPushBranding(mockSupabase, SCHOOL_ID);
+  assert.equal(brandA.icon, SCHOOL_A_LOGO);
+  assert.equal(brandA.schoolName, 'Bedrock');
+
+  const brandB = await resolveSchoolPushBranding(mockSupabase, SCHOOL_B);
+  assert.equal(brandB.icon, SCHOOL_B_LOGO);
+  assert.equal(brandB.schoolName, 'Janaay');
+  assert.notEqual(brandA.icon, brandB.icon);
+
+  const brandFallback = await resolveSchoolPushBranding(mockSupabase, SCHOOL_EMPTY);
+  assert.match(brandFallback.icon, /\/icon-192\.png$/);
+
+  const webPayload = JSON.parse(buildWebPushPayload({
+    title: 'Fee Receipt Issued',
+    body: 'Payment confirmed',
+    link: '/school/my-fees',
+    icon: brandA.icon,
+    badge: brandA.badge,
+    schoolName: brandA.schoolName,
+  }));
+  assert.equal(webPayload.provider, 'webpush');
+  assert.equal(webPayload.icon, SCHOOL_A_LOGO);
+  assert.equal(webPayload.badge, SCHOOL_A_LOGO);
+  assert.equal(webPayload.school_name, 'Bedrock');
+
+  const fcmMsg = buildFcmMessage('fcm-token-12345678901234567890', {
+    title: 'New Announcement',
+    body: 'Exam starts Monday',
+    link: '/notifications',
+    icon: brandB.icon,
+    badge: brandB.badge,
+    schoolName: brandB.schoolName,
+  });
+  assert.equal(fcmMsg.message.data.icon, SCHOOL_B_LOGO);
+  assert.equal(fcmMsg.message.data.school_name, 'Janaay');
+  assert.equal(fcmMsg.message.webpush.notification.icon, SCHOOL_B_LOGO);
+  assert.equal(fcmMsg.message.webpush.notification.badge, SCHOOL_B_LOGO);
+
+  const app = express();
+  app.use(express.json());
+  app.use('/account', pushAccountRouter);
+  const pubRes = await httpRequest(app, 'GET', '/account/push-public-key');
+  assert.equal(pubRes.status, 200);
+  assert.equal(typeof pubRes.json?.data?.webpushReady, 'boolean');
+  assert.equal(typeof pubRes.json?.data?.fcmReady, 'boolean');
+  assert.equal('privateKey' in (pubRes.json?.data || {}), false);
 });

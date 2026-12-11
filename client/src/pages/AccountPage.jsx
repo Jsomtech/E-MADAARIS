@@ -198,21 +198,29 @@ export default function AccountPage() {
 
   useEffect(() => {
     let alive = true;
-    import('../services/push.js')
-      .then(async (service) => {
-        const webpushReady = await service.getPushPublicKey().then((key) => Boolean(key?.ready)).catch(() => false);
-        if (!alive) return;
-        setPush((state) => ({
-          ...state,
-          configured: service.isPushConfigured || webpushReady,
-          missing: service.isPushConfigured ? [] : service.missingPushConfig(),
-          enabled: Boolean(service.pushProvider()),
-          provider: service.pushProvider(),
-          permission: service.notificationPermission(),
-        }));
-      })
-      .catch(() => { if (alive) setPush((state) => ({ ...state, configured: false })); });
-    return () => { alive = false; };
+    const syncPush = () => {
+      import('../services/push.js')
+        .then(async (service) => {
+          const keyInfo = await service.getPushPublicKey().catch(() => null);
+          const webpushReady = Boolean(keyInfo?.ready || keyInfo?.webpushReady || keyInfo?.fcmReady);
+          if (!alive) return;
+          setPush((state) => ({
+            ...state,
+            configured: service.isPushConfigured || webpushReady,
+            missing: service.isPushConfigured ? [] : service.missingPushConfig(),
+            enabled: Boolean(service.pushProvider()),
+            provider: service.pushProvider(),
+            permission: service.notificationPermission(),
+          }));
+        })
+        .catch(() => { if (alive) setPush((state) => ({ ...state, configured: false })); });
+    };
+    syncPush();
+    window.addEventListener('emadaaris:push-status-changed', syncPush);
+    return () => {
+      alive = false;
+      window.removeEventListener('emadaaris:push-status-changed', syncPush);
+    };
   }, []);
 
   const ovProfile = overview?.profile || {};

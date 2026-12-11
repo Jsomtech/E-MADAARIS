@@ -48,13 +48,17 @@ export function AuthProvider({ children }) {
     return () => window.removeEventListener('emadaaris:features-updated', onFeaturesUpdated);
   }, [loadSession]);
 
-  // A push token identifies the browser, not the person, so every sign-in moves this device onto the
-  // account now holding the keyboard. Without it, a shared staff tablet keeps alerting the last user.
+  // Keep push devices registered & synced onto whoever is signed in on this browser so
+  // alerts reach them on their lock screen / desktop even before opening the app.
   useEffect(() => {
     if (!profile?.userId) return undefined;
     let alive = true;
     import('../services/push.js')
-      .then((service) => { if (alive) service.resyncPushToken(); })
+      .then((service) => {
+        if (!alive) return;
+        service.initFirebaseAnalytics();
+        service.ensurePushSubscription();
+      })
       .catch(() => {});
     return () => { alive = false; };
   }, [profile?.userId]);

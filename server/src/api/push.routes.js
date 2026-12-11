@@ -217,8 +217,17 @@ accountRouter.post('/push-token/remove', async (req, res, next) => {
  * served, and never leaves this process.
  */
 accountRouter.get('/push-public-key', (req, res) => {
-  const webpush = pushReadiness().providers.webpush;
-  res.json({ data: { ready: webpush.ready, publicKey: webpush.publicKey, reason: webpush.reason } });
+  const status = pushReadiness();
+  const webpush = status.providers.webpush;
+  res.json({
+    data: {
+      ready: webpush.ready,
+      publicKey: webpush.publicKey,
+      reason: webpush.reason,
+      fcmReady: Boolean(status.providers.fcm.ready),
+      webpushReady: Boolean(webpush.ready),
+    },
+  });
 });
 
 /** How many browsers this account has registered, and over which transport each one answers. */
@@ -294,11 +303,14 @@ accountRouter.post('/push-test', testLimiter, mayTestPush, async (req, res, next
   try {
     const { note } = z.object({ note: z.string().trim().max(120).optional() }).parse(req.body || {});
     const scope = req.auth.type === 'platform' ? 'platform' : 'school';
+    const schoolTitle = scope === 'school' && req.auth.school?.school_name
+      ? `${req.auth.school.school_name} — Push is active`
+      : 'E-MADAARIS push is working';
     const outcome = await sendPushToUsers([req.auth.userId], {
       scope,
       schoolId: scope === 'school' ? req.auth.schoolId : null,
-      title: 'E-MADAARIS push is working',
-      body: note || 'This is a test of your registered browsers.',
+      title: schoolTitle,
+      body: note || 'Notifications are active on this device even before opening the app.',
       link: '/notifications',
       tag: 'test',
     });

@@ -15,6 +15,11 @@ if (!fs.existsSync(sourcePath)) {
 }
 
 const parsed = dotenv.parse(fs.readFileSync(sourcePath, 'utf8'));
+const clientEnvPath = path.join(rootDir, 'client', '.env');
+const clientParsed = fs.existsSync(clientEnvPath)
+  ? dotenv.parse(fs.readFileSync(clientEnvPath, 'utf8'))
+  : {};
+const mergedVite = { ...clientParsed, ...parsed };
 
 // Strip localhost defaults for Vercel deployment; preserve custom production URLs if already set.
 const isLocal = (v) => !v || /localhost|127\.0\.0\.1/i.test(v);
@@ -82,8 +87,8 @@ setIfPresent('VAPID_PRIVATE_KEY', parsed.VAPID_PRIVATE_KEY);
 setIfPresent('VAPID_SUBJECT', parsed.VAPID_SUBJECT);
 setIfPresent('PUSH_TTL_SECONDS', parsed.PUSH_TTL_SECONDS);
 
-// Client Firebase VITE_* keys if present
-for (const [k, v] of Object.entries(parsed)) {
+// Client Firebase VITE_* keys if present (root .env overrides client/.env)
+for (const [k, v] of Object.entries(mergedVite)) {
   if (k.startsWith('VITE_') && !(k in out) && v) {
     out[k] = v;
   }

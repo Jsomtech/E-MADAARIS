@@ -35,8 +35,10 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { humanize } from '../config/resources.jsx';
 import { EmptyState, ErrorState, Spinner } from '../components/ui/Basics.jsx';
 import { Modal } from '../components/ui/Modal.jsx';
+import BrandLogo from '../components/brand/BrandLogo.jsx';
 import { SchoolIdentityRibbon } from '../components/brand/SchoolIdentityBanner.jsx';
 import { hexToRgba, useStudentBrand } from '../components/student/StudentPortalPrimitives.jsx';
+import { useSchoolBranding } from '../utils/schoolBranding.js';
 
 const DEFAULT_PAGE_SIZE = 6;
 const PAGE_SIZE_OPTIONS = [6, 12, 25];
@@ -140,6 +142,43 @@ export default function NotificationsPage() {
   const { t } = useTranslation();
   const { profile, can } = useAuth();
   const { brandColor } = useStudentBrand();
+  const branding = useSchoolBranding();
+  const [pushReadyState, setPushReadyState] = useState({ supported: false, enabled: false, permission: 'default', busy: false });
+
+  useEffect(() => {
+    let alive = true;
+    async function syncPushState() {
+      try {
+        const service = await import('../services/push.js');
+        if (!alive) return;
+        setPushReadyState((prev) => ({
+          ...prev,
+          supported: service.isPushSupported(),
+          enabled: Boolean(service.pushProvider()),
+          permission: service.notificationPermission(),
+        }));
+      } catch { /* ignore */ }
+    }
+    syncPushState();
+    window.addEventListener('emadaaris:push-status-changed', syncPushState);
+    return () => {
+      alive = false;
+      window.removeEventListener('emadaaris:push-status-changed', syncPushState);
+    };
+  }, []);
+
+  const handleEnablePushQuick = async () => {
+    setPushReadyState((p) => ({ ...p, busy: true }));
+    try {
+      const service = await import('../services/push.js');
+      await service.enablePush();
+      toast.success(t('account.pushEnabled', { defaultValue: 'Push notifications enabled on this device' }));
+    } catch (err) {
+      toast.error(err.message || 'Could not enable push notifications.');
+    } finally {
+      setPushReadyState((p) => ({ ...p, busy: false }));
+    }
+  };
   const isStudentView = profile?.primaryRole === 'student'
     || ((profile?.roles || []).includes('student')
       && !(profile?.roles || []).some((r) => ['admin', 'teacher', 'staff', 'parent', 'super_admin'].includes(r)));
@@ -394,7 +433,9 @@ export default function NotificationsPage() {
       <div className="tx-hero tnf-hero">
         <div className="d-flex align-items-center gap-3 min-width-0">
           <div className="tx-hero-ico tnf-hero-ico">
-            <Bell size={24} />
+            {branding.isSchool && branding.logoUrl
+              ? <BrandLogo school={branding.school} logoUrl={branding.logoUrl} tile style={{ width: 40, height: 40, borderRadius: 10 }} />
+              : <Bell size={24} />}
           </div>
           <div className="min-width-0">
             <div className="d-flex align-items-center gap-2 flex-wrap">
@@ -416,6 +457,17 @@ export default function NotificationsPage() {
         </div>
 
         <div className="d-flex align-items-center gap-2 flex-wrap">
+          {pushReadyState.supported && (!pushReadyState.enabled || pushReadyState.permission !== 'granted') && pushReadyState.permission !== 'denied' && (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary fw-semibold d-inline-flex align-items-center gap-1"
+              disabled={pushReadyState.busy}
+              onClick={handleEnablePushQuick}
+            >
+              <Smartphone size={14} />
+              <span>{pushReadyState.busy ? 'Enabling…' : t('notifications.enablePushShort', { defaultValue: 'Enable Device Alerts' })}</span>
+            </button>
+          )}
           <button
             type="button"
             className="tnf-hero-ghost-btn"
@@ -656,8 +708,17 @@ export default function NotificationsPage() {
                   onClick={() => handleSelectRow(item)}
                 >
                   <span className={`tnf-unread-dot ${!item.is_read ? 'visible' : ''}`} aria-hidden="true" />
-                  <span className={`tnf-item-ico ${v.iconTone}`}>
-                    <ItemIcon size={18} />
+                  <span className={`tnf-item-ico ${v.iconTone} position-relative`}>
+                    {branding.isSchool && branding.logoUrl ? (
+                      <>
+                        <BrandLogo school={branding.school} logoUrl={branding.logoUrl} tile style={{ width: 32, height: 32, borderRadius: 9 }} />
+                        <span className="tnf-item-cat-dot" aria-hidden="true">
+                          <ItemIcon size={10} />
+                        </span>
+                      </>
+                    ) : (
+                      <ItemIcon size={18} />
+                    )}
                   </span>
                   <span className="min-width-0 flex-grow-1 text-start">
                     <span className="tnf-item-title d-block text-truncate">{item.title}</span>
@@ -904,21 +965,55 @@ export default function NotificationsPage() {
 function DeviceCard() {
   const { t } = useTranslation();
   const { profile, can } = useAuth();
+  const branding = useSchoolBranding();
   const maySendNotices = profile?.type === 'platform' || can('notifications.send');
   const [status, setStatus] = useState(null);
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
+  const [toggleBusy, setToggleBusy] = useState(false);
+  const [clientPush, setClientPush] = useState({ supported: false, enabled: false, permission: 'default', provider: null });
+
+  const refreshPushCard = useCallback(async () => {
+    try {
+      const service = await import('../services/push.js');
+      const data = await service.getPushStatus();
+      setStatus(data);
+      setClientPush({
+        supported: service.isPushSupported(),
+        enabled: Boolean(service.pushProvider()),
+        permission: service.notificationPermission(),
+        provider: service.pushProvider(),
+      });
+    } catch (error) {
+      setFailure(error.message);
+    }
+  }, []);
 
   useEffect(() => {
-    let alive = true;
-    import('../services/push.js')
-      .then(async (service) => {
-        const data = await service.getPushStatus();
-        if (alive) setStatus(data);
-      })
-      .catch((error) => { if (alive) setFailure(error.message); });
-    return () => { alive = false; };
-  }, []);
+    refreshPushCard();
+    window.addEventListener('emadaaris:push-status-changed', refreshPushCard);
+    return () => window.removeEventListener('emadaaris:push-status-changed', refreshPushCard);
+  }, [refreshPushCard]);
+
+  const toggleDevicePush = async () => {
+    setToggleBusy(true);
+    setFailure('');
+    try {
+      const service = await import('../services/push.js');
+      if (clientPush.enabled) {
+        await service.disablePush();
+        toast.success(t('account.pushDisabled', { defaultValue: 'Push notifications turned off on this device' }));
+      } else {
+        await service.enablePush();
+        toast.success(t('account.pushEnabled', { defaultValue: 'Push notifications enabled on this device' }));
+      }
+      await refreshPushCard();
+    } catch (error) {
+      setFailure(error.message);
+    } finally {
+      setToggleBusy(false);
+    }
+  };
 
   const sendTest = async () => {
     setBusy(true);
@@ -948,7 +1043,7 @@ function DeviceCard() {
     const by = status.by_provider || {};
     const transports = [
       by.fcm ? t('notifications.viaFcm', { defaultValue: '{{count}} on Firebase', count: by.fcm }) : null,
-      by.webpush ? t('notifications.viaWebPush', { defaultValue: '{{count}} on Web Push (iPhone/iPad)', count: by.webpush }) : null,
+      by.webpush ? t('notifications.viaWebPush', { defaultValue: '{{count}} on Web Push', count: by.webpush }) : null,
     ].filter(Boolean).join(' · ');
     return t('notifications.liveOnDevices', {
       defaultValue: 'Push is live: the server is configured and this account has {{count}} browser(s) registered.{{transports}}',
@@ -959,11 +1054,30 @@ function DeviceCard() {
 
   return (
     <div className="border rounded-3 p-3">
-      <div className="d-flex align-items-center gap-2 mb-2">
-        <Smartphone size={16} className="text-muted" />
-        <strong className="small">{t('notifications.deviceTitle', { defaultValue: 'This device and the sender' })}</strong>
+      <div className="d-flex align-items-center justify-content-between gap-2 mb-2">
+        <div className="d-flex align-items-center gap-2">
+          {branding.isSchool && branding.logoUrl
+            ? <BrandLogo school={branding.school} logoUrl={branding.logoUrl} tile style={{ width: 22, height: 22, borderRadius: 6 }} />
+            : <Smartphone size={16} className="text-muted" />}
+          <strong className="small">{t('notifications.deviceTitle', { defaultValue: 'This device and the sender' })}</strong>
+        </div>
+        {clientPush.supported && (
+          <button
+            type="button"
+            className={`btn btn-sm ${clientPush.enabled ? 'btn-outline-secondary' : 'btn-primary'} fw-semibold`}
+            disabled={toggleBusy || clientPush.permission === 'denied'}
+            onClick={toggleDevicePush}
+          >
+            {toggleBusy ? '…' : clientPush.enabled ? 'Turn Off This Device' : 'Enable on This Device'}
+          </button>
+        )}
       </div>
       <div className="small text-muted mb-3">{summary()}</div>
+      {clientPush.permission === 'denied' && (
+        <div className="small text-danger mb-2">
+          {t('account.pushBlocked', { defaultValue: 'Notifications are blocked for this site. Allow them in browser settings, then try again.' })}
+        </div>
+      )}
       <div className="d-flex align-items-center gap-2 flex-wrap">
         {maySendNotices && (
           <button type="button" className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1"

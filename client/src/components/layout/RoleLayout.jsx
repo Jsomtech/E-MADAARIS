@@ -17,6 +17,116 @@ import { useSchoolBranding } from '../../utils/schoolBranding.js';
 import { isRunningStandalone, promptInstall, watchInstallable, watchOnline } from '../../services/pwa.js';
 import AcknowledgmentGate from '../notifications/AcknowledgmentGate.jsx';
 
+function PushOptInBanner({ profile, branding }) {
+  const { t } = useTranslation();
+  const [visible, setVisible] = useState(false);
+  const [iosHint, setIosHint] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    async function evaluate() {
+      if (!profile?.userId) { setVisible(false); return; }
+      try {
+        const service = await import('../../services/push.js');
+        if (!alive) return;
+        if (!service.isPushSupported()) {
+          if (service.devicePlatform() === 'ios' && !isRunningStandalone() && !service.isPushPromptSnoozed(profile.userId)) {
+            setIosHint(true);
+            setVisible(true);
+          } else {
+            setVisible(false);
+          }
+          return;
+        }
+        setIosHint(false);
+        const perm = service.notificationPermission();
+        if (perm !== 'default' || service.isPushOptedOut() || service.isPushPromptSnoozed(profile.userId)) {
+          setVisible(false);
+          return;
+        }
+        const keyInfo = await service.getPushPublicKey().catch(() => null);
+        if (!alive) return;
+        const ready = Boolean(keyInfo?.webpushReady || keyInfo?.fcmReady || keyInfo?.ready || service.isPushConfigured);
+        setVisible(ready);
+      } catch {
+        if (alive) setVisible(false);
+      }
+    }
+    evaluate();
+    window.addEventListener('emadaaris:push-status-changed', evaluate);
+    return () => {
+      alive = false;
+      window.removeEventListener('emadaaris:push-status-changed', evaluate);
+    };
+  }, [profile?.userId]);
+
+  if (!visible) return null;
+
+  const enableNow = async () => {
+    setBusy(true);
+    try {
+      const service = await import('../../services/push.js');
+      await service.enablePush();
+      setVisible(false);
+      toast.success(t('account.pushEnabled', {
+        defaultValue: `${branding.shortName} notifications are now active on this device.`,
+      }));
+    } catch (err) {
+      toast.error(err.message || 'Could not enable push notifications.');
+      try {
+        const service = await import('../../services/push.js');
+        if (service.notificationPermission() !== 'default') setVisible(false);
+      } catch { /* noop */ }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const dismissNow = async () => {
+    setVisible(false);
+    try {
+      const service = await import('../../services/push.js');
+      service.snoozePushPrompt(profile?.userId || '');
+    } catch { /* noop */ }
+  };
+
+  return (
+    <div className="push-optin-banner no-print mb-3" role="region" aria-label="Push notifications setup">
+      <div className="d-flex align-items-center gap-2 gap-md-3 min-width-0">
+        <span className="push-optin-logo flex-shrink-0">
+          {branding.isSchool
+            ? <BrandLogo school={branding.school} logoUrl={branding.logoUrl} tile style={{ width: 34, height: 34, borderRadius: 9 }} />
+            : <Bell size={18} />}
+        </span>
+        <div className="min-width-0">
+          <div className="fw-bold small text-truncate">
+            {iosHint
+              ? `Add ${branding.shortName} to your Home Screen for lock-screen notifications`
+              : `Get instant alerts from ${branding.shortName}`}
+          </div>
+          <div className="small push-optin-sub text-truncate">
+            {iosHint
+              ? 'On iPhone/iPad Safari, tap Share -> Add to Home Screen, then open the app and turn on notifications.'
+              : 'Receive announcements, attendance, exam results, fees, and messages before opening the app.'}
+          </div>
+        </div>
+      </div>
+      <div className="d-flex align-items-center gap-2 flex-shrink-0">
+        {!iosHint && (
+          <button type="button" className="btn btn-sm btn-primary fw-semibold d-inline-flex align-items-center gap-1" disabled={busy} onClick={enableNow}>
+            <Bell size={13} />
+            <span>{busy ? 'Enabling…' : 'Enable Notifications'}</span>
+          </button>
+        )}
+        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={dismissNow} aria-label="Dismiss notification prompt">
+          {iosHint ? 'Got it' : 'Later'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function initials(name) {
   const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
   if (!parts.length) return 'U';
@@ -54,6 +164,7 @@ function Dropdown({ trigger, children, buttonClassName = 'user-chip' }) {
 
 function NotificationBell() {
   const { t } = useTranslation();
+  const branding = useSchoolBranding();
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   const navigate = useNavigate();
@@ -109,9 +220,14 @@ function NotificationBell() {
       </button>
       {open && (
         <div className="dropdown-panel position-absolute end-0 mt-2" style={{ width: 340, zIndex: 1090 }}>
-          <div className="d-flex justify-content-between align-items-center px-2 pt-1 pb-2">
-            <strong className="small">{t('common.notifications')}</strong>
-            <button type="button" className="btn btn-sm btn-link p-0 text-decoration-none small"
+          <div className="d-flex justify-content-between align-items-center px-2 pt-1 pb-2 gap-2">
+            <span className="d-inline-flex align-items-center gap-2 min-width-0">
+              {branding.isSchool && (
+                <BrandLogo school={branding.school} logoUrl={branding.logoUrl} tile style={{ width: 20, height: 20, borderRadius: 5, flexShrink: 0 }} />
+              )}
+              <strong className="small text-truncate">{t('common.notifications')}</strong>
+            </span>
+            <button type="button" className="btn btn-sm btn-link p-0 text-decoration-none small flex-shrink-0"
               onClick={() => {
                 apiPost('/school/notifications/read-all', {}).then(() => {
                   refetch();
@@ -264,15 +380,26 @@ export default function RoleLayout() {
           const title = notification.title || data.title;
           if (!title) return;
           const body = notification.body || data.body || '';
+          const toastIcon = notification.icon || data.icon || branding.logoUrl || '/icon-192.png';
           window.dispatchEvent(new Event('emadaaris:push'));
-          toast.info(body ? `${title} — ${body}` : title, {
-            onClick: () => navigate(data.url || data.link || '/notifications'),
-          });
+          toast.info(
+            <div className="d-flex align-items-center gap-2">
+              <img src={toastIcon} alt="" style={{ width: 28, height: 28, borderRadius: 7, objectFit: 'cover', flexShrink: 0 }} />
+              <div className="min-width-0">
+                <div className="fw-semibold small text-truncate">{title}</div>
+                {body ? <div className="small text-muted text-truncate">{body}</div> : null}
+              </div>
+            </div>,
+            {
+              icon: false,
+              onClick: () => navigate(data.url || data.link || '/notifications'),
+            },
+          );
         });
       })
       .catch(() => {});
     return () => { alive = false; if (typeof unlisten === 'function') unlisten(); };
-  }, [navigate]);
+  }, [navigate, branding.logoUrl]);
 
   // The worker cannot mint a replacement subscription or refresh the page's own state on its own, so it
   // talks through postMessage. Web Push has no foreground delivery path of its own — this is it.
@@ -384,6 +511,7 @@ export default function RoleLayout() {
           </Dropdown>
         </header>
         <main className="app-content">
+          <PushOptInBanner profile={profile} branding={branding} />
           <Outlet />
           <AcknowledgmentGate />
         </main>

@@ -19,14 +19,49 @@ const config = firebaseConfig;
 
 const TOKEN_KEY = 'emadaaris.pushToken';
 const ENDPOINT_KEY = 'emadaaris.pushEndpoint';
+const OPTOUT_KEY = 'emadaaris.pushOptOut';
+const PROMPT_SNOOZE_KEY = 'emadaaris.pushPromptSnoozeUntil';
+const SNOOZE_MS = 3 * 86400 * 1000;
+const REQUIRED_PUSH_KEYS = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'vapidKey'];
 
 export function missingPushConfig() {
-  return Object.entries(config).filter(([, value]) => !value).map(([key]) => key);
+  return REQUIRED_PUSH_KEYS.filter((key) => !config[key]);
 }
 
 export const isPushConfigured = missingPushConfig().length === 0;
 
+export function isPushSupported() {
+  return typeof window !== 'undefined'
+    && 'Notification' in window
+    && 'serviceWorker' in navigator
+    && 'PushManager' in window;
+}
+
 let messagingPromise = null;
+let analyticsStarted = false;
+
+async function ensureFirebaseApp() {
+  const { initializeApp, getApps } = await import('firebase/app');
+  const existing = getApps().find((candidate) => candidate.name === 'emadaaris-push');
+  if (existing) return existing;
+  return initializeApp(
+    Object.fromEntries(Object.entries(config).filter(([k, v]) => k !== 'vapidKey' && Boolean(v))),
+    'emadaaris-push',
+  );
+}
+
+/** Optional Web Analytics boot when measurementId is present; ignored silently if blocked. */
+export async function initFirebaseAnalytics() {
+  if (analyticsStarted || !config.measurementId || !config.apiKey || !config.appId || typeof window === 'undefined') return;
+  analyticsStarted = true;
+  try {
+    const [app, { getAnalytics, isSupported }] = await Promise.all([
+      ensureFirebaseApp(),
+      import('firebase/analytics'),
+    ]);
+    if (await isSupported()) getAnalytics(app);
+  } catch { /* blocked by adblocker / unsupported browser */ }
+}
 
 async function loadMessaging() {
   if (!isPushConfigured) {
@@ -34,13 +69,11 @@ async function loadMessaging() {
   }
   if (messagingPromise) return messagingPromise;
   messagingPromise = (async () => {
-    const [{ initializeApp, getApps }, { getMessaging, isSupported }] = await Promise.all([
-      import('firebase/app'),
+    const [app, { getMessaging, isSupported }] = await Promise.all([
+      ensureFirebaseApp(),
       import('firebase/messaging'),
     ]);
     if (!(await isSupported())) throw new Error('This browser does not support push notifications.');
-    const app = getApps().find((candidate) => candidate.name === 'emadaaris-push')
-      || initializeApp(config, 'emadaaris-push');
     return getMessaging(app);
   })().catch((error) => { messagingPromise = null; throw error; });
   return messagingPromise;
@@ -179,18 +212,28 @@ async function registerFcm(registration) {
   return { provider: 'fcm', token };
 }
 
+function emitPushStatusChanged() {
+  try { window.dispatchEvent(new Event('emadaaris:push-status-changed')); } catch { /* noop */ }
+}
+
 /** @returns {Promise<{provider: 'fcm'|'webpush'}>} */
 export async function enablePush() {
   await askPermission();
   const registration = await ensureWorker();
-  // Apple has no FCM in the browser, so an iPhone is never worth a failed first attempt.
-  const attempts = devicePlatform() === 'ios'
+  const serverCaps = await getPushPublicKey().catch(() => null);
+  const preferWebPushFirst = devicePlatform() === 'ios'
+    || (serverCaps && !serverCaps.fcmReady && serverCaps.webpushReady);
+  // Apple has no FCM in the browser; also prefer Web Push when FCM SA isn't yet placed on the server.
+  const attempts = preferWebPushFirst
     ? [registerWebPush, registerFcm]
     : [registerFcm, registerWebPush];
   let lastError = null;
   for (const register of attempts) {
     try {
-      return await register(registration);
+      const outcome = await register(registration);
+      try { localStorage.removeItem(OPTOUT_KEY); } catch { /* noop */ }
+      emitPushStatusChanged();
+      return outcome;
     } catch (error) {
       lastError = error;
     }
@@ -219,6 +262,65 @@ export async function disablePush() {
   }
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(ENDPOINT_KEY);
+  try { localStorage.setItem(OPTOUT_KEY, '1'); } catch { /* noop */ }
+  emitPushStatusChanged();
+}
+
+export function isPushOptedOut() {
+  try { return localStorage.getItem(OPTOUT_KEY) === '1'; } catch { return false; }
+}
+
+export function isPushPromptSnoozed(userId = '') {
+  try {
+    const key = userId ? `${PROMPT_SNOOZE_KEY}.${userId}` : PROMPT_SNOOZE_KEY;
+    const until = Number(localStorage.getItem(key) || 0);
+    return until > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+export function snoozePushPrompt(userId = '') {
+  try {
+    const key = userId ? `${PROMPT_SNOOZE_KEY}.${userId}` : PROMPT_SNOOZE_KEY;
+    localStorage.setItem(key, String(Date.now() + SNOOZE_MS));
+  } catch { /* noop */ }
+}
+
+/**
+ * Automatically subscribes or resyncs push registration whenever OS notification permission is
+ * already granted, so signed-in users immediately receive lock-screen/desktop alerts before
+ * opening the app without needing to visit Account Settings manually.
+ */
+export async function ensurePushSubscription() {
+  if (!isPushSupported() || isPushOptedOut()) return false;
+  if (notificationPermission() !== 'granted') return false;
+  try {
+    const serverCaps = await getPushPublicKey().catch(() => null);
+    const hasToken = Boolean(storedPushToken());
+    const hasEndpoint = Boolean(storedPushEndpoint());
+
+    if (hasToken && serverCaps && !serverCaps.fcmReady && serverCaps.webpushReady) {
+      await enablePush();
+      return true;
+    }
+    if (!hasToken && !hasEndpoint) {
+      if ((serverCaps && (serverCaps.webpushReady || serverCaps.fcmReady)) || isPushConfigured) {
+        await enablePush();
+        return true;
+      }
+      return false;
+    }
+    const synced = await resyncPushToken();
+    if (!synced && ((serverCaps && (serverCaps.webpushReady || serverCaps.fcmReady)) || isPushConfigured)) {
+      await enablePush();
+      return true;
+    }
+    if (synced) emitPushStatusChanged();
+    return synced;
+  } catch {
+    return false;
+  }
 }
 
 /** The live encryption keys behind a stored endpoint, read back out of the browser. */

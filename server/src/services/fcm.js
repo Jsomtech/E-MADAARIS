@@ -120,8 +120,10 @@ function linkUrl(link) {
   return `${env.appBaseUrl.replace(/\/+$/, '')}/${String(path).replace(/^\/+/, '')}`;
 }
 
-function buildMessage(token, { title, body, link, tag, icon, priority }) {
+export function buildMessage(token, { title, body, link, tag, icon, badge, priority, schoolName }) {
   const text = (value, fallback = '') => String(value ?? fallback);
+  const resolvedIcon = linkUrl(text(icon, '/icon-192.png'));
+  const resolvedBadge = linkUrl(text(badge || icon, '/icon-192.png'));
   return {
     message: {
       token,
@@ -130,6 +132,9 @@ function buildMessage(token, { title, body, link, tag, icon, priority }) {
       data: {
         title: text(title),
         body: text(body),
+        icon: resolvedIcon,
+        badge: resolvedBadge,
+        school_name: text(schoolName),
         url: text(link, '/'),
         tag: text(tag, 'general'),
         priority: text(priority, 'normal'),
@@ -140,8 +145,8 @@ function buildMessage(token, { title, body, link, tag, icon, priority }) {
           title: text(title),
           body: text(body),
           tag: text(tag, 'general'),
-          icon: linkUrl(text(icon, '/icon-192.png')),
-          badge: linkUrl(text(icon, '/icon-192.png')),
+          icon: resolvedIcon,
+          badge: resolvedBadge,
         },
         fcmOptions: { link: linkUrl(link) },
       },
@@ -184,7 +189,9 @@ export function isFcmToken(token) {
  * attempt is logged, which dead devices get retired — belongs to services/pushDelivery.js, because the
  * same message may go out over two transports in one fan-out.
  */
-export async function sendFcmToDevice(token, { title, body = '', link = '/', tag = 'general', icon, priority = 'normal' } = {}) {
+export async function sendFcmToDevice(token, {
+  title, body = '', link = '/', tag = 'general', icon, badge, priority = 'normal', schoolName = '',
+} = {}) {
   if (!loadCredentials()) return { ok: false, stale: false, detail: 'SENDER_NOT_CONFIGURED' };
   if (!isFcmToken(token)) return { ok: false, stale: true, detail: 'MALFORMED_TOKEN' };
   let bearer;
@@ -194,6 +201,6 @@ export async function sendFcmToDevice(token, { title, body = '', link = '/', tag
     // A clock skew or a revoked key shows up here; the message stays in the in-app inbox either way.
     return { ok: false, stale: false, detail: 'SENDER_CREDENTIALS_REJECTED', reason: error.message };
   }
-  return sendOne(bearer, token, buildMessage(token, { title, body, link, tag, icon, priority }));
+  return sendOne(bearer, token, buildMessage(token, { title, body, link, tag, icon, badge, priority, schoolName }));
 }
 

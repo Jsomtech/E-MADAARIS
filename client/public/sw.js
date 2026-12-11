@@ -12,7 +12,7 @@
  * cache, and third-party responses are not ours to keep. */
 
 const HOST_SCOPE = String(self.location.host || 'default').toLowerCase().replace(/[^a-z0-9.-]/g, '_');
-const VERSION = 'emadaaris-v5';
+const VERSION = 'emadaaris-v6';
 const SHELL_CACHE = `${VERSION}-${HOST_SCOPE}-shell`;
 const ASSETS_CACHE = `${VERSION}-${HOST_SCOPE}-assets`;
 
@@ -96,11 +96,14 @@ if (messaging) {
     if (data.provider === 'webpush') return;
     const notification = payload.notification || {};
     const title = notification.title || data.title || 'E-MADAARIS';
+    const resolvedIcon = notification.icon || data.icon || '/icon-192.png';
+    const resolvedBadge = notification.badge || data.badge || resolvedIcon || '/icon-192.png';
     self.registration.showNotification(title, {
       body: notification.body || data.body || '',
-      icon: notification.icon || data.icon || '/icon-192.png',
-      badge: '/icon-192.png',
+      icon: resolvedIcon,
+      badge: resolvedBadge,
       tag: data.tag || 'emadaaris',
+      renotify: Boolean(data.tag),
       data: { url: data.url || data.link || '/notifications' },
     });
   });
@@ -123,10 +126,12 @@ self.addEventListener('push', (event) => {
   }
   if (!message || message.provider !== 'webpush') return;
   event.waitUntil((async () => {
+    const resolvedIcon = message.icon || '/icon-192.png';
+    const resolvedBadge = message.badge || resolvedIcon || '/icon-192.png';
     await self.registration.showNotification(message.title || 'E-MADAARIS', {
       body: message.body || '',
-      icon: message.icon || '/icon-192.png',
-      badge: '/icon-192.png',
+      icon: resolvedIcon,
+      badge: resolvedBadge,
       tag: message.tag || 'emadaaris',
       renotify: Boolean(message.tag),
       silent: message.priority === 'low',
@@ -154,7 +159,8 @@ self.addEventListener('pushsubscriptionchange', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const url = event.notification.data?.url || '/notifications';
+  const rawData = event.notification.data || {};
+  const url = rawData.url || rawData.FCM_MSG?.data?.url || '/notifications';
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of windows) {

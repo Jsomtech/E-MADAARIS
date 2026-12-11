@@ -62,11 +62,18 @@ const URGENCY = { urgent: 'high', high: 'high', normal: 'normal', low: 'low' };
  * marks it: the same worker also receives FCM payloads, and each half of the worker must only handle
  * its own, or one message becomes two notifications on the recipient's screen.
  */
-export function buildWebPushPayload({ title, body = '', link = '/', tag = 'general', priority = 'normal', category, notificationId }) {
+export function buildWebPushPayload({
+  title, body = '', link = '/', tag = 'general', priority = 'normal', category, notificationId,
+  icon = '/icon-192.png', badge = null, schoolName = null,
+}) {
+  const safeIcon = String(icon || '/icon-192.png');
   return JSON.stringify({
     provider: 'webpush',
     title: String(title ?? ''),
     body: String(body ?? ''),
+    icon: safeIcon,
+    badge: String(badge || safeIcon),
+    school_name: schoolName ? String(schoolName) : undefined,
     url: String(link ?? '/'),
     tag: String(tag ?? 'general'),
     priority: String(priority ?? 'normal'),

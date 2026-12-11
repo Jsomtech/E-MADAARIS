@@ -6242,3 +6242,61 @@ textarea.form-control { min-height: 70px; resize: vertical; }
   box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.35);
 }
 
+/* Global Push Opt-In Banner & School Logo Badge in Notifications */
+.push-optin-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+  padding: 0.72rem 1rem;
+  border-radius: 0.9rem;
+  background: linear-gradient(95deg, rgba(37, 99, 235, 0.08), rgba(99, 102, 241, 0.05));
+  border: 1px solid rgba(37, 99, 235, 0.22);
+  color: var(--ink, #0f172a);
+}
+.school-branded .push-optin-banner {
+  background: linear-gradient(95deg, rgba(var(--school-primary-rgb, 37, 99, 235), 0.08), rgba(15, 23, 42, 0.02));
+  border-color: var(--school-primary, #2563eb);
+}
+.push-optin-logo {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-grid;
+  place-items: center;
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--school-primary, #2563eb);
+}
+.push-optin-sub {
+  color: var(--muted, #475569);
+  font-size: 0.78rem;
+}
+[data-theme='dark'] .push-optin-banner {
+  background: rgba(30, 41, 59, 0.85);
+  border-color: rgba(96, 165, 250, 0.35);
+  color: #f8fafc;
+}
+[data-theme='dark'] .push-optin-sub {
+  color: #cbd5e1;
+}
+.tnf-item-cat-dot {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  background: #ffffff;
+  color: #1e293b;
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.12);
+}
+[data-theme='dark'] .tnf-item-cat-dot {
+  background: #1e293b;
+  color: #f8fafc;
+  border-color: #475569;
+}
+

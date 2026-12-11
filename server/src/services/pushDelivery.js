@@ -1,4 +1,5 @@
 import { db } from '../config/supabase.js';
+import { env } from '../config/env.js';
 import { pushSenderStatus, sendFcmToDevice } from './fcm.js';
 import { webPushSenderStatus, sendWebPushToDevice } from './webpush.js';
 
@@ -130,6 +131,49 @@ async function applyLifecycle(stale, failing) {
   } catch { /* the next sign-in re-registers the device anyway */ }
 }
 
+function absolutizeAssetUrl(rawUrl, fallback = '/icon-192.png') {
+  const val = String(rawUrl || '').trim();
+  if (!val) return `${env.appBaseUrl.replace(/\/+$/, '')}${fallback}`;
+  if (/^https?:\/\//i.test(val)) return val;
+  return `${env.appBaseUrl.replace(/\/+$/, '')}/${val.replace(/^\/+/, '')}`;
+}
+
+/**
+ * Resolves a single school's own logo and display name for OS/PWA push notifications.
+ * Enforces strict school_id lookup so one school's logo never leaks onto another tenant's alerts.
+ */
+export async function resolveSchoolPushBranding(supabase, schoolId) {
+  const defaultIcon = absolutizeAssetUrl('/icon-192.png');
+  const fallback = { icon: defaultIcon, badge: defaultIcon, schoolName: 'E-MADAARIS' };
+  if (!supabase || !schoolId) return fallback;
+  try {
+    let schoolRes = await supabase.from('schools')
+      .select('id, school_name, short_name, logo_url, favicon_url')
+      .eq('id', schoolId).maybeSingle();
+    if (schoolRes.error && MISSING_COLUMN.test(schoolRes.error.message || '')) {
+      schoolRes = await supabase.from('schools')
+        .select('id, school_name, logo_url')
+        .eq('id', schoolId).maybeSingle();
+    }
+    const s = schoolRes.data;
+    if (!s) return fallback;
+    let rawIcon = s.logo_url || s.favicon_url || '';
+    if (!rawIcon) {
+      const { data: settings } = await supabase.from('school_settings')
+        .select('branding').eq('school_id', schoolId).maybeSingle();
+      rawIcon = settings?.branding?.faviconUrl || settings?.branding?.favicon_url || '';
+    }
+    const resolved = rawIcon ? absolutizeAssetUrl(rawIcon) : defaultIcon;
+    return {
+      icon: resolved,
+      badge: resolved,
+      schoolName: s.short_name || s.school_name || 'E-MADAARIS',
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 /** What the account screen reports: at least one transport must be able to leave the server. */
 export function pushReadiness() {
   const fcm = pushSenderStatus();
@@ -184,11 +228,18 @@ export async function sendPushToUsers(userIds, {
     return { attempted: ids.length, sent: 0, failed: 0, skipped: 'no_registered_devices', error: null };
   }
 
+  const brandMeta = scope === 'school' && schoolId
+    ? await resolveSchoolPushBranding(db(), schoolId)
+    : { icon: absolutizeAssetUrl('/icon-192.png'), badge: absolutizeAssetUrl('/icon-192.png'), schoolName: 'E-MADAARIS' };
+  const resolvedIcon = icon ? absolutizeAssetUrl(icon) : brandMeta.icon;
+  const resolvedBadge = icon ? resolvedIcon : brandMeta.badge;
+
   const results = await pool(devices, SEND_CONCURRENCY, async (device) => {
     const notificationId = notificationIds?.get(device.user_id) || null;
     const parts = {
-      title, body, link: deviceLink(link, notificationId), tag, icon, priority,
-      category: tag, notificationId,
+      title, body, link: deviceLink(link, notificationId), tag,
+      icon: resolvedIcon, badge: resolvedBadge, schoolName: brandMeta.schoolName,
+      priority, category: tag, notificationId,
     };
     const result = device.provider === 'webpush'
       ? await sendWebPushToDevice(device, parts)
