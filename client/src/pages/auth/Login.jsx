@@ -38,7 +38,6 @@ export default function Login({ portalRole = null }) {
   const [password, setPassword] = useState('');
   const [show, setShow] = useState(false);
   const [remember, setRemember] = useState(false);
-  const [forgotOpen, setForgotOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [mfaChallenge, setMfaChallenge] = useState(null);
@@ -201,13 +200,6 @@ export default function Login({ portalRole = null }) {
                 <input className="form-check-input mt-0" type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
                 <span className="text-muted">Remember me</span>
               </label>
-              <button
-                type="button"
-                className="btn btn-link btn-sm p-0 text-decoration-none school-accent-text fw-medium"
-                onClick={() => setForgotOpen((v) => !v)}
-              >
-                Forgot Password?
-              </button>
             </div>
           ) : (
             <label className="login-remember">
@@ -221,12 +213,6 @@ export default function Login({ portalRole = null }) {
               </span>
             </label>
           )}
-
-          {forgotOpen ? (
-            <div className="alert alert-light border small py-2 mb-1">
-              Ask your school administrator to reset or issue a temporary password from <strong>Users</strong>.
-            </div>
-          ) : null}
 
           <button
             type="submit"
@@ -443,11 +429,6 @@ export default function Login({ portalRole = null }) {
                 {error.status === 403 ? (
                   <div className="mt-1 opacity-75">
                     {t('auth.inactiveHint', { defaultValue: 'Ask your school administrator to activate the account — once it is active you can sign in here with the password they give you.' })}
-                  </div>
-                ) : null}
-                {error.status === 401 ? (
-                  <div className="mt-1 opacity-75">
-                    {t('auth.forgotHint', { defaultValue: 'Forgot your password? Ask your school administrator — they can hand you a temporary password from the Users page.' })}
                   </div>
                 ) : null}
               </div>

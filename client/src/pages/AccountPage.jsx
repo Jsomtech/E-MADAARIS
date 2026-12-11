@@ -113,6 +113,7 @@ export default function AccountPage() {
   const isStudentLogin = /@students\.e-madaaris\.local$/i.test(profile?.email || '');
   const isStudentOnly = !isPlatform && (profile?.roles || []).includes('student') && (profile?.roles || []).length === 1;
   const isStudentView = !isPlatform && (profile?.primaryRole === 'student' || isStudentOnly);
+  const canDeactivateAccount = !isStudentView && !isStudentOnly && !isStudentLogin;
   const { brandColor } = useStudentBrand();
 
   const [overview, setOverview] = useState(null);
@@ -571,6 +572,7 @@ export default function AccountPage() {
 
   const handleDeactivate = async (e) => {
     e.preventDefault();
+    if (!canDeactivateAccount) return;
     if (deactivateModal.confirm.trim() !== 'DEACTIVATE') {
       toast.error(t('account.confirmDeactivateWord', { defaultValue: 'Type DEACTIVATE to confirm.' }));
       return;
@@ -1108,7 +1110,10 @@ export default function AccountPage() {
             </div>
           </div>
 
-          <div className="tas-actions-grid my-auto">
+          <div
+            className="tas-actions-grid my-auto"
+            style={!canDeactivateAccount ? { gridTemplateColumns: 'minmax(0, 1fr)' } : undefined}
+          >
             <button
               type="button"
               className="tas-action-tile is-download"
@@ -1130,23 +1135,25 @@ export default function AccountPage() {
               </div>
             </button>
 
-            <button
-              type="button"
-              className="tas-action-tile is-danger"
-              onClick={() => setDeactivateModal({ open: true, password: '', confirm: '', busy: false })}
-            >
-              <div className="tas-action-ico">
-                <Ban size={20} />
-              </div>
-              <div className="text-start min-width-0">
-                <div className="fw-bold tas-action-title">
-                  {t('account.deactivateAccount', { defaultValue: 'Deactivate Account' })}
+            {canDeactivateAccount && (
+              <button
+                type="button"
+                className="tas-action-tile is-danger"
+                onClick={() => setDeactivateModal({ open: true, password: '', confirm: '', busy: false })}
+              >
+                <div className="tas-action-ico">
+                  <Ban size={20} />
                 </div>
-                <div className="small tas-action-sub">
-                  {t('account.deactivateHint', { defaultValue: 'Temporarily disable your account' })}
+                <div className="text-start min-width-0">
+                  <div className="fw-bold tas-action-title">
+                    {t('account.deactivateAccount', { defaultValue: 'Deactivate Account' })}
+                  </div>
+                  <div className="small tas-action-sub">
+                    {t('account.deactivateHint', { defaultValue: 'Temporarily disable your account' })}
+                  </div>
                 </div>
-              </div>
-            </button>
+              </button>
+            )}
           </div>
         </section>
       </div>
@@ -1540,65 +1547,67 @@ export default function AccountPage() {
       </Modal>
 
       {/* Deactivate Account Modal */}
-      <Modal
-        open={deactivateModal.open}
-        onClose={() => !deactivateModal.busy && setDeactivateModal({ open: false, password: '', confirm: '', busy: false })}
-        title={t('account.deactivateAccount', { defaultValue: 'Deactivate Account' })}
-        subtitle={t('account.deactivateWarn', { defaultValue: 'This will disable your login immediately until an administrator reactivates your account.' })}
-        icon={Ban}
-        size="md"
-        footer={(
-          <>
-            <button
-              type="button"
-              className="btn btn-sm btn-outline-secondary"
-              disabled={deactivateModal.busy}
-              onClick={() => setDeactivateModal({ open: false, password: '', confirm: '', busy: false })}
-            >
-              {t('common.cancel', { defaultValue: 'Cancel' })}
-            </button>
-            <button
-              type="submit"
-              form="tas-deactivate-form"
-              className="btn btn-sm btn-danger"
-              disabled={deactivateModal.busy || deactivateModal.confirm.trim() !== 'DEACTIVATE' || !deactivateModal.password}
-            >
-              {deactivateModal.busy ? '…' : t('account.confirmDeactivateBtn', { defaultValue: 'Deactivate My Account' })}
-            </button>
-          </>
-        )}
-      >
-        <form id="tas-deactivate-form" onSubmit={handleDeactivate} className="d-flex flex-column gap-3">
-          <div className="alert alert-danger small py-2 mb-0">
-            {t('account.deactivateNotice', {
-              defaultValue: 'Your historical school records remain preserved, but all active sessions on every device will be signed out.',
-            })}
-          </div>
-          <div>
-            <label className="form-label small fw-semibold">{t('account.currentPassword', { defaultValue: 'Current Password' })}</label>
-            <input
-              type="password"
-              className="form-control"
-              value={deactivateModal.password}
-              onChange={(e) => setDeactivateModal((s) => ({ ...s, password: e.target.value }))}
-              required
-            />
-          </div>
-          <div>
-            <label className="form-label small fw-semibold">
-              {t('account.typeDeactivate', { defaultValue: 'Type DEACTIVATE to confirm' })}
-            </label>
-            <input
-              type="text"
-              className="form-control font-monospace"
-              placeholder="DEACTIVATE"
-              value={deactivateModal.confirm}
-              onChange={(e) => setDeactivateModal((s) => ({ ...s, confirm: e.target.value }))}
-              required
-            />
-          </div>
-        </form>
-      </Modal>
+      {canDeactivateAccount && (
+        <Modal
+          open={deactivateModal.open}
+          onClose={() => !deactivateModal.busy && setDeactivateModal({ open: false, password: '', confirm: '', busy: false })}
+          title={t('account.deactivateAccount', { defaultValue: 'Deactivate Account' })}
+          subtitle={t('account.deactivateWarn', { defaultValue: 'This will disable your login immediately until an administrator reactivates your account.' })}
+          icon={Ban}
+          size="md"
+          footer={(
+            <>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary"
+                disabled={deactivateModal.busy}
+                onClick={() => setDeactivateModal({ open: false, password: '', confirm: '', busy: false })}
+              >
+                {t('common.cancel', { defaultValue: 'Cancel' })}
+              </button>
+              <button
+                type="submit"
+                form="tas-deactivate-form"
+                className="btn btn-sm btn-danger"
+                disabled={deactivateModal.busy || deactivateModal.confirm.trim() !== 'DEACTIVATE' || !deactivateModal.password}
+              >
+                {deactivateModal.busy ? '…' : t('account.confirmDeactivateBtn', { defaultValue: 'Deactivate My Account' })}
+              </button>
+            </>
+          )}
+        >
+          <form id="tas-deactivate-form" onSubmit={handleDeactivate} className="d-flex flex-column gap-3">
+            <div className="alert alert-danger small py-2 mb-0">
+              {t('account.deactivateNotice', {
+                defaultValue: 'Your historical school records remain preserved, but all active sessions on every device will be signed out.',
+              })}
+            </div>
+            <div>
+              <label className="form-label small fw-semibold">{t('account.currentPassword', { defaultValue: 'Current Password' })}</label>
+              <input
+                type="password"
+                className="form-control"
+                value={deactivateModal.password}
+                onChange={(e) => setDeactivateModal((s) => ({ ...s, password: e.target.value }))}
+                required
+              />
+            </div>
+            <div>
+              <label className="form-label small fw-semibold">
+                {t('account.typeDeactivate', { defaultValue: 'Type DEACTIVATE to confirm' })}
+              </label>
+              <input
+                type="text"
+                className="form-control font-monospace"
+                placeholder="DEACTIVATE"
+                value={deactivateModal.confirm}
+                onChange={(e) => setDeactivateModal((s) => ({ ...s, confirm: e.target.value }))}
+                required
+              />
+            </div>
+          </form>
+        </Modal>
+      )}
     </div>
   );
 }

@@ -76,6 +76,21 @@ export function formatActivityRow(row, school) {
   };
 }
 
+function isStudentAccount(auth) {
+  const roles = auth?.roles || [];
+  const isStudentEmail = /@students\.e-madaaris\.local$/i.test(auth?.email || '');
+  const hasStaffRole = roles.some((r) => [
+    'school_admin', 'super_admin', 'principal', 'vice_principal', 'registrar',
+    'teacher', 'accountant', 'librarian', 'hr', 'reception', 'discipline',
+    'transport', 'lab', 'exam_officer', 'invigilator', 'staff',
+  ].includes(r));
+  return auth?.type === 'school' && !hasStaffRole && (
+    auth?.primaryRole === 'student'
+    || isStudentEmail
+    || (roles.includes('student') && roles.length === 1)
+  );
+}
+
 /**
  * Prevents the sole active administrator of a school or platform from deactivating themselves
  * and locking out the entire tenant/platform.
@@ -281,7 +296,7 @@ accountSecurityRouter.get('/overview', async (req, res, next) => {
 
 accountSecurityRouter.patch('/profile', async (req, res, next) => {
   try {
-    const isStudent = req.auth.type === 'school' && (req.auth.roles || []).includes('student') && (req.auth.roles || []).length === 1;
+    const isStudent = isStudentAccount(req.auth);
     const body = z.object({
       full_name: z.string().trim().min(2).max(120).optional(),
       phone: z.string().trim().max(32).nullable().optional(),
@@ -636,6 +651,9 @@ accountSecurityRouter.get('/export', async (req, res, next) => {
 
 accountSecurityRouter.post('/deactivate', async (req, res, next) => {
   try {
+    if (isStudentAccount(req.auth)) {
+      throw new ApiError(403, 'Students cannot deactivate their own account. Contact your school administration.');
+    }
     const { password, confirm } = z.object({
       password: z.string().min(1).max(128),
       confirm: z.literal('DEACTIVATE'),

@@ -223,7 +223,11 @@ test('Account & Security HTTP validation & student/platform input guardrails', a
   r = await httpRequest(teacherApp, 'POST', '/account/mfa/disable', { password: '' });
   assert.equal(r.status, 422);
 
-  // Account deactivation strict literal check
+  // Account deactivation: students are strictly blocked; strict literal check for other accounts
+  r = await httpRequest(studentApp, 'POST', '/account/deactivate', { password: 'secret', confirm: 'DEACTIVATE' });
+  assert.equal(r.status, 403);
+  assert.match(r.json.error, /students cannot deactivate/i);
+
   r = await httpRequest(teacherApp, 'POST', '/account/deactivate', { password: 'secret', confirm: 'deactivate' });
   assert.equal(r.status, 422);
 
