@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import {
   buildPublicBootstrapPayload,
   buildTenantManifest,
+  resolveManifestTenant,
 } from '../src/api/publicSite.routes.js';
 import { checkTenantOperationalState } from '../src/middleware/rbac.js';
-import { sniffFavicon, sniffImage } from '../src/core/images.js';
+import { getImageMetadata, sniffFavicon, sniffImage } from '../src/core/images.js';
 
 const schoolA = {
   id: '11111111-1111-1111-1111-111111111111',
@@ -149,15 +150,17 @@ test('PWA manifests are isolated per school subdomain with platform defaults fal
   assert.equal(manifestA.id, '/?tenant=alnoor');
   assert.equal(manifestA.short_name, 'Al-Noor');
   assert.equal(manifestA.theme_color, '#1d4ed8');
-  assert.ok(manifestA.name.includes('Al-Noor International Academy'));
-  assert.ok(manifestA.name.includes('Knowledge Leads the Way'));
+  assert.equal(manifestA.name, 'Al-Noor International Academy');
   assert.equal(manifestA.icons.length, 2);
   assert.ok(manifestA.icons.every((ic) => ic.src.includes(schoolA.id)));
+  assert.equal(manifestA.icons[0].type, 'image/png');
 
   assert.equal(manifestB.id, '/?tenant=qalam');
   assert.equal(manifestB.theme_color, '#047857');
+  assert.equal(manifestB.name, 'Qalam STEM Academy');
   assert.ok(manifestB.icons.length >= 1);
   assert.ok(manifestB.icons.every((ic) => ic.src.includes(schoolB.id)));
+  assert.equal(manifestB.icons[0].type, 'image/webp');
   assert.notEqual(manifestA.id, manifestB.id);
 
   // School with neither uploaded logo nor favicon falls back cleanly to default platform PWA icons
@@ -180,4 +183,25 @@ test('Image and favicon magic-byte sniffing rejects untrusted SVG/script payload
   assert.equal(sniffImage(icoBytes), null);
   assert.equal(sniffImage(svgScriptBytes), null);
   assert.equal(sniffFavicon(svgScriptBytes), null);
+
+  // PNG dimension parser verification (256x256 header)
+  const pngWithDims = Buffer.alloc(24);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngWithDims, 0);
+  pngWithDims.writeUInt32BE(256, 16);
+  pngWithDims.writeUInt32BE(256, 20);
+  assert.deepEqual(getImageMetadata(pngWithDims), {
+    ext: 'png',
+    mime: 'image/png',
+    width: 256,
+    height: 256,
+  });
+});
+
+test('Manifest tenant resolution strictly ignores ?s= overrides on school subdomains', async () => {
+  const tenantA = { mode: 'school', school: schoolA, host: 'alnoor.emadaaris.jsomtech.com' };
+  const resolved = await resolveManifestTenant({
+    tenant: tenantA,
+    query: { s: schoolB.id },
+  });
+  assert.equal(resolved.school.id, schoolA.id);
 });

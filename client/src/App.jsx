@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Navigate, Route, Routes, useParams } from 'react-router-dom';
 import { useAuth } from './context/AuthContext.jsx';
 import { useTenant } from './context/TenantContext.jsx';
@@ -96,24 +96,72 @@ function BrandedSplash({ school = null }) {
   );
 }
 
-/** Keeps document title, favicon, theme-color, and CSS brand variables synchronized for signed-in school accounts. */
+/** Keeps document title, favicon, PWA manifest, theme-color, and CSS brand variables synchronized for signed-in school accounts. */
 function AuthenticatedBrandSync() {
   const branding = useSchoolBranding();
-  const titleName = branding.shortName;
-  if (typeof document !== 'undefined' && branding.isSchool && branding.school) {
+  const { mode: tenantMode } = useTenant();
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
     const root = document.documentElement;
-    root.style.setProperty('--school-primary', branding.primaryColor);
-    root.style.setProperty('--school-secondary', branding.secondaryColor);
-    root.style.setProperty('--school-accent', branding.accentColor);
-    root.style.setProperty('--school-primary-ink', branding.primaryInk);
-    root.style.setProperty('--school-accent-ink', branding.accentInk);
+    const manifestEl = document.head.querySelector('link[rel="manifest"]');
+    const iconEl = document.head.querySelector('link[rel="icon"]');
+    const touchEl = document.head.querySelector('link[rel="apple-touch-icon"]');
     const metaTheme = document.head.querySelector('meta[name="theme-color"]');
-    if (metaTheme) metaTheme.setAttribute('content', branding.primaryColor);
     const appleTitle = document.head.querySelector('meta[name="apple-mobile-web-app-title"]');
-    if (appleTitle) appleTitle.setAttribute('content', titleName);
-    const iconLink = document.head.querySelector('link[rel="icon"]');
-    if (iconLink && branding.faviconUrl) iconLink.setAttribute('href', branding.faviconUrl);
-  }
+
+    const setManifestHref = (nextHref) => {
+      if (!manifestEl) {
+        const created = document.createElement('link');
+        created.setAttribute('rel', 'manifest');
+        created.setAttribute('href', nextHref);
+        document.head.appendChild(created);
+        return;
+      }
+      if (manifestEl.getAttribute('href') === nextHref) return;
+      const replacement = manifestEl.cloneNode(true);
+      replacement.setAttribute('href', nextHref);
+      manifestEl.replaceWith(replacement);
+    };
+
+    if (branding.isSchool && branding.school?.id) {
+      root.style.setProperty('--school-primary', branding.primaryColor);
+      root.style.setProperty('--school-secondary', branding.secondaryColor);
+      root.style.setProperty('--school-accent', branding.accentColor);
+      root.style.setProperty('--school-primary-ink', branding.primaryInk);
+      root.style.setProperty('--school-accent-ink', branding.accentInk);
+      document.title = `${branding.shortName} Portal`;
+      if (metaTheme) metaTheme.setAttribute('content', branding.primaryColor);
+      if (appleTitle) appleTitle.setAttribute('content', branding.shortName);
+      if (iconEl && branding.faviconUrl) iconEl.setAttribute('href', branding.faviconUrl);
+      if (touchEl) touchEl.setAttribute('href', branding.school.favicon_url || branding.school.logo_url || '/apple-touch-icon.png');
+      const devSub = import.meta.env.DEV ? (sessionStorage.getItem('emadaaris.devTenant') || '') : '';
+      const ver = encodeURIComponent([
+        branding.school.id,
+        branding.faviconUrl || '',
+        branding.logoUrl || '',
+        branding.primaryColor,
+        branding.name,
+      ].join(':'));
+      setManifestHref(
+        `/api/v1/public/site/manifest.webmanifest?s=${encodeURIComponent(branding.school.id)}&v=${ver}${devSub ? `&__tenant=${encodeURIComponent(devSub)}` : ''}`,
+      );
+    } else if (tenantMode === 'platform') {
+      setManifestHref('/api/v1/public/site/manifest.webmanifest');
+    }
+  }, [
+    tenantMode,
+    branding.isSchool,
+    branding.school,
+    branding.name,
+    branding.shortName,
+    branding.primaryColor,
+    branding.secondaryColor,
+    branding.accentColor,
+    branding.primaryInk,
+    branding.accentInk,
+    branding.faviconUrl,
+    branding.logoUrl,
+  ]);
   return null;
 }
 

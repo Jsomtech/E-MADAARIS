@@ -19,3 +19,50 @@ export function sniffFavicon(buffer) {
 
 export const IMAGE_MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 export const FAVICON_MIME = { ...IMAGE_MIME, ico: 'image/x-icon' };
+
+/** Reads intrinsic format and pixel dimensions from binary PNG/JPEG/WebP/ICO headers without native deps. */
+export function getImageMetadata(buffer) {
+  const ext = sniffFavicon(buffer);
+  if (!ext) return null;
+  const mime = FAVICON_MIME[ext] || 'image/png';
+  let width = null;
+  let height = null;
+
+  if (ext === 'png' && buffer.length >= 24) {
+    width = buffer.readUInt32BE(16);
+    height = buffer.readUInt32BE(20);
+  } else if (ext === 'ico' && buffer.length >= 8) {
+    width = buffer[6] === 0 ? 256 : buffer[6];
+    height = buffer[7] === 0 ? 256 : buffer[7];
+  } else if (ext === 'webp' && buffer.length >= 30) {
+    const chunk = buffer.toString('ascii', 12, 16);
+    if (chunk === 'VP8X' && buffer.length >= 30) {
+      width = 1 + (buffer[24] | (buffer[25] << 8) | (buffer[26] << 16));
+      height = 1 + (buffer[27] | (buffer[28] << 8) | (buffer[29] << 16));
+    } else if (chunk === 'VP8L' && buffer.length >= 25) {
+      const b = buffer.readUInt32LE(21);
+      width = (b & 0x3fff) + 1;
+      height = ((b >> 14) & 0x3fff) + 1;
+    } else if (chunk === 'VP8 ' && buffer.length >= 30) {
+      width = buffer.readUInt16LE(26) & 0x3fff;
+      height = buffer.readUInt16LE(28) & 0x3fff;
+    }
+  } else if (ext === 'jpg') {
+    let i = 2;
+    while (i + 9 < buffer.length) {
+      if (buffer[i] !== 0xff) { i += 1; continue; }
+      const marker = buffer[i + 1];
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        height = buffer.readUInt16BE(i + 5);
+        width = buffer.readUInt16BE(i + 7);
+        break;
+      }
+      if (marker === 0xd9 || marker === 0xda) break;
+      const len = buffer.readUInt16BE(i + 2);
+      if (len < 2) break;
+      i += 2 + len;
+    }
+  }
+
+  return { ext, mime, width, height };
+}

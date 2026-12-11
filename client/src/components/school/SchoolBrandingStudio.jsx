@@ -26,6 +26,36 @@ function validateHex(v) {
   return HEX_RE.test(String(v || '').trim());
 }
 
+/** Converts an uploaded JPG/PNG/WebP image into a square transparent PNG for crisp favicons and PWA install icons. */
+async function rasterizeSquarePng(file, size = 192, filename = 'favicon-192.png') {
+  if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return null;
+  try {
+    const objUrl = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+        img.src = objUrl;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      const scale = Math.min(size / img.width, size / img.height);
+      const w = Math.round(img.width * scale);
+      const h = Math.round(img.height * scale);
+      ctx.drawImage(img, Math.round((size - w) / 2), Math.round((size - h) / 2), w, h);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      return blob ? new File([blob], filename, { type: 'image/png' }) : null;
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  } catch {
+    return null;
+  }
+}
+
 export default function SchoolBrandingStudio({
   school,
   values,
@@ -80,7 +110,7 @@ export default function SchoolBrandingStudio({
   const accentColor = validateHex(values.accent_color) ? values.accent_color : '#38bdf8';
   const primaryInk = contrastInkFor(primaryColor);
 
-  const handleLogoSelected = (file) => {
+  const handleLogoSelected = async (file) => {
     setFileError('');
     if (!file) return;
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
@@ -92,9 +122,14 @@ export default function SchoolBrandingStudio({
       return;
     }
     onPickLogoFile(file);
+    // If no separate favicon exists yet, derive a crisp 192x192 PNG icon so Desktop PWA installs always have a valid PNG.
+    if (!values.favicon_url && !pendingFaviconFile) {
+      const pngFavicon = await rasterizeSquarePng(file, 192, 'favicon-192.png');
+      if (pngFavicon) onPickFaviconFile(pngFavicon);
+    }
   };
 
-  const handleFaviconSelected = (file) => {
+  const handleFaviconSelected = async (file) => {
     setFileError('');
     if (!file) return;
     if (!['image/jpeg', 'image/png', 'image/webp', 'image/x-icon', 'image/vnd.microsoft.icon'].includes(file.type)) {
@@ -105,7 +140,8 @@ export default function SchoolBrandingStudio({
       setFileError('Favicon must be 1 MB or smaller.');
       return;
     }
-    onPickFaviconFile(file);
+    const pngFavicon = await rasterizeSquarePng(file, 192, 'favicon-192.png');
+    onPickFaviconFile(pngFavicon || file);
   };
 
   const handleAutoExtract = async () => {

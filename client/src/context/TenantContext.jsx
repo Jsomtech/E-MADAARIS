@@ -32,6 +32,14 @@ function upsertLink(rel, href) {
     if (el && rel === 'canonical') el.remove();
     return;
   }
+  if (rel === 'manifest' && el) {
+    if (el.getAttribute('href') === href) return;
+    // Replacing the <link rel="manifest"> node prompts Chromium to re-fetch & re-evaluate installability immediately.
+    const next = el.cloneNode(true);
+    next.setAttribute('href', href);
+    el.replaceWith(next);
+    return;
+  }
   if (!el) {
     el = document.createElement('link');
     el.setAttribute('rel', rel);
@@ -162,9 +170,13 @@ export function TenantProvider({ children }) {
       const canonical = `${origin}${pathname === '/' ? '' : pathname}`;
       const allowIndex = tenant.mode === 'school' && !isPrivate && seo?.indexingEnabled !== false;
       const iconHref = school.favicon_url || theme?.faviconUrl || school.logo_url || '/favicon.svg';
+      const devSub = import.meta.env.DEV && typeof window !== 'undefined'
+        ? (sessionStorage.getItem('emadaaris.devTenant') || '')
+        : '';
       const manifestVersion = encodeURIComponent(
-        [school.id, school.favicon_url || '', school.logo_url || '', activeColors.primaryColor].join(':'),
+        [school.id, school.favicon_url || '', school.logo_url || '', activeColors.primaryColor, school.school_name || ''].join(':'),
       );
+      const devParam = devSub ? `&__tenant=${encodeURIComponent(devSub)}` : '';
 
       document.title = title;
       upsertMeta('name', 'description', description);
@@ -179,7 +191,7 @@ export function TenantProvider({ children }) {
       upsertLink('canonical', canonical);
       upsertLink('icon', iconHref);
       upsertLink('apple-touch-icon', school.favicon_url || school.logo_url || '/apple-touch-icon.png');
-      upsertLink('manifest', `/manifest.webmanifest?s=${encodeURIComponent(school.id)}&v=${manifestVersion}`);
+      upsertLink('manifest', `/api/v1/public/site/manifest.webmanifest?s=${encodeURIComponent(school.id)}&v=${manifestVersion}${devParam}`);
 
       if (allowIndex) {
         const contact = tenant?.website?.contact_info || {};
@@ -216,7 +228,7 @@ export function TenantProvider({ children }) {
       upsertMeta('property', 'og:image', '');
       upsertLink('icon', '/favicon.svg');
       upsertLink('apple-touch-icon', '/apple-touch-icon.png');
-      upsertLink('manifest', '/manifest.webmanifest');
+      upsertLink('manifest', '/api/v1/public/site/manifest.webmanifest');
       upsertLink('canonical', null);
       upsertJsonLd(null);
     }

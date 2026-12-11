@@ -12,7 +12,7 @@
  * cache, and third-party responses are not ours to keep. */
 
 const HOST_SCOPE = String(self.location.host || 'default').toLowerCase().replace(/[^a-z0-9.-]/g, '_');
-const VERSION = 'emadaaris-v4';
+const VERSION = 'emadaaris-v5';
 const SHELL_CACHE = `${VERSION}-${HOST_SCOPE}-shell`;
 const ASSETS_CACHE = `${VERSION}-${HOST_SCOPE}-assets`;
 
@@ -187,7 +187,7 @@ self.addEventListener('fetch', (event) => {
   // is this app's own files, and somebody else's response is not ours to keep or to fail on behalf of.
   if (url.origin !== self.location.origin) return;
   if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return;
-  if (url.pathname === '/manifest.webmanifest' || url.pathname === '/robots.txt' || url.pathname === '/sitemap.xml') return;
+  if (url.pathname.endsWith('/manifest.webmanifest') || url.pathname === '/robots.txt' || url.pathname === '/sitemap.xml') return;
 
   if (request.mode === 'navigate') {
     event.respondWith(serveShell(request));
