@@ -263,17 +263,6 @@ export default function TeacherStudentsPage() {
                 <option value="">All Classes</option>
                 {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
-
-              <select
-                className="form-select form-select-sm"
-                style={{ width: 'auto', minWidth: 120 }}
-                value={sectionId}
-                onChange={(e) => { setSectionId(e.target.value); setPage(1); }}
-                aria-label="Filter by section"
-              >
-                <option value="">All Sections</option>
-                {sections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
             </div>
 
             {/* Table */}
@@ -294,7 +283,6 @@ export default function TeacherStudentsPage() {
                       <th>Photo</th>
                       <th>Student Name</th>
                       <th>Class</th>
-                      <th>Section</th>
                       <th>Status</th>
                       <th className="text-end no-print">Actions</th>
                     </tr>
@@ -313,7 +301,6 @@ export default function TeacherStudentsPage() {
                           <td><AvatarCircle src={st.photo_url} name={studentNameOf(st)} size={32} /></td>
                           <td className="fw-semibold" style={{ fontSize: '.84rem' }}>{studentNameOf(st)}</td>
                           <td className="small">{st.classes?.name || '—'}</td>
-                          <td className="small">{st.sections?.name || '—'}</td>
                           <td><StatusBadge value={st.status || 'active'} /></td>
                           <td className="text-end no-print">
                             <button
@@ -461,7 +448,6 @@ export default function TeacherStudentsPage() {
                           <div className="ts-subbox h-100">
                             <div className="ts-subbox-title">Academic Information</div>
                             <div className="ts-kv-row"><span>Class</span><strong>{selStudent.classes?.name || '—'}</strong></div>
-                            <div className="ts-kv-row"><span>Section</span><strong>{selStudent.sections?.name || '—'}</strong></div>
                             <div className="ts-kv-row"><span>Academic Year</span><strong>{selStudent.academic_years?.name || 'Current'}</strong></div>
                             <div className="ts-kv-row"><span>Status</span><StatusBadge value={selStudent.status || 'active'} /></div>
                           </div>

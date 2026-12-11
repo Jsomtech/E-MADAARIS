@@ -9,7 +9,7 @@ import { ApiError } from '../../middleware/error.js';
 import { audit } from '../../services/audit.js';
 import { recordDeletion } from '../../services/trash.js';
 import { checkEntitlement } from '../../services/entitlement.js';
-import { classesExtraColumns, classesHeaderColorColumn } from '../../services/schemaSupport.js';
+import { classesExtraColumns, classesHeaderColorColumn, classesShiftColumn } from '../../services/schemaSupport.js';
 import { holdsTeacherRole, listTeacherStaff } from '../../services/staffRoles.js';
 import { sanitizeSearch } from '../../core/crud.js';
 import { attendanceByStudent } from '../../services/studentMetrics.js';
@@ -23,14 +23,51 @@ export const classAdminRouter = Router();
 const name = (max) => z.string().trim().min(1).max(max);
 const optionalCount = z.preprocess((v) => (v === '' || v === null ? null : v), z.coerce.number().int().min(0).max(100000).nullable().optional());
 
+export function normalizeClassShift(value) {
+  const clean = String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!clean) return null;
+  if (clean === 'morning' || clean === 'morning shift' || clean === 'am') return 'morning';
+  if (clean === 'afternoon' || clean === 'afternoon shift' || clean === 'pm') return 'afternoon';
+  return null;
+}
+
+const shiftField = z.preprocess(
+  (v) => normalizeClassShift(v) ?? '__invalid__',
+  z.enum(['morning', 'afternoon'], {
+    errorMap: () => ({ message: 'Select a shift (Morning Shift or Afternoon Shift) for this class.' }),
+  }),
+);
+
+async function readFallbackClassShifts(supabase, schoolId) {
+  const { data } = await supabase.from('school_settings').select('general').eq('school_id', schoolId).maybeSingle();
+  return data?.general?.class_shifts && typeof data.general.class_shifts === 'object' ? data.general.class_shifts : {};
+}
+
+async function saveFallbackClassShift(supabase, schoolId, classId, shift) {
+  const { data: cur } = await supabase.from('school_settings').select('id, general').eq('school_id', schoolId).maybeSingle();
+  const nextGeneral = {
+    ...(cur?.general || {}),
+    class_shifts: {
+      ...(cur?.general?.class_shifts || {}),
+      [classId]: shift,
+    },
+  };
+  if (cur?.id) {
+    await supabase.from('school_settings').update({ general: nextGeneral }).eq('id', cur.id);
+  } else {
+    await supabase.from('school_settings').insert({ school_id: schoolId, general: nextGeneral });
+  }
+}
+
 const sectionSchema = z.object({
   id: z.string().uuid().optional(),
   name: name(32),
   capacity: optionalCount,
 });
 
-const classSchema = z.object({
+const classCreateSchema = z.object({
   name: name(64),
+  shift: shiftField,
   level: optionalCount,
   capacity: optionalCount,
   room: z.preprocess((v) => (v === '' ? null : v), z.string().trim().max(64).nullable().optional()),
@@ -41,6 +78,8 @@ const classSchema = z.object({
   ),
   sections: z.array(sectionSchema).max(30).optional(),
 });
+
+const classUpdateSchema = classCreateSchema.partial();
 
 async function loadClass(schoolId, id) {
   const { data, error } = await requireDb().from('classes').select('*')
@@ -132,28 +171,25 @@ classAdminRouter.get('/overview', requirePermission('students.view'), async (req
   try {
     const supabase = requireDb();
     const schoolId = req.auth.schoolId;
-    const extras = await classesExtraColumns();
+    const [extras, hasShift] = await Promise.all([classesExtraColumns(), classesShiftColumn()]);
 
     let classesQuery = supabase.from('classes').select('*').eq('school_id', schoolId).order('name');
     if (req.query.q) classesQuery = classesQuery.ilike('name', `%${sanitizeSearch(req.query.q)}%`);
+    const shiftFilter = normalizeClassShift(req.query.shift);
+    if (shiftFilter && hasShift) classesQuery = classesQuery.eq('shift', shiftFilter);
     const { data: classes, error } = await classesQuery;
     if (error) throw new ApiError(500, error.message);
 
     const classIds = (classes || []).map((c) => c.id);
-    const [sections, students, teachers, homerooms] = await Promise.all([
-      sectionsForClasses(schoolId, classIds),
-      supabase.from('students').select('id, class_id, section_id').eq('school_id', schoolId).eq('status', 'active'),
+    const [students, teachers, homerooms, fallbackShifts] = await Promise.all([
+      supabase.from('students').select('id, class_id').eq('school_id', schoolId).eq('status', 'active'),
       teacherDirectory(schoolId),
       homeroomTeachers(schoolId, classIds),
+      hasShift ? Promise.resolve({}) : readFallbackClassShifts(supabase, schoolId),
     ]);
     if (students.error) throw new ApiError(500, students.error.message);
 
     const teacherById = new Map(teachers.map((t) => [t.id, t]));
-    const sectionsByClass = new Map();
-    for (const s of sections) {
-      if (!sectionsByClass.has(s.class_id)) sectionsByClass.set(s.class_id, []);
-      sectionsByClass.get(s.class_id).push(s);
-    }
     const countByClass = new Map();
     let unassigned = 0;
     for (const student of students.data || []) {
@@ -161,47 +197,56 @@ classAdminRouter.get('/overview', requirePermission('students.view'), async (req
       countByClass.set(student.class_id, (countByClass.get(student.class_id) || 0) + 1);
     }
 
-    const rows = (classes || []).map((cls) => {
+    const allRows = (classes || []).map((cls) => {
       const teacher = extras && cls.teacher_id ? teacherById.get(cls.teacher_id) : null;
       const homeroom = homerooms.get(cls.id);
+      const resolvedShift = normalizeClassShift(hasShift ? cls.shift : fallbackShifts?.[cls.id]) || null;
       return {
         ...cls,
+        shift: resolvedShift,
         room: extras ? cls.room || null : null,
         teacher_id: teacher?.id || homeroom?.id || null,
         teacher_name: teacher?.full_name || homeroom?.name || null,
         teacher_avatar: teacher?.avatar_url || homeroom?.avatar_url || null,
         student_count: countByClass.get(cls.id) || 0,
-        sections: sectionsByClass.get(cls.id) || [],
       };
     });
+
+    const rows = shiftFilter ? allRows.filter((c) => c.shift === shiftFilter) : allRows;
 
     res.json({
       data: {
         classes: rows,
         teachers,
-        capabilities: { room: Boolean(extras), teacher: true },
+        capabilities: { room: Boolean(extras), teacher: true, shift: true },
         stats: {
-          classes: rows.length,
-          sections: sections.length,
+          classes: allRows.length,
+          morning: allRows.filter((c) => c.shift === 'morning').length,
+          afternoon: allRows.filter((c) => c.shift === 'afternoon').length,
+          unassigned_shift: allRows.filter((c) => !c.shift).length,
           students: students.data?.length || 0,
           unassigned,
-          seats: rows.reduce((sum, c) => sum + (Number(c.capacity) || 0), 0),
+          seats: allRows.reduce((sum, c) => sum + (Number(c.capacity) || 0), 0),
         },
       },
     });
   } catch (e) { next(e); }
 });
 
-/* ── Create a class (with sections in one pass) ───────────────── */
+/* ── Create a class (shift required on first creation) ────────── */
 classAdminRouter.post('/', requirePermission('students.create'), async (req, res, next) => {
   try {
     const ent = await checkEntitlement(req.auth, 'classes.subjects');
     if (!ent.ok) throw new ApiError(ent.status, ent.error);
 
-    const body = classSchema.parse(req.body || {});
+    const body = classCreateSchema.parse(req.body || {});
     const supabase = requireDb();
     const schoolId = req.auth.schoolId;
-    const [extras, hasColor] = await Promise.all([classesExtraColumns(), classesHeaderColorColumn()]);
+    const [extras, hasColor, hasShift] = await Promise.all([
+      classesExtraColumns(),
+      classesHeaderColorColumn(),
+      classesShiftColumn(),
+    ]);
     const teacher = await assertTeacher(schoolId, body.teacher_id);
 
     const payload = dropUnsupported({
@@ -211,6 +256,7 @@ classAdminRouter.post('/', requirePermission('students.create'), async (req, res
       capacity: body.capacity ?? null,
       room: body.room ?? null,
       teacher_id: teacher?.id || null,
+      ...(hasShift ? { shift: body.shift } : {}),
       ...(hasColor && body.header_color !== undefined ? { header_color: body.header_color } : {}),
     }, extras);
 
@@ -220,6 +266,10 @@ classAdminRouter.post('/', requirePermission('students.create'), async (req, res
         error.code === '23505' ? `A class named "${body.name}" already exists.` : error.message);
     }
 
+    if (!hasShift) {
+      await saveFallbackClassShift(supabase, schoolId, cls.id, body.shift);
+    }
+
     if (!extras && teacher) {
       const { error: homeroomError } = await supabase.from('teacher_assignments').insert({
         school_id: schoolId, school_user_id: teacher.id, class_id: cls.id, is_homeroom: true,
@@ -227,47 +277,43 @@ classAdminRouter.post('/', requirePermission('students.create'), async (req, res
       if (homeroomError) req.log?.warn({ err: homeroomError }, 'homeroom teacher was not saved');
     }
 
-    const names = [...new Set(sectionNames(body.sections))];
-    if (names.length) {
-      const { error: sectionError } = await supabase.from('sections').insert(
-        names.map((sectionName) => ({ school_id: schoolId, class_id: cls.id, name: sectionName })),
-      );
-      if (sectionError && sectionError.code !== '23505') throw new ApiError(500, sectionError.message);
-    }
-
-    const createdSections = await sectionsForClasses(schoolId, [cls.id]);
     await audit(req, {
       module: 'classes', action: 'created', recordId: cls.id,
-      summary: `${cls.name} created${names.length ? ` with sections ${names.join(', ')}` : ''}`,
+      summary: `${cls.name} (${body.shift} shift) created`,
     });
 
     res.status(201).json({
       data: {
         ...cls,
+        shift: body.shift,
         room: extras ? cls.room || null : null,
         header_color: hasColor ? cls.header_color || body.header_color || null : (body.header_color || null),
         teacher_id: teacher?.id || null,
         teacher_name: teacher?.full_name || null,
-        sections: createdSections,
         student_count: 0,
       },
     });
   } catch (e) { next(e); }
 });
 
-/* ── Update a class and reconcile its sections ────────────────── */
+/* ── Update a class and its shift ─────────────────────────────── */
 classAdminRouter.patch('/:id', requirePermission('students.edit'), async (req, res, next) => {
   try {
-    const body = classSchema.partial().parse(req.body || {});
+    const body = classUpdateSchema.parse(req.body || {});
     const supabase = requireDb();
     const schoolId = req.auth.schoolId;
     const cls = await loadClass(schoolId, req.params.id);
-    const [extras, hasColor] = await Promise.all([classesExtraColumns(), classesHeaderColorColumn()]);
+    const [extras, hasColor, hasShift] = await Promise.all([
+      classesExtraColumns(),
+      classesHeaderColorColumn(),
+      classesShiftColumn(),
+    ]);
 
     const payload = {};
     if (body.name !== undefined) payload.name = body.name;
     if (body.level !== undefined) payload.level = body.level;
     if (body.capacity !== undefined) payload.capacity = body.capacity;
+    if (hasShift && body.shift !== undefined) payload.shift = body.shift;
     if (extras && body.room !== undefined) payload.room = body.room;
     if (hasColor && body.header_color !== undefined) payload.header_color = body.header_color;
     let nextHomeroom;
@@ -341,16 +387,23 @@ classAdminRouter.patch('/:id', requirePermission('students.edit'), async (req, r
       }
     }
 
+    if (!hasShift && body.shift !== undefined) {
+      await saveFallbackClassShift(supabase, schoolId, cls.id, body.shift);
+    }
+
     const updated = await loadClass(schoolId, cls.id);
+    const fallbackShifts = hasShift ? null : await readFallbackClassShifts(supabase, schoolId);
+    const resolvedShift = normalizeClassShift(hasShift ? updated.shift : fallbackShifts?.[cls.id]) || null;
+
     await audit(req, {
       module: 'classes', action: 'updated', recordId: cls.id,
-      summary: `${updated.name} updated${removed ? ` (${removed} section${removed === 1 ? '' : 's'} removed)` : ''}`,
+      summary: `${updated.name} updated`,
     });
     res.json({
       data: {
         ...updated,
+        shift: resolvedShift,
         header_color: hasColor ? updated.header_color || null : (body.header_color ?? null),
-        sections: await sectionsForClasses(schoolId, [cls.id]),
       },
     });
   } catch (e) { next(e); }
@@ -391,10 +444,10 @@ const UNASSIGNED_SELECT = 'id, admission_number, full_name, first_name, middle_n
 const CLASS_HEADER_ALIASES = {
   name: ['name', 'classname', 'class', 'grade'],
   level: ['level', 'gradelevel', 'yearlevel'],
+  shift: ['shift', 'classshift', 'session'],
   room: ['room', 'classroom', 'roomname'],
   teacher: ['teacher', 'assignedteacher', 'homeroomteacher', 'teacheremail', 'teachername'],
   capacity: ['capacity', 'seats', 'maxstudents'],
-  sections: ['sections', 'section', 'streams'],
 };
 
 const normalizeClassHeader = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -456,9 +509,9 @@ classAdminRouter.get('/unassigned', requirePermission('students.view'), async (r
 /* ── Downloadable CSV class template ──────────────────────────── */
 classAdminRouter.get('/import-template', requirePermission('students.create'), (req, res) => {
   const csv = [
-    'Name,Grade Level,Room,Assigned Teacher,Capacity,Sections',
-    'BC01-3PM,1,BC01,,30,"A, B"',
-    'BC02-4PM,2,BC02,,30,',
+    'Name,Grade Level,Shift,Room,Assigned Teacher,Capacity',
+    'Form 4A,12,Morning Shift,Room 101,,30',
+    'Grade 8B,8,Afternoon Shift,Room 102,,30',
   ].join('\r\n');
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="class-import-template.csv"');
@@ -493,8 +546,9 @@ classAdminRouter.post('/import', requirePermission('students.create'), classImpo
 
     const supabase = requireDb();
     const schoolId = req.auth.schoolId;
-    const [extras, { data: existingClasses }, teachers] = await Promise.all([
+    const [extras, hasShift, { data: existingClasses }, teachers] = await Promise.all([
       classesExtraColumns(),
+      classesShiftColumn(),
       supabase.from('classes').select('name').eq('school_id', schoolId),
       teacherDirectory(schoolId),
     ]);
@@ -511,12 +565,12 @@ classAdminRouter.post('/import', requirePermission('students.create'), classImpo
       const val = (f) => (columnMap[f] ? classCellText(row.getCell(columnMap[f]).value) : '');
       const className = val('name');
       const levelRaw = val('level');
+      const shiftRaw = val('shift');
       const roomRaw = val('room');
       const teacherRaw = val('teacher');
       const capacityRaw = val('capacity');
-      const sectionsRaw = val('sections');
 
-      if (!className && !levelRaw && !roomRaw && !teacherRaw && !capacityRaw) continue;
+      if (!className && !levelRaw && !shiftRaw && !roomRaw && !teacherRaw && !capacityRaw) continue;
       if (className.length < 2 || className.length > 64) {
         errors.push({ row: r, message: 'Class name must be 2 to 64 characters.' });
         continue;
@@ -524,6 +578,12 @@ classAdminRouter.post('/import', requirePermission('students.create'), classImpo
       const key = className.toLowerCase();
       if (seenNames.has(key)) {
         errors.push({ row: r, message: `Class "${className}" already exists.` });
+        continue;
+      }
+
+      const shift = normalizeClassShift(shiftRaw);
+      if (!shift) {
+        errors.push({ row: r, message: `Invalid or missing Shift "${shiftRaw}". Use Morning Shift or Afternoon Shift.` });
         continue;
       }
 
@@ -554,6 +614,7 @@ classAdminRouter.post('/import', requirePermission('students.create'), classImpo
         capacity,
         room: roomRaw || null,
         teacher_id: teacher?.id || null,
+        ...(hasShift ? { shift } : {}),
       }, extras);
 
       const { data: cls, error } = await supabase.from('classes').insert(payload).select().single();
@@ -561,19 +622,15 @@ classAdminRouter.post('/import', requirePermission('students.create'), classImpo
         errors.push({ row: r, message: error.message });
         continue;
       }
+      if (!hasShift) {
+        await saveFallbackClassShift(supabase, schoolId, cls.id, shift);
+      }
       seenNames.add(key);
 
       if (!extras && teacher) {
         await supabase.from('teacher_assignments').insert({
           school_id: schoolId, school_user_id: teacher.id, class_id: cls.id, is_homeroom: true,
         });
-      }
-
-      const sectionList = [...new Set(sectionsRaw.split(/[;,]/).map((s) => s.trim()).filter(Boolean))];
-      if (sectionList.length) {
-        await supabase.from('sections').insert(
-          sectionList.map((sectionName) => ({ school_id: schoolId, class_id: cls.id, name: sectionName.slice(0, 32) })),
-        );
       }
       created += 1;
     }
@@ -594,16 +651,16 @@ classAdminRouter.get('/:id', requirePermission('students.view'), async (req, res
     const supabase = requireDb();
     const schoolId = req.auth.schoolId;
     const cls = await loadClass(schoolId, req.params.id);
-    const extras = await classesExtraColumns();
+    const [extras, hasShift] = await Promise.all([classesExtraColumns(), classesShiftColumn()]);
 
-    const [sections, enrolled, unassigned] = await Promise.all([
-      sectionsForClasses(schoolId, [cls.id]),
+    const [enrolled, unassigned, fallbackShifts] = await Promise.all([
       supabase.from('students')
-        .select('id, admission_number, full_name, first_name, middle_name, last_name, gender, photo_url, status, section_id, phone, date_of_birth, admission_date, academic_year_id, academic_years(name)')
+        .select('id, admission_number, full_name, first_name, middle_name, last_name, gender, photo_url, status, phone, date_of_birth, admission_date, academic_year_id, academic_years(name)')
         .eq('school_id', schoolId).eq('class_id', cls.id).order('full_name'),
       supabase.from('students')
         .select(UNASSIGNED_SELECT)
         .eq('school_id', schoolId).eq('status', 'active').is('class_id', null).order('full_name').limit(500),
+      hasShift ? Promise.resolve({}) : readFallbackClassShifts(supabase, schoolId),
     ]);
     if (enrolled.error) throw new ApiError(500, enrolled.error.message);
     if (unassigned.error) throw new ApiError(500, unassigned.error.message);
@@ -612,19 +669,20 @@ classAdminRouter.get('/:id', requirePermission('students.view'), async (req, res
     const homerooms = await homeroomTeachers(schoolId, [cls.id]);
     const columnTeacher = extras && cls.teacher_id ? await readAssignedTeacher(schoolId, cls.teacher_id) : null;
     const homeroom = homerooms.get(cls.id);
+    const resolvedShift = normalizeClassShift(hasShift ? cls.shift : fallbackShifts?.[cls.id]) || null;
 
     res.json({
       data: {
         class: {
           ...cls,
+          shift: resolvedShift,
           room: extras ? cls.room || null : null,
           header_color: cls.header_color || null,
           teacher_id: columnTeacher?.id || homeroom?.id || null,
           teacher_name: columnTeacher?.full_name || homeroom?.name || null,
           teacher_avatar: columnTeacher?.avatar_url || homeroom?.avatar_url || null,
         },
-        capabilities: { room: Boolean(extras), teacher: true },
-        sections,
+        capabilities: { room: Boolean(extras), teacher: true, shift: true },
         students: (enrolled.data || []).map((student) => ({
           ...student, attendance_percent: attendance[student.id] ?? null,
         })),

@@ -87,9 +87,25 @@ export function mountResources(api) {
     schema: z.object({ academic_year_id: uuid, name: s(64), start_date: z.string().optional(), end_date: z.string().optional(), is_current: z.boolean().optional() }),
   });
   R('classes', {
-    table: 'classes', perm: 'students', feature: 'classes.subjects', search: ['name'],
-    fields: ['name', 'level', 'capacity'],
-    schema: z.object({ name: s(64), level: z.coerce.number().int().optional(), capacity: z.coerce.number().int().optional() }),
+    table: 'classes', perm: 'students', feature: 'classes.subjects', search: ['name'], filter: ['shift'],
+    fields: ['name', 'shift', 'level', 'capacity'],
+    schema: z.object({
+      name: s(64),
+      shift: z.preprocess((v) => {
+        const clean = String(v ?? '').trim().toLowerCase();
+        if (clean === 'morning' || clean === 'morning shift') return 'morning';
+        if (clean === 'afternoon' || clean === 'afternoon shift') return 'afternoon';
+        return undefined;
+      }, z.enum(['morning', 'afternoon']).optional()),
+      level: z.coerce.number().int().optional(),
+      capacity: z.coerce.number().int().optional(),
+    }),
+    beforeCreate: async (payload) => {
+      if (!(await classesShiftColumn())) delete payload.shift;
+    },
+    beforeUpdate: async (payload) => {
+      if (!(await classesShiftColumn())) delete payload.shift;
+    },
     // Portal accounts only ever see the class they are enrolled in (or their children's classes).
     ownFilter: (req) => portalClassFilter(req.auth, 'id'),
   });

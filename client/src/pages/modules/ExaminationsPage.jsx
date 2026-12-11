@@ -374,21 +374,14 @@ function AdminExaminationsPage({ query = {} }) {
                 )}
               </div>
               <div className="row g-2 align-items-end">
-                <div className="col-12 col-md-3">
+                <div className="col-12 col-md-4">
                   <label className="form-label small fw-semibold mb-1">{t('modules.class', { defaultValue: 'Class' })}</label>
                   <select className="form-select form-select-sm" value={scope.class_id} onChange={(event) => setScope(index, { class_id: event.target.value, section_id: '' })}>
                     <option value="">{t('modules.selectClass', { defaultValue: 'Select class' })}</option>
                     {(classes.data || []).map((cls) => <option key={cls.id} value={cls.id}>{cls.name}</option>)}
                   </select>
                 </div>
-                <div className="col-6 col-md-2">
-                  <label className="form-label small fw-semibold mb-1">Section</label>
-                  <select className="form-select form-select-sm" value={scope.section_id} onChange={(event) => setScope(index, { section_id: event.target.value })} disabled={!scope.class_id}>
-                    <option value="">All sections</option>
-                    {sectionOptions.map((section) => <option key={section.id} value={section.id}>{section.name}</option>)}
-                  </select>
-                </div>
-                <div className="col-6 col-md-3">
+                <div className="col-12 col-md-4">
                   <label className="form-label small fw-semibold mb-1">{t('modules.subject', { defaultValue: 'Subject' })}</label>
                   <select className="form-select form-select-sm" value={scope.subject_id} onChange={(event) => setScope(index, { subject_id: event.target.value })}>
                     <option value="">{t('modules.selectSubject', { defaultValue: 'Select subject' })}</option>

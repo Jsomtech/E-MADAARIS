@@ -827,41 +827,17 @@ function TimetableManagementWorkspace({ initialPerspective, initialTeacherId } =
                       onChange={(e) => {
                         const clsId = e.target.value;
                         const clsObj = (summary?.classes || []).find((c) => c.id === clsId);
-                        const matchingSecs = (summary?.sections || []).filter((s) => s.class_id === clsId);
-                        const firstSec = matchingSecs[0];
                         setForm((prev) => ({
                           ...prev,
                           class_id: clsId,
-                          section_id: firstSec?.id || '',
-                          name: clsObj ? `${clsObj.name}${firstSec ? `-${firstSec.name}` : ''} Timetable` : prev.name,
+                          section_id: '',
+                          name: clsObj ? `${clsObj.name} Timetable` : prev.name,
                         }));
                       }}
                       required
                     >
                       <option value="">Select…</option>
                       {(summary?.classes || []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="ttm-field-lbl">Section</label>
-                    <select
-                      className="ttm-select"
-                      value={form.section_id}
-                      disabled={Boolean(editingMetaId)}
-                      onChange={(e) => {
-                        const secId = e.target.value;
-                        const clsObj = (summary?.classes || []).find((c) => c.id === form.class_id);
-                        const secObj = formSections.find((s) => s.id === secId);
-                        setForm((prev) => ({
-                          ...prev,
-                          section_id: secId,
-                          name: clsObj ? `${clsObj.name}${secObj ? `-${secObj.name}` : ''} Timetable` : prev.name,
-                        }));
-                      }}
-                    >
-                      <option value="">{formSections.length ? 'All / None' : 'No sections'}</option>
-                      {formSections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                     </select>
                   </div>
                 </div>
@@ -952,7 +928,7 @@ function TimetableManagementWorkspace({ initialPerspective, initialTeacherId } =
               <div className="d-flex align-items-center gap-2 min-width-0">
                 <h2 className="ttm-navy-title text-truncate">
                   {viewMode === 'weekly' ? 'Weekly Timetable' : `Daily Timetable (${selectedDailyDay})`}
-                  {activeTt ? ` – ${activeTt.classes?.name || ''}${activeTt.sections?.name ? ` ${activeTt.sections.name}` : ''}` : ''}
+                  {activeTt ? ` – ${activeTt.classes?.name || ''}` : ''}
                 </h2>
               </div>
 
@@ -976,7 +952,7 @@ function TimetableManagementWorkspace({ initialPerspective, initialTeacherId } =
                   >
                     {summary.timetables.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.classes?.name}{t.sections?.name ? ` (${t.sections.name})` : ''} — {t.status} v{t.version || 1}
+                        {t.classes?.name} — {t.status} v{t.version || 1}
                       </option>
                     ))}
                   </select>

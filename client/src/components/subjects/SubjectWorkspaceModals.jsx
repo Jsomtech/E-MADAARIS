@@ -276,7 +276,6 @@ export function SubjectDetailModal({ open, onClose, subjectId, onToggleStatus, c
                   <thead>
                     <tr>
                       <th>Class</th>
-                      <th>Section</th>
                       <th>Assigned Teacher</th>
                       <th>Status</th>
                     </tr>
@@ -285,7 +284,6 @@ export function SubjectDetailModal({ open, onClose, subjectId, onToggleStatus, c
                     {assignments.map((a) => (
                       <tr key={a.id}>
                         <td className="fw-semibold">{a.classes?.name || 'Class'}</td>
-                        <td>{a.sections?.name || <span className="text-muted">All sections</span>}</td>
                         <td>{a.school_users?.full_name || <span className="text-muted">Unassigned</span>}</td>
                         <td><span className={`subj-status-btn ${a.status || 'active'}`} style={{ cursor: 'default' }}>{a.status || 'active'}</span></td>
                       </tr>
@@ -563,7 +561,7 @@ export function AssignClassSubjectsModal({
               </select>
             </div>
           )}
-          <div className={schemaReady ? 'col-md-3' : 'col-md-6'}>
+          <div className={schemaReady ? 'col-md-4' : 'col-md-6'}>
             <label className="ttm-field-lbl">Class <span className="req">*</span></label>
             <select
               className="form-select form-select-sm"
@@ -574,16 +572,7 @@ export function AssignClassSubjectsModal({
               {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
-          {schemaReady && (
-            <div className="col-md-3">
-              <label className="ttm-field-lbl">Section</label>
-              <select className="form-select form-select-sm" value={sectionId} onChange={(e) => { setSectionId(e.target.value); setSelectedIds([]); }}>
-                <option value="">All Sections (Whole Class)</option>
-                {classSections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
-            </div>
-          )}
-          <div className={schemaReady ? 'col-md-3' : 'col-md-6'}>
+          <div className={schemaReady ? 'col-md-4' : 'col-md-6'}>
             <label className="ttm-field-lbl">Default Teacher (Optional)</label>
             <select className="form-select form-select-sm" value={teacherId} onChange={(e) => setTeacherId(e.target.value)} disabled={!schemaReady}>
               <option value="">Assign teacher later…</option>
@@ -698,19 +687,11 @@ export function EditClassSubjectModal({ open, onClose, assignment, sections = []
       <form id="edit-cs-form" onSubmit={handleSave} className="row g-3">
         {error && <div className="col-12"><div className="alert alert-danger py-2 small mb-0">{error}</div></div>}
 
-        <div className="col-md-6">
+        <div className="col-md-12">
           <label className="ttm-field-lbl">Academic Year</label>
           <select className="form-select form-select-sm" value={form.academic_year_id} onChange={(e) => setForm({ ...form, academic_year_id: e.target.value })}>
             <option value="">All / General</option>
             {academicYears.map((y) => <option key={y.id} value={y.id}>{y.name}</option>)}
-          </select>
-        </div>
-
-        <div className="col-md-6">
-          <label className="ttm-field-lbl">Section</label>
-          <select className="form-select form-select-sm" value={form.section_id} onChange={(e) => setForm({ ...form, section_id: e.target.value })}>
-            <option value="">All Sections (Whole Class)</option>
-            {classSections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
         </div>
 

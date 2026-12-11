@@ -34,6 +34,7 @@ export const emb = (label, path, field, extra = {}) => {
 };
 
 const GENDERS = [{ value: 'male', label: 'Male' }, { value: 'female', label: 'Female' }];
+const SHIFTS = [{ value: 'morning', label: 'Morning Shift' }, { value: 'afternoon', label: 'Afternoon Shift' }];
 const AUDIENCES = ['all', 'students', 'parents', 'teachers', 'staff', 'class'].map((v) => ({ value: v, label: humanize(v) }));
 const WEEK_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((v) => ({ value: v, label: v }));
 
@@ -45,9 +46,14 @@ export const RESOURCES = {
     fields: [F('name', 'text', { required: true }), F('start_date', 'date', { required: true }), F('end_date', 'date'), F('is_current', 'checkbox')],
   },
   classes: {
-    api: '/classes', perm: 'students', search: 'name',
-    columns: [C('name'), C('level'), C('capacity', { type: 'number' })],
-    fields: [F('name', 'text', { required: true }), F('level'), F('capacity', 'number')],
+    api: '/classes', perm: 'students', search: 'name', filter: { shift: 'shift' },
+    columns: [C('name'), C('shift'), C('level'), C('capacity', { type: 'number' })],
+    fields: [
+      F('name', 'text', { required: true }),
+      F('shift', 'select', { options: SHIFTS, required: true }),
+      F('level'),
+      F('capacity', 'number'),
+    ],
   },
   subjects: {
     api: '/subjects', perm: 'students', search: 'name',
@@ -79,14 +85,14 @@ export const RESOURCES = {
   },
   students: {
     api: '/students', perm: 'students', search: 'full_name', filter: { class_id: 'classes', status: 'status' },
-    columns: [C('admission_number'), C('full_name'), C('gender'), emb('Class', 'classes', 'name'), emb('Section', 'sections', 'name'), C('status', { type: 'status' })],
+    columns: [C('admission_number'), C('full_name'), C('gender'), emb('Class', 'classes', 'name'), C('status', { type: 'status' })],
     fields: [
       F('first_name', 'text', { required: true }), F('middle_name'), F('last_name'),
       F('admission_number', 'text', { help: 'Leave empty to generate automatically' }),
       F('gender', 'select', { options: GENDERS, required: true }), F('date_of_birth', 'date'),
       F('admission_date', 'date'), F('address'), F('emergency_contact', 'text', { help: 'Phone number of a contact person' }),
       F('previous_school'), F('photo_url', 'image', { help: 'Upload a JPG, PNG or WebP photo (max 3 MB)' }),
-      rel('class_id', 'classes', 'name'), rel('section_id', 'sections', 'name'),
+      rel('class_id', 'classes', 'name'),
       rel('academic_year_id', 'academic-years', 'name'),
       F('status', 'select', { options: ['active', 'inactive', 'transferred', 'withdrawn', 'graduated'].map((v) => ({ value: v, label: humanize(v) })) }),
     ],

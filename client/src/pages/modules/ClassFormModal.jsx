@@ -1,14 +1,17 @@
-// Create/edit a class: Class Name, Assigned Teacher, Room Number, Current Students, Max Capacity, and Header Color.
+// Create/edit a class: Class Name, Shift (Morning/Afternoon — required), Assigned Teacher, Room, Capacity, and Header Color.
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'react-toastify';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Moon, Sun } from 'lucide-react';
 import { apiPatch, apiPost } from '../../api/client.js';
 import { Modal } from '../../components/ui/Modal.jsx';
-import { DEFAULT_CLASS_COLOR, persistClassColor, resolveClassColor } from './classUtils.js';
+import {
+  CLASS_SHIFTS, DEFAULT_CLASS_COLOR, normalizeShift, persistClassColor, resolveClassColor,
+} from './classUtils.js';
 
 const EMPTY = {
   name: '',
+  shift: '',
   teacher_id: '',
   room: '',
   current_students: 0,
@@ -31,6 +34,7 @@ export default function ClassFormModal({ open, onClose, initial, teachers = [], 
     setBusy(false);
     setForm(initial ? {
       name: initial.name || '',
+      shift: normalizeShift(initial.shift) || '',
       teacher_id: initial.teacher_id || '',
       room: initial.room || '',
       current_students: Number(initial.student_count) || 0,
@@ -51,11 +55,16 @@ export default function ClassFormModal({ open, onClose, initial, teachers = [], 
     if (String(form.name).trim().length < 2) {
       next.name = t('sections.classNameRequired', { defaultValue: 'Enter a class name' });
     }
+    const cleanShift = normalizeShift(form.shift);
+    if (!cleanShift) {
+      next.shift = t('sections.shiftRequired', { defaultValue: 'Select a shift (Morning Shift or Afternoon Shift) for this class' });
+    }
     setErrors(next);
     if (Object.keys(next).length) return;
 
     const payload = {
       name: String(form.name).trim(),
+      shift: cleanShift,
       capacity: form.capacity === '' ? null : Number(form.capacity),
       header_color: form.header_color || DEFAULT_CLASS_COLOR,
     };
@@ -104,10 +113,10 @@ export default function ClassFormModal({ open, onClose, initial, teachers = [], 
         {errors.form && <div className="alert alert-danger small py-2 mb-3">{errors.form}</div>}
 
         <div className="row g-3">
-          {/* Class Name (full width) */}
+          {/* Class Name */}
           <div className="col-12">
             <label className="sr-field-label" htmlFor="cls-name">
-              {t('sections.className', { defaultValue: 'Class Name' })}
+              {t('sections.className', { defaultValue: 'Class Name' })} <span className="text-danger">*</span>
             </label>
             <input
               id="cls-name"
@@ -117,6 +126,39 @@ export default function ClassFormModal({ open, onClose, initial, teachers = [], 
               onChange={setField('name')}
             />
             {errors.name && <div className="field-error mt-1">{errors.name}</div>}
+          </div>
+
+          {/* Shift Assignment (Morning Shift / Afternoon Shift) — required */}
+          <div className="col-12">
+            <label className="sr-field-label">
+              {t('sections.classShift', { defaultValue: 'School Shift' })} <span className="text-danger">*</span>
+            </label>
+            <div className="row g-2">
+              {CLASS_SHIFTS.map((opt) => {
+                const active = form.shift === opt.value;
+                const Icon = opt.value === 'morning' ? Sun : Moon;
+                return (
+                  <div className="col-12 col-sm-6" key={opt.value}>
+                    <button
+                      type="button"
+                      className={`cls-shift-option w-100${active ? ` active is-${opt.value}` : ''}`}
+                      onClick={() => setField('shift')(opt.value)}
+                    >
+                      <span className="cls-shift-opt-ico">
+                        <Icon size={16} />
+                      </span>
+                      <span className="text-start">
+                        <span className="d-block fw-semibold">{opt.label}</span>
+                        <span className="d-block small text-muted" style={{ fontSize: '0.73rem' }}>
+                          {opt.value === 'morning' ? 'AM classes session' : 'PM classes session'}
+                        </span>
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+            {errors.shift && <div className="field-error mt-1">{errors.shift}</div>}
           </div>
 
           {/* Assigned Teacher & Room Number */}

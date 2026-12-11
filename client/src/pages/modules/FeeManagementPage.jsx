@@ -1060,7 +1060,6 @@ export default function FeeManagementPage({ query = {} }) {
                         <tr>
                           {regTab === 'unpaid' && canRecord ? <th style={{ width: 34 }} /> : null}
                           <th>Student</th>
-                          <th>Section</th>
                           <th className="text-end">Fee</th>
                           <th className="text-end">Paid</th>
                           <th>Status</th>
@@ -1084,7 +1083,6 @@ export default function FeeManagementPage({ query = {} }) {
                               <div className="fw-semibold">{r.full_name}</div>
                               <div className="text-muted" style={{ fontSize: 11 }}>{r.admission_number || ''}</div>
                             </td>
-                            <td className="text-muted">{r.section || '—'}</td>
                             <td className="text-end tabular-nums">{r.amount_due == null ? '—' : money(r.amount_due, currency)}</td>
                             <td className="text-end tabular-nums fw-semibold">{money(r.paid_amount, currency)}</td>
                             <td><StatusBadge value={r.status} /></td>

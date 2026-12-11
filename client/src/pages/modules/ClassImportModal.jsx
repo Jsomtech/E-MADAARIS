@@ -90,7 +90,7 @@ export default function ClassImportModal({ open, onClose, onImported }) {
       icon={UploadCloud}
       title={t('sections.importClasses', { defaultValue: 'Import Classes CSV' })}
       subtitle={t('sections.importClassesHint', {
-        defaultValue: 'Download the CSV template, add class names, rooms, teachers and capacities, then upload it here.',
+        defaultValue: 'Download the CSV template, add class names, shifts (Morning Shift / Afternoon Shift), rooms, teachers and capacities, then upload it here.',
       })}
       onClose={busy ? undefined : onClose}
       footer={(
@@ -113,7 +113,7 @@ export default function ClassImportModal({ open, onClose, onImported }) {
       <div className="d-flex flex-column gap-3">
         <div className="d-flex align-items-center justify-content-between gap-2 p-3 border rounded-3 bg-light">
           <div className="small text-muted">
-            {t('sections.classTemplateDesc', { defaultValue: 'Columns: Name, Grade Level, Room, Assigned Teacher, Capacity, Sections' })}
+            {t('sections.classTemplateDesc', { defaultValue: 'Columns: Name, Grade Level, Shift (Morning Shift / Afternoon Shift), Room, Assigned Teacher, Capacity' })}
           </div>
           <button
             type="button"

@@ -24,6 +24,8 @@ import { isTeacherOnlyAccount } from '../../components/timetable/teacherTimetabl
 import TeacherStudentsPage from '../school/TeacherStudentsPage.jsx';
 import StudentFormModal from '../school/StudentFormModal.jsx';
 
+import { shiftLabel } from './classUtils.js';
+
 const STATUS_OPTIONS = ['active', 'inactive', 'transferred', 'withdrawn', 'graduated'];
 
 function studentFullName(s) {
@@ -811,7 +813,7 @@ function AdminStudentRecordsPage({ query: initialQuery = {} }) {
               >
                 <option value="">All Classes</option>
                 {(classes.data || []).map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
+                  <option key={c.id} value={c.id}>{c.name}{c.shift ? ` · ${shiftLabel(c.shift)}` : ''}</option>
                 ))}
               </select>
 
@@ -924,7 +926,7 @@ function AdminStudentRecordsPage({ query: initialQuery = {} }) {
                           <td>
                             {row.classes?.name ? (
                               <span className="badge rounded-pill px-2 py-1 fw-medium" style={{ background: '#eff6ff', color: '#1d4ed8' }}>
-                                {row.classes.name}{row.sections?.name ? ` · ${row.sections.name}` : ''}
+                                {row.classes.name}{row.classes?.shift ? ` · ${shiftLabel(row.classes.shift)}` : ''}
                               </span>
                             ) : (
                               <span className="text-muted">Unassigned</span>
@@ -1237,7 +1239,7 @@ function AdminStudentRecordsPage({ query: initialQuery = {} }) {
               <div className="min-width-0">
                 <div className="fw-bold text-dark">{studentFullName(idCardModal.student)}</div>
                 <div className="small text-muted">
-                  {idCardModal.student?.classes?.name || 'Student'}{idCardModal.student?.sections?.name ? ` · ${idCardModal.student.sections.name}` : ''}
+                  {idCardModal.student?.classes?.name || 'Student'}
                 </div>
                 <div className="mt-1 small">
                   <span className="text-muted">Verification Code: </span>
@@ -1419,7 +1421,7 @@ function StudentProfileDrawer({
   const st = statusPillMeta(student.status);
   const fullName = studentFullName(student);
   const age = ageFromDob(student.date_of_birth);
-  const classTag = [student.classes?.name, student.sections?.name ? `Section ${student.sections.name}` : null]
+  const classTag = [student.classes?.name, student.classes?.shift ? shiftLabel(student.classes.shift) : null]
     .filter(Boolean).join(' · ') || 'Unassigned Class';
   const guardians = pack?.guardians || student.guardians || [];
   const results = pack?.results || [];

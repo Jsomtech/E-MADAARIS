@@ -467,17 +467,6 @@ export default function TeacherMarksEntryPage({ query = {} }) {
                     </select>
                   </div>
 
-                  {sections.length > 0 && (
-                    <div>
-                      <label className="form-label small fw-semibold mb-1">Section</label>
-                      <select className="form-select form-select-sm" value={sectionId}
-                        onChange={(e) => { setSectionId(e.target.value); setSubjectId(''); }}>
-                        <option value="">All Sections</option>
-                        {sections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                      </select>
-                    </div>
-                  )}
-
                   <div>
                     <label className="form-label small fw-semibold mb-1">Subject (Your Taught Subjects)</label>
                     <select className="form-select form-select-sm" value={subjectId}

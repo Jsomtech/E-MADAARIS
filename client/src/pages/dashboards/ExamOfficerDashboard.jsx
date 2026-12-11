@@ -179,7 +179,7 @@ export default function ExamOfficerDashboard() {
         <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
           <div>
             <div className="fw-semibold"><FileCheck2 size={15} className="me-1" /> Recent marks sheets</div>
-            <div className="marks-muted-small">Filter quickly here or open Results Management for year, class, section, subject and teacher filters.</div>
+            <div className="marks-muted-small">Filter quickly here or open Results Management for year, class, subject and teacher filters.</div>
           </div>
           <div className="d-flex flex-wrap align-items-center gap-2">
             <select className="form-select form-select-sm" style={{ width: 190 }} value={filters.examination_id}
@@ -208,7 +208,7 @@ export default function ExamOfficerDashboard() {
                 <tr>
                   <th>Examination</th>
                   <th>Teacher</th>
-                  <th>Class / Section</th>
+                  <th>Class</th>
                   <th>Subject</th>
                   <th>Completion</th>
                   <th>Submitted</th>
@@ -221,7 +221,7 @@ export default function ExamOfficerDashboard() {
                   <tr key={sheet.id}>
                     <td className="fw-semibold">{sheet.examination_name}</td>
                     <td>{sheet.teacher_name || <span className="text-muted">Unassigned</span>}</td>
-                    <td>{sheet.class_name || 'Class'}{sheet.section_name ? ` · ${sheet.section_name}` : ''}</td>
+                    <td>{sheet.class_name || 'Class'}</td>
                     <td>{sheet.subject_name || 'Subject'}</td>
                     <td>
                       <div className="d-flex align-items-center gap-2">

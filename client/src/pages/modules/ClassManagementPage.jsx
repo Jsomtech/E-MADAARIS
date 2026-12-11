@@ -9,8 +9,8 @@ import { Link } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import {
   ArrowLeft, BarChart2, Building2, CalendarDays, CheckCircle2, ChevronDown, Download, Eye,
-  GraduationCap, ListFilter, Loader2, MapPin, Pencil, Plus, Presentation, School, Trash2, Upload,
-  UserMinus, UserPlus, Users,
+  GraduationCap, ListFilter, Loader2, MapPin, Moon, Pencil, Plus, Presentation, School, Search,
+  Sun, Trash2, Upload, UserMinus, UserPlus, Users,
 } from 'lucide-react';
 import { apiDelete, apiPost, downloadFile } from '../../api/client.js';
 import { useApi } from '../../hooks/useApi.js';
@@ -21,8 +21,8 @@ import ClassFormModal from './ClassFormModal.jsx';
 import ClassImportModal from './ClassImportModal.jsx';
 import UnassignedStudentsModal from './UnassignedStudentsModal.jsx';
 import {
-  attendanceTone, DEFAULT_CLASS_COLOR, formatAttendance, initialsOf, pct,
-  resolveClassColor, shortDate, studentNameOf,
+  attendanceTone, DEFAULT_CLASS_COLOR, formatAttendance, initialsOf, normalizeShift, pct,
+  resolveClassColor, shiftBadgeStyle, shiftLabel, shortDate, studentNameOf,
 } from './classUtils.js';
 
 function StudentCircle({ student }) {
@@ -65,6 +65,8 @@ export default function ClassManagementPage() {
   const mayTimetable = can('timetable.view');
 
   const [selectedId, setSelectedId] = useState(null);
+  const [shiftFilter, setShiftFilter] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [modal, setModal] = useState({ open: false, initial: null });
   const [importOpen, setImportOpen] = useState(false);
   const [unassignedOpen, setUnassignedOpen] = useState(false);
@@ -78,6 +80,31 @@ export default function ClassManagementPage() {
   const classes = useMemo(() => data.classes || [], [data.classes]);
   const stats = data.stats || {};
   const schoolLogo = profile?.school?.logo_url || '';
+
+  const shiftCounts = useMemo(() => {
+    let morning = 0;
+    let afternoon = 0;
+    let unassigned = 0;
+    for (const c of classes) {
+      const s = normalizeShift(c.shift);
+      if (s === 'morning') morning += 1;
+      else if (s === 'afternoon') afternoon += 1;
+      else unassigned += 1;
+    }
+    return { all: classes.length, morning, afternoon, unassigned };
+  }, [classes]);
+
+  const visibleClasses = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return classes.filter((c) => {
+      const s = normalizeShift(c.shift);
+      if (shiftFilter === 'morning' && s !== 'morning') return false;
+      if (shiftFilter === 'afternoon' && s !== 'afternoon') return false;
+      if (shiftFilter === 'unassigned' && Boolean(s)) return false;
+      if (q && !`${c.name || ''} ${c.room || ''} ${c.teacher_name || ''}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [classes, shiftFilter, searchQuery]);
 
   useEffect(() => {
     if (!menuId) return undefined;
@@ -206,19 +233,99 @@ export default function ClassManagementPage() {
       )}
 
       {classes.length > 0 && (
-        <div className="cls-cards-grid">
-          {classes.map((cls) => {
-            const used = Number(cls.student_count) || 0;
-            const capacity = Number(cls.capacity) || 0;
-            const fill = pct(used, capacity);
-            const accent = resolveClassColor(cls);
-            const menuOpen = menuId === cls.id;
+        <>
+          <div className="cls-shift-filterbar">
+            <div className="cls-shift-pills" role="group" aria-label={t('sections.filterByShift', { defaultValue: 'Filter classes by shift' })}>
+              <button
+                type="button"
+                className={`cls-shift-pill${shiftFilter === 'all' ? ' active' : ''}`}
+                onClick={() => setShiftFilter('all')}
+              >
+                <span>{t('sections.allShifts', { defaultValue: 'All Shifts' })}</span>
+                <span>({shiftCounts.all})</span>
+              </button>
+              <button
+                type="button"
+                className={`cls-shift-pill${shiftFilter === 'morning' ? ' active is-morning' : ''}`}
+                onClick={() => setShiftFilter('morning')}
+              >
+                <Sun size={14} />
+                <span>{t('sections.morningShift', { defaultValue: 'Morning Shift' })}</span>
+                <span>({shiftCounts.morning})</span>
+              </button>
+              <button
+                type="button"
+                className={`cls-shift-pill${shiftFilter === 'afternoon' ? ' active is-afternoon' : ''}`}
+                onClick={() => setShiftFilter('afternoon')}
+              >
+                <Moon size={14} />
+                <span>{t('sections.afternoonShift', { defaultValue: 'Afternoon Shift' })}</span>
+                <span>({shiftCounts.afternoon})</span>
+              </button>
+              {shiftCounts.unassigned > 0 && (
+                <button
+                  type="button"
+                  className={`cls-shift-pill${shiftFilter === 'unassigned' ? ' active' : ''}`}
+                  onClick={() => setShiftFilter('unassigned')}
+                >
+                  <span>{t('sections.needsShift', { defaultValue: 'No Shift Yet' })}</span>
+                  <span>({shiftCounts.unassigned})</span>
+                </button>
+              )}
+            </div>
 
-            return (
-              <article key={cls.id} className="cls-card">
-                <div className="cls-card-head">
-                  <div className="cls-card-title text-truncate">{cls.name}</div>
-                  <div className="cls-menu-wrap" onClick={(e) => e.stopPropagation()}>
+            <div className="input-group input-group-sm" style={{ maxWidth: 260 }}>
+              <span className="input-group-text bg-white"><Search size={14} /></span>
+              <input
+                type="search"
+                className="form-control"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t('sections.searchClasses', { defaultValue: 'Search class, room, or teacher…' })}
+              />
+            </div>
+          </div>
+
+          {visibleClasses.length === 0 ? (
+            <div className="card-soft p-4 text-center">
+              <EmptyState
+                icon={School}
+                title={t('sections.noClassesMatchShift', { defaultValue: 'No classes match this shift filter' })}
+                hint={t('sections.tryAnotherShift', { defaultValue: 'Switch to All Shifts or create a class in this shift.' })}
+              />
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary"
+                onClick={() => { setShiftFilter('all'); setSearchQuery(''); }}
+              >
+                {t('sections.showAllShifts', { defaultValue: 'Show All Shifts' })}
+              </button>
+            </div>
+          ) : (
+            <div className="cls-cards-grid">
+              {visibleClasses.map((cls) => {
+                const used = Number(cls.student_count) || 0;
+                const capacity = Number(cls.capacity) || 0;
+                const fill = pct(used, capacity);
+                const accent = resolveClassColor(cls);
+                const menuOpen = menuId === cls.id;
+                const clsShift = normalizeShift(cls.shift);
+                const ShiftIcon = clsShift === 'afternoon' ? Moon : Sun;
+
+                return (
+                  <article key={cls.id} className="cls-card">
+                    <div className="cls-card-head">
+                      <div className="min-width-0">
+                        <div className="cls-card-title text-truncate">{cls.name}</div>
+                        <span
+                          className="cls-shift-badge mt-1"
+                          style={shiftBadgeStyle(clsShift)}
+                        >
+                          {clsShift ? <ShiftIcon size={11} /> : null}
+                          <span>{shiftLabel(clsShift, t('sections.noShiftAssigned', { defaultValue: 'Shift not set' }))}</span>
+                        </span>
+                      </div>
+                      <div className="cls-menu-wrap" onClick={(e) => e.stopPropagation()}>
                     <button
                       type="button"
                       className="cls-menu-btn"
@@ -325,7 +432,9 @@ export default function ClassManagementPage() {
               </article>
             );
           })}
-        </div>
+            </div>
+          )}
+        </>
       )}
 
       <ClassFormModal
@@ -373,21 +482,14 @@ function ClassDetail({ classId, onBack, onChanged, mayAssign }) {
   const detail = useApi(`/school/classes/${classId}`);
   const [poolQuery, setPoolQuery] = useState('');
   const [selected, setSelected] = useState([]);
-  const [sectionId, setSectionId] = useState('');
   const [assigning, setAssigning] = useState(false);
   const [removeTarget, setRemoveTarget] = useState(null);
   const [removing, setRemoving] = useState(false);
 
   const data = detail.data;
   const cls = data?.class;
-  const sections = useMemo(() => data?.sections || [], [data?.sections]);
   const students = useMemo(() => data?.students || [], [data?.students]);
   const unassigned = useMemo(() => data?.unassigned || [], [data?.unassigned]);
-
-  const sectionById = useMemo(
-    () => new Map(sections.map((sec) => [sec.id, sec])),
-    [sections],
-  );
 
   const visiblePool = useMemo(() => {
     const term = poolQuery.trim().toLowerCase();
@@ -408,7 +510,6 @@ function ClassDetail({ classId, onBack, onChanged, mayAssign }) {
     try {
       const { data: result } = await apiPost(`/school/classes/${classId}/students`, {
         student_ids: selected,
-        section_id: sectionId || null,
       });
       toast.success(t('sections.studentsAssigned', {
         defaultValue: '{{count}} student(s) assigned to {{name}}.',
@@ -476,7 +577,7 @@ function ClassDetail({ classId, onBack, onChanged, mayAssign }) {
         <h1 className="cls-page-title">{cls.name} - {t('sections.studentsTitle', { defaultValue: 'Students' })}</h1>
         <div className="d-flex align-items-center gap-2 flex-wrap">
           <Link
-            to={`/school/timetable?class=${cls.id}${sectionId ? `&section=${sectionId}` : ''}`}
+            to={`/school/timetable?class=${cls.id}`}
             className="btn btn-sm btn-primary d-inline-flex align-items-center gap-1"
             style={{ borderRadius: 8, fontWeight: 600 }}
           >
@@ -491,7 +592,14 @@ function ClassDetail({ classId, onBack, onChanged, mayAssign }) {
       {/* Hero blue summary card */}
       <section className="cls-blue-card">
         <div className="cls-blue-header" style={headerStyle}>
-          <h2 className="cls-blue-title">{cls.name}</h2>
+          <div className="d-flex align-items-center gap-2 flex-wrap">
+            <h2 className="cls-blue-title">{cls.name}</h2>
+            {cls.shift && (
+              <span className="cls-blue-pill">
+                {shiftLabel(cls.shift)}
+              </span>
+            )}
+          </div>
           <span className="cls-blue-pill">
             {t('sections.studentCountLabel', { defaultValue: '{{count}} students', count: used })}
           </span>
@@ -622,18 +730,6 @@ function ClassDetail({ classId, onBack, onChanged, mayAssign }) {
             {t('sections.selectedCountLabel', { defaultValue: '{{count}} students selected', count: selected.length })}
           </span>
           <div className="d-flex align-items-center gap-2 flex-wrap">
-            {sections.length > 0 && mayAssign && (
-              <select
-                className="form-select form-select-sm"
-                style={{ width: 'auto', minWidth: 160 }}
-                value={sectionId}
-                onChange={(e) => setSectionId(e.target.value)}
-                aria-label={t('sections.section', { defaultValue: 'Section' })}
-              >
-                <option value="">{t('sections.noSectionOption', { defaultValue: 'No section (whole class)' })}</option>
-                {sections.map((section) => <option key={section.id} value={section.id}>{section.name}</option>)}
-              </select>
-            )}
             <button
               type="button"
               className="btn btn-cls-assign"
@@ -684,7 +780,6 @@ function ClassDetail({ classId, onBack, onChanged, mayAssign }) {
               <tbody>
                 {students.map((student, idx) => {
                   const name = studentNameOf(student);
-                  const section = sectionById.get(student.section_id);
                   const attLabel = formatAttendance(student.attendance_percent);
                   const tone = attendanceTone(student.attendance_percent);
 
@@ -699,7 +794,11 @@ function ClassDetail({ classId, onBack, onChanged, mayAssign }) {
                       </td>
                       <td>
                         <span className="cls-grade-link">{cls.name}</span>
-                        {section && <span className="class-chip ms-2">{section.name}</span>}
+                        {cls.shift && (
+                          <span className="cls-shift-badge ms-2" style={shiftBadgeStyle(cls.shift)}>
+                            {shiftLabel(cls.shift)}
+                          </span>
+                        )}
                       </td>
                       <td className="text-muted text-nowrap">{shortDate(student.admission_date)}</td>
                       <td>

@@ -406,15 +406,6 @@ function AdminMarksPage({ query = {}, canAny, hasRole }) {
                 </select>
               </div>
               <div>
-                <label className="form-label">Section</label>
-                <select className="form-select form-select-sm" value={filters.section_id} onChange={(event) => setFilter('section_id', event.target.value)}>
-                  <option value="">All sections</option>
-                  {(filterOptions.sections || []).map((option) => (
-                    <option key={option.id} value={option.id}>{option.name || 'Section'}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
                 <label className="form-label">Subject</label>
                 <select className="form-select form-select-sm" value={filters.subject_id} onChange={(event) => setFilter('subject_id', event.target.value)}>
                   <option value="">All subjects</option>
@@ -468,7 +459,7 @@ function AdminMarksPage({ query = {}, canAny, hasRole }) {
                     <thead>
                       <tr>
                         <th>Examination</th>
-                        <th>Class / Section</th>
+                        <th>Class</th>
                         <th>Subject</th>
                         {isAdminOverview && <th>Teacher</th>}
                         <th>Students</th>
@@ -494,7 +485,6 @@ function AdminMarksPage({ query = {}, canAny, hasRole }) {
                             </td>
                             <td>
                               <div className="fw-semibold">{row.class_name || 'Class'}</div>
-                              <div className="marks-muted-small">{row.section_name || 'All sections'}</div>
                             </td>
                             <td>{row.subject_name || 'Subject'}</td>
                             {isAdminOverview && <td>{row.teacher_name || <span className="text-muted">Unassigned</span>}</td>}
@@ -562,7 +552,7 @@ function AdminMarksPage({ query = {}, canAny, hasRole }) {
                       <div className="d-flex justify-content-between align-items-start gap-2">
                         <div>
                           <div className="fw-semibold">{row.examination_name}</div>
-                          <div className="marks-muted-small">{row.class_name || 'Class'} · {row.section_name || 'All sections'} · {row.subject_name}</div>
+                          <div className="marks-muted-small">{row.class_name || 'Class'} · {row.subject_name}</div>
                         </div>
                         <SheetStatus status={row.status} />
                       </div>

@@ -54,6 +54,36 @@ export function persistClassColor(classId, color) {
   } catch { /* ignore storage quota or private browsing errors */ }
 }
 
+export const CLASS_SHIFTS = [
+  { value: 'morning', label: 'Morning Shift', shortLabel: 'Morning' },
+  { value: 'afternoon', label: 'Afternoon Shift', shortLabel: 'Afternoon' },
+];
+
+export function normalizeShift(value) {
+  const clean = String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (clean === 'morning' || clean === 'morning shift' || clean === 'am') return 'morning';
+  if (clean === 'afternoon' || clean === 'afternoon shift' || clean === 'pm') return 'afternoon';
+  return '';
+}
+
+export function shiftLabel(value, fallback = 'No shift') {
+  const s = normalizeShift(value);
+  if (s === 'morning') return 'Morning Shift';
+  if (s === 'afternoon') return 'Afternoon Shift';
+  return fallback;
+}
+
+export function shiftBadgeStyle(value) {
+  const s = normalizeShift(value);
+  if (s === 'morning') {
+    return { background: '#fef3c7', color: '#b45309', borderColor: '#fde68a' };
+  }
+  if (s === 'afternoon') {
+    return { background: '#e0e7ff', color: '#3730a3', borderColor: '#c7d2fe' };
+  }
+  return { background: '#f1f5f9', color: '#475569', borderColor: '#e2e8f0' };
+}
+
 export function resolveClassColor(cls) {
   if (isHexColor(cls?.header_color)) return cls.header_color;
   if (cls?.id) {

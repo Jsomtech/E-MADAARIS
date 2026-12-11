@@ -441,22 +441,12 @@ export default function SubjectsManagementPage() {
                     {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                   </select>
                 </div>
-                {ws?.schemaReady && (
-                  <div className={academicYears.length > 0 ? 'col-sm-4' : 'col-sm-6'}>
-                    <label className="ttm-field-lbl">Section</label>
-                    <select className="form-select form-select-sm" value={csSectionFilter} onChange={(e) => setCsSectionFilter(e.target.value)}>
-                      <option value="">All Sections</option>
-                      {csAvailableSections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                    </select>
-                  </div>
-                )}
               </div>
 
               <div className="subj-info-banner">
                 <Info size={16} className="flex-shrink-0" />
                 <span>
                   Subjects assigned to {selectedClassObj ? selectedClassObj.name : 'all classes'}
-                  {selectedSectionObj ? ` — Section ${selectedSectionObj.name}` : ''}
                 </span>
               </div>
 

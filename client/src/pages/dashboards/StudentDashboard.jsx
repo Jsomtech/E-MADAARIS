@@ -163,10 +163,7 @@ export default function StudentDashboard() {
   const nowMin = nowMinutesInTz(data?.timezone);
   const currency = data?.school?.currency;
   const name = student.full_name || `${student.first_name || ''} ${student.last_name || ''}`.trim() || profile?.fullName || 'Student';
-  const classLabel = [
-    student.classes?.name ? prettyLabel(student.classes.name) : null,
-    student.sections?.name ? `Section ${prettyLabel(student.sections.name)}` : null,
-  ].filter(Boolean).join(' · ');
+  const classLabel = student.classes?.name ? prettyLabel(student.classes.name) : '';
   const dayRange = workingDays.map((d) => DAY_SHORT[d] || String(d).slice(0, 3)).join(' – ');
 
   const week = (data?.weekTimetable || [])

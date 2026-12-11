@@ -304,7 +304,6 @@ function PersonalAttendancePage({ query = {} }) {
                 <div className="mb-1">
                   <span className="badge text-bg-light border">
                     {t('modules.class', { defaultValue: 'Class' })} · {child.classes.name}
-                    {child.sections?.name ? ` · ${child.sections.name}` : ''}
                   </span>
                 </div>
               )}

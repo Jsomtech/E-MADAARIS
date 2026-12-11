@@ -50,6 +50,20 @@ export async function classesHeaderColorColumn() {
   return true;
 }
 
+/** Migration 0036 adds shift ('morning' | 'afternoon') to classes. */
+let classesShift = null;
+
+export async function classesShiftColumn() {
+  if (classesShift === true) return true;
+  const { error } = await requireDb().from('classes').select('id, shift').limit(1);
+  if (!error) { classesShift = true; return true; }
+  if (/could not find|does not exist|schema cache|unknown column/i.test(error.message || '')) {
+    classesShift = false;
+    return false;
+  }
+  return true;
+}
+
 /**
  * Migration 0021 adds class_monthly_fees and fee_payments.period_month — the two facts the monthly
  * fee register is built from. Without them the screen cannot say who paid which month, so it asks

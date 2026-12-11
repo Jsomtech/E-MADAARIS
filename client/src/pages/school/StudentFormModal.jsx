@@ -12,6 +12,7 @@ import { apiPatch, apiPost, apiPut, apiUpload } from '../../api/client.js';
 import { useApi } from '../../hooks/useApi.js';
 import { Modal } from '../../components/ui/Modal.jsx';
 import ClassFormModal from '../modules/ClassFormModal.jsx';
+import { shiftLabel } from '../modules/classUtils.js';
 
 const EMPTY = {
   full_name: '',
@@ -99,11 +100,6 @@ export default function StudentFormModal({
     { academic_year_id: form.academic_year_id || undefined },
     open && !isEdit,
   );
-  const sections = useApi(
-    '/sections',
-    { pageSize: 200, class_id: form.class_id || undefined },
-    open && Boolean(form.class_id),
-  );
   const guardiansFetch = useApi('/school/students/guardians-options', undefined, open && guardiansProp == null);
   const guardians = guardiansProp ?? guardiansFetch.data ?? [];
 
@@ -139,7 +135,7 @@ export default function StudentFormModal({
         address: student.address || '',
         notes: student.notes || '',
       });
-      setShowMore(Boolean(student.gender || student.section_id || student.hemis_id || student.address || student.notes));
+      setShowMore(Boolean(student.gender || student.hemis_id || student.address || student.notes));
     } else {
       setForm(blank());
       setShowMore(false);
@@ -324,7 +320,6 @@ export default function StudentFormModal({
     value: y.id,
     label: `${y.name}${y.is_current ? ` · ${t('sections.currentYear', { defaultValue: 'current' })}` : ''}`,
   }));
-  const sectionOptions = (sections.data || []).map((s) => ({ value: s.id, label: s.name }));
   const attendanceLabel = isEdit
     ? (student?.attendance_percent != null ? `${student.attendance_percent}%` : '—')
     : t('sections.autoOnRecords', { defaultValue: 'Auto from attendance' });
@@ -435,7 +430,9 @@ export default function StudentFormModal({
                   ? t('sections.loadingClasses', { defaultValue: 'Loading classes…' })
                   : t('sections.pickGrade', { defaultValue: '— Select grade / class —' })}
               </option>
-              {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              {classes.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}{c.shift ? ` · ${shiftLabel(c.shift)}` : ''}</option>
+              ))}
             </select>
           </div>
 
@@ -708,7 +705,7 @@ export default function StudentFormModal({
             </div>
           </div>
 
-          {/* Optional extra profile details (Gender, Section, HEMIS, Address, Notes) */}
+          {/* Optional extra profile details (Gender, HEMIS, Address, Notes) */}
           <div className="col-12">
             <button
               type="button"
@@ -716,12 +713,12 @@ export default function StudentFormModal({
               onClick={() => setShowMore((v) => !v)}
             >
               {showMore ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-              {t('sections.moreStudentDetails', { defaultValue: 'Additional details (Gender, Section, HEMIS, Address, Notes)' })}
+              {t('sections.moreStudentDetails', { defaultValue: 'Additional details (Gender, HEMIS, Address, Notes)' })}
             </button>
             {showMore && (
               <div className="sr-subpanel mt-2">
                 <div className="row g-2">
-                  <div className="col-12 col-md-4">
+                  <div className="col-12 col-md-6">
                     <label className="sr-field-label" htmlFor="sr-gender">{t('sections.gender', { defaultValue: 'Gender' })}</label>
                     <select id="sr-gender" className="form-select sr-input" value={form.gender} onChange={setField('gender')}>
                       <option value="">{t('sections.selectGender', { defaultValue: 'Select gender' })}</option>
@@ -729,14 +726,7 @@ export default function StudentFormModal({
                       <option value="female">{t('sections.female', { defaultValue: 'Female' })}</option>
                     </select>
                   </div>
-                  <div className="col-12 col-md-4">
-                    <label className="sr-field-label" htmlFor="sr-section">{t('sections.section', { defaultValue: 'Section' })}</label>
-                    <select id="sr-section" className="form-select sr-input" value={form.section_id} onChange={setField('section_id')} disabled={!form.class_id}>
-                      <option value="">{form.class_id ? t('sections.pickSection', { defaultValue: 'Pick a section' }) : t('sections.pickClassFirst', { defaultValue: 'Select grade first' })}</option>
-                      {sectionOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                    </select>
-                  </div>
-                  <div className="col-12 col-md-4">
+                  <div className="col-12 col-md-6">
                     <label className="sr-field-label" htmlFor="sr-hemis">{t('sections.hemisNumberOptional', { defaultValue: 'HEMIS ID (optional)' })}</label>
                     <input id="sr-hemis" className="form-control sr-input" value={form.hemis_id} onChange={setField('hemis_id')} placeholder="H-000000" disabled={!profileFields} />
                   </div>

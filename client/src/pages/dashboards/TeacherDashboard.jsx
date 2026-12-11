@@ -43,9 +43,7 @@ function lessonMinutes(l) {
 }
 
 function classSectionText(l) {
-  const cls = l.classes?.name || l.className || 'Class';
-  const sec = l.sections?.name || l.sectionName || null;
-  return sec ? `${cls} • Section ${sec}` : cls;
+  return l.classes?.name || l.className || 'Class';
 }
 
 export default function TeacherDashboard() {
@@ -576,7 +574,7 @@ export default function TeacherDashboard() {
                   >
                     <div className="min-width-0">
                       <div className="fw-bold text-truncate" style={{ fontSize: '.88rem', color: '#0f172a' }}>
-                        {cls.className}{cls.sectionName ? ` • Section ${cls.sectionName}` : ''}
+                        {cls.className}
                       </div>
                       <div className="small text-truncate mt-1" style={{ color: '#2563eb' }}>
                         {cls.subjects?.length ? cls.subjects.join(', ') : 'Assigned subject'}
@@ -647,7 +645,6 @@ export default function TeacherDashboard() {
                         </div>
                         <div className="fw-semibold text-truncate" style={{ fontSize: '.84rem', color: '#0f172a' }}>
                           {item.subjects?.name || 'Subject'} – {item.classes?.name || 'Class'}
-                          {item.sections?.name ? ` (${item.sections.name})` : ''}
                         </div>
                       </div>
                     </div>
@@ -749,7 +746,7 @@ export default function TeacherDashboard() {
               <EmptyState
                 icon={ClipboardList}
                 title="No marks sheets assigned yet"
-                hint="Your examination officer will assign you to a class, section and subject."
+                hint="Your examination officer will assign you to a class and subject."
               />
             ) : (
               <div className="table-responsive">
@@ -757,7 +754,7 @@ export default function TeacherDashboard() {
                   <thead>
                     <tr>
                       <th>Examination</th>
-                      <th>Class / Section</th>
+                      <th>Class</th>
                       <th>Subject</th>
                       <th>Completion</th>
                       <th>Status</th>
@@ -779,7 +776,7 @@ export default function TeacherDashboard() {
                       return (
                         <tr key={sheet.id}>
                           <td className="small fw-semibold">{sheet.examination_name}</td>
-                          <td className="small">{sheet.class_name || 'Class'}{sheet.section_name ? ` · ${sheet.section_name}` : ''}</td>
+                          <td className="small">{sheet.class_name || 'Class'}</td>
                           <td className="small">{sheet.subject_name || 'Subject'}</td>
                           <td>
                             <div className="d-flex align-items-center gap-2">

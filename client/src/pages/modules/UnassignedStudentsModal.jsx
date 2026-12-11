@@ -10,14 +10,13 @@ import { apiPost } from '../../api/client.js';
 import { useApi } from '../../hooks/useApi.js';
 import { EmptyState, ErrorState, Spinner } from '../../components/ui/Basics.jsx';
 import { Modal } from '../../components/ui/Modal.jsx';
-import { initialsOf, shortDate, studentNameOf } from './classUtils.js';
+import { initialsOf, shiftLabel, shortDate, studentNameOf } from './classUtils.js';
 
 export default function UnassignedStudentsModal({ open, onClose, classes = [], mayAssign = false, onAssigned }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState([]);
   const [targetClassId, setTargetClassId] = useState('');
-  const [sectionId, setSectionId] = useState('');
   const [assigning, setAssigning] = useState(false);
 
   const pool = useApi('/school/classes/unassigned', undefined, open);
@@ -28,14 +27,12 @@ export default function UnassignedStudentsModal({ open, onClose, classes = [], m
     setQuery('');
     setSelected([]);
     setTargetClassId((prev) => prev || classes[0]?.id || '');
-    setSectionId('');
   }, [open, classes]);
 
   const targetClass = useMemo(
     () => classes.find((c) => c.id === targetClassId) || null,
     [classes, targetClassId],
   );
-  const sections = targetClass?.sections || [];
 
   const visible = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -52,7 +49,6 @@ export default function UnassignedStudentsModal({ open, onClose, classes = [], m
     try {
       const { data } = await apiPost(`/school/classes/${targetClassId}/students`, {
         student_ids: selected,
-        section_id: sectionId || null,
       });
       toast.success(t('sections.studentsAssigned', {
         defaultValue: '{{count}} student(s) assigned to {{name}}.',
@@ -133,29 +129,21 @@ export default function UnassignedStudentsModal({ open, onClose, classes = [], m
               </div>
             </div>
             {mayAssign && (
-              <>
-                <div className="col-12 col-md-4">
-                  <select
-                    className="form-select form-select-sm"
-                    value={targetClassId}
-                    onChange={(e) => { setTargetClassId(e.target.value); setSectionId(''); }}
-                    aria-label={t('sections.targetClass', { defaultValue: 'Assign to class' })}
-                  >
-                    <option value="">{t('sections.pickGrade', { defaultValue: '— Select class —' })}</option>
-                    {classes.map((c) => (
-                      <option key={c.id} value={c.id}>{c.name}</option>
-                    ))}
-                  </select>
-                </div>
-                {sections.length > 0 && (
-                  <div className="col-12 col-md-2">
-                    <select className="form-select form-select-sm" value={sectionId} onChange={(e) => setSectionId(e.target.value)}>
-                      <option value="">{t('sections.noSectionShort', { defaultValue: 'Whole class' })}</option>
-                      {sections.map((sec) => <option key={sec.id} value={sec.id}>{sec.name}</option>)}
-                    </select>
-                  </div>
-                )}
-              </>
+              <div className="col-12 col-md-6">
+                <select
+                  className="form-select form-select-sm"
+                  value={targetClassId}
+                  onChange={(e) => setTargetClassId(e.target.value)}
+                  aria-label={t('sections.targetClass', { defaultValue: 'Assign to class' })}
+                >
+                  <option value="">{t('sections.pickGrade', { defaultValue: '— Select class —' })}</option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}{c.shift ? ` · ${shiftLabel(c.shift)}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
           </div>
 

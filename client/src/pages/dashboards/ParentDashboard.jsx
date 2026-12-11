@@ -68,7 +68,7 @@ export default function ParentDashboard() {
                     <Avatar name={name} url={c.photo_url} />
                     <div className="flex-grow-1 min-w-0">
                       <div className="fw-semibold text-truncate">{name || '—'}</div>
-                      <div className="small text-muted">{c.classes?.name || '—'}{c.sections?.name ? ` / ${c.sections.name}` : ''}</div>
+                      <div className="small text-muted">{c.classes?.name || '—'}</div>
                       <div className="small text-muted">{c.admission_number || '—'}</div>
                     </div>
                     <StatusBadge value={c.status} />
