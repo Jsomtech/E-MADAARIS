@@ -1038,7 +1038,11 @@ function DeviceCard() {
   const summary = () => {
     if (failure) return failure;
     if (!status) return t('common.loading');
-    if (!status.ready) return status.reason;
+    if (!status.ready) {
+      return maySendNotices
+        ? status.reason
+        : t('notifications.senderPendingPortal', { defaultValue: 'Background push delivery is being activated by your school administrator. In-app alerts still update live here.' });
+    }
     if (!status.devices) return t('notifications.senderReady', { defaultValue: 'The server can send pushes. This account has no browser registered yet.' });
     const by = status.by_provider || {};
     const transports = [

@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
 import webPush from 'web-push';
 import { env } from '../config/env.js';
 
@@ -17,24 +20,64 @@ import { env } from '../config/env.js';
 let keys = null;
 let blockedReason = 'the web push sender has not been consulted yet';
 
+function readEnvFallbackKeys() {
+  if (env.vapidPublicKey && env.vapidPrivateKey) {
+    return {
+      publicKey: env.vapidPublicKey,
+      privateKey: env.vapidPrivateKey,
+      subject: env.vapidSubject || `mailto:${env.emailFrom}`,
+    };
+  }
+  const pub = process.env.VAPID_PUBLIC_KEY || '';
+  const priv = process.env.VAPID_PRIVATE_KEY || '';
+  if (pub && priv) {
+    return {
+      publicKey: pub,
+      privateKey: priv,
+      subject: process.env.VAPID_SUBJECT || env.vapidSubject || `mailto:${env.emailFrom}`,
+    };
+  }
+  // If keys were generated into .env while the local API server was already running, pick them up cleanly.
+  if (env.nodeEnv !== 'production') {
+    for (const rel of ['../../../.env', '../../.env']) {
+      try {
+        const candidatePath = fileURLToPath(new URL(rel, import.meta.url));
+        if (!existsSync(candidatePath)) continue;
+        const parsed = dotenv.parse(readFileSync(candidatePath, 'utf8'));
+        if (parsed.VAPID_PUBLIC_KEY && parsed.VAPID_PRIVATE_KEY) {
+          return {
+            publicKey: parsed.VAPID_PUBLIC_KEY.trim(),
+            privateKey: parsed.VAPID_PRIVATE_KEY.trim(),
+            subject: (parsed.VAPID_SUBJECT || env.vapidSubject || `mailto:${env.emailFrom}`).trim(),
+          };
+        }
+      } catch { /* ignore unreadable .env */ }
+    }
+  }
+  return null;
+}
+
 function loadKeys() {
   if (keys) return keys;
-  if (!env.vapidPublicKey || !env.vapidPrivateKey) {
-    blockedReason = 'VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set — run `npm run push:vapid -w server`';
+  const resolved = readEnvFallbackKeys();
+  if (!resolved?.publicKey || !resolved?.privateKey) {
+    blockedReason = env.nodeEnv === 'production'
+      ? 'VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set in your server environment variables yet. Import the updated .env.vercel in Vercel Project Settings -> Environment Variables (or add VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT) and redeploy.'
+      : 'VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set — run `npm run push:vapid -w server`';
     return null;
   }
-  const subject = env.vapidSubject || `mailto:${env.emailFrom}`;
+  const { publicKey, privateKey, subject } = resolved;
   if (!/^(mailto|https?):/i.test(subject)) {
     blockedReason = 'VAPID_SUBJECT must be a mailto: address or an https: URL';
     return null;
   }
   try {
-    webPush.setVapidDetails(subject, env.vapidPublicKey, env.vapidPrivateKey);
+    webPush.setVapidDetails(subject, publicKey, privateKey);
   } catch (error) {
     blockedReason = `the VAPID keys were rejected: ${error.message}`;
     return null;
   }
-  keys = { subject };
+  keys = { subject, publicKey };
   blockedReason = '';
   return keys;
 }
@@ -44,7 +87,7 @@ export function webPushSenderStatus() {
   const ready = Boolean(loadKeys());
   return {
     ready,
-    publicKey: ready ? env.vapidPublicKey : null,
+    publicKey: ready ? keys.publicKey : null,
     subject: ready ? keys.subject : null,
     reason: ready ? null : blockedReason,
   };

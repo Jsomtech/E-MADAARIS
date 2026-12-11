@@ -1,5 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
 import { createPrivateKey, createSign } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
 import { env } from '../config/env.js';
 
 /**
@@ -18,24 +21,61 @@ const TOKEN_URI = 'https://oauth2.googleapis.com/token';
 const MESSAGING_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
 /** FCM tokens go in the last path segment of the message URL, so anything else is rejected. */
 const TOKEN_SHAPE = /^[A-Za-z0-9_\-.:]+$/;
+const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 
 let credentials = null;
 let blockedReason = 'the push sender has not been consulted yet';
 let accessToken = null;
 let tokenRequest = null;
 
+function readEnvPushSettings() {
+  let saJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || env.firebaseServiceAccountJson || '';
+  let saPath = process.env.FIREBASE_SERVICE_ACCOUNT_PATH
+    || process.env.GOOGLE_APPLICATION_CREDENTIALS
+    || env.firebaseServiceAccountPath
+    || '';
+  let projectId = process.env.FIREBASE_PROJECT_ID || env.firebaseProjectId || '';
+
+  // Pick up newly edited .env credentials on an already-running local API server too.
+  if (env.nodeEnv !== 'production') {
+    for (const candidateEnv of [resolve(REPO_ROOT, '.env'), resolve(REPO_ROOT, 'server', '.env')]) {
+      if (!existsSync(candidateEnv)) continue;
+      try {
+        const parsed = dotenv.parse(readFileSync(candidateEnv, 'utf8'));
+        if (parsed.FIREBASE_SERVICE_ACCOUNT_JSON) saJson = parsed.FIREBASE_SERVICE_ACCOUNT_JSON;
+        if (parsed.FIREBASE_SERVICE_ACCOUNT_PATH) saPath = parsed.FIREBASE_SERVICE_ACCOUNT_PATH;
+        if (!projectId && parsed.FIREBASE_PROJECT_ID) projectId = parsed.FIREBASE_PROJECT_ID;
+        break;
+      } catch { /* ignore unreadable .env */ }
+    }
+  }
+  return { saJson: saJson.trim(), saPath: saPath.trim(), projectId: projectId.trim() };
+}
+
+function readServiceAccountFile(saPath) {
+  const candidates = isAbsolute(saPath)
+    ? [saPath]
+    : [resolve(process.cwd(), saPath), resolve(REPO_ROOT, saPath)];
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    return readFileSync(filePath, 'utf8');
+  }
+  throw new Error('NOT_FOUND');
+}
+
 function loadCredentials() {
   if (credentials) return credentials;
-  if (!env.firebaseServiceAccountJson && !env.firebaseServiceAccountPath) {
+  const { saJson, saPath, projectId: envProjectId } = readEnvPushSettings();
+  if (!saJson && !saPath) {
     blockedReason = 'no Firebase credentials — set FIREBASE_SERVICE_ACCOUNT_JSON, or FIREBASE_SERVICE_ACCOUNT_PATH';
     return null;
   }
   let raw;
-  if (env.firebaseServiceAccountJson) {
-    raw = env.firebaseServiceAccountJson;
+  if (saJson) {
+    raw = saJson;
   } else {
     try {
-      raw = readFileSync(env.firebaseServiceAccountPath, 'utf8');
+      raw = readServiceAccountFile(saPath);
     } catch {
       // Deliberately vague: the path itself may be meaningful to the deployment.
       blockedReason = 'the service-account file could not be read — check the path in .env';
@@ -53,7 +93,7 @@ function loadCredentials() {
     blockedReason = 'the service-account file has no client_email or private_key';
     return null;
   }
-  const projectId = env.firebaseProjectId || parsed.project_id;
+  const projectId = envProjectId || parsed.project_id;
   if (!projectId) {
     blockedReason = 'no Firebase project id — set FIREBASE_PROJECT_ID';
     return null;
