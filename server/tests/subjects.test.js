@@ -13,7 +13,7 @@ import {
   ensureSchoolSubjectCategories,
   parseSubjectsSpreadsheet,
 } from '../src/services/subjectsService.js';
-import { subjectsAdminRouter } from '../src/api/flows/subjectsAdmin.js';
+import { classSubjectCreateSchema, subjectsAdminRouter } from '../src/api/flows/subjectsAdmin.js';
 import { DEFAULT_ROLE_PERMISSIONS } from '../src/config/roleDefaults.js';
 
 const SCHOOL_ID = '11111111-1111-1111-1111-111111111111';
@@ -180,4 +180,20 @@ test('RBAC & Portal Guards: students/parents blocked from workspace and teachers
   const teacherPost = await httpRequest(teacherApp, 'POST', '/school/subjects', { name: 'Physics', code: 'PHY101' });
   assert.equal(teacherPost.status, 403);
   assert.match(teacherPost.json.error, /missing permission/i);
+});
+
+test('Class subjects schema supports selecting multiple subjects at once and rejects empty selection', () => {
+  const s1 = '55555555-5555-5555-5555-555555555551';
+  const s2 = '55555555-5555-5555-5555-555555555552';
+  const s3 = '55555555-5555-5555-5555-555555555553';
+
+  const multi = classSubjectCreateSchema.parse({
+    class_id: SCHOOL_ID,
+    subject_ids: [s1, s2, s3],
+    status: 'active',
+  });
+  assert.deepEqual(multi.subject_ids, [s1, s2, s3]);
+
+  assert.throws(() => classSubjectCreateSchema.parse({ class_id: SCHOOL_ID, subject_ids: [] }));
+  assert.throws(() => classSubjectCreateSchema.parse({ class_id: SCHOOL_ID }));
 });

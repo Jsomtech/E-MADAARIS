@@ -53,7 +53,7 @@ const subjectSchema = z.object({
   status: z.enum(['active', 'inactive']).optional().default('active'),
 });
 
-const classSubjectCreateSchema = z.object({
+export const classSubjectCreateSchema = z.object({
   class_id: z.string().uuid(),
   section_id: z.preprocess((v) => (v === '' ? null : v), z.string().uuid().nullable().optional()),
   academic_year_id: z.preprocess((v) => (v === '' ? null : v), z.string().uuid().nullable().optional()),

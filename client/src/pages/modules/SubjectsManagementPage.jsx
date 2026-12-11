@@ -419,10 +419,10 @@ export default function SubjectsManagementPage() {
 
           <div className="ttm-card-body justify-content-between">
             <div>
-              {/* Filters: Academic Year + Class + Section */}
+              {/* Filters: Academic Year + Class */}
               <div className="row g-2 mb-3">
                 {ws?.schemaReady && academicYears.length > 0 && (
-                  <div className="col-sm-4">
+                  <div className="col-sm-6">
                     <label className="ttm-field-lbl">Academic Year</label>
                     <select className="form-select form-select-sm" value={csYearFilter} onChange={(e) => setCsYearFilter(e.target.value)}>
                       <option value="">All Years</option>
@@ -430,7 +430,7 @@ export default function SubjectsManagementPage() {
                     </select>
                   </div>
                 )}
-                <div className={ws?.schemaReady && academicYears.length > 0 ? 'col-sm-4' : 'col-sm-6'}>
+                <div className={ws?.schemaReady && academicYears.length > 0 ? 'col-sm-6' : 'col-12'}>
                   <label className="ttm-field-lbl">Select Class</label>
                   <select
                     className="form-select form-select-sm"

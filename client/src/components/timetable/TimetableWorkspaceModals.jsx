@@ -70,7 +70,8 @@ export function LessonModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [showAssignSubj, setShowAssignSubj] = useState(false);
-  const [assignSubjectId, setAssignSubjectId] = useState('');
+  const [assignSubjectIds, setAssignSubjectIds] = useState([]);
+  const [assignSubjQuery, setAssignSubjQuery] = useState('');
   const [assigningSubj, setAssigningSubj] = useState(false);
 
   // Filter strictly to subjects assigned to this timetable's Class, Section, and Academic Year
@@ -119,6 +120,8 @@ export function LessonModal({
     if (!open) return;
     setError('');
     setShowAssignSubj(false);
+    setAssignSubjectIds([]);
+    setAssignSubjQuery('');
     if (lesson) {
       setForm({
         day_of_week: lesson.day_of_week || enabledDays[0] || 'Saturday',
@@ -182,23 +185,35 @@ export function LessonModal({
     return '';
   }, [form, breaks, enabledDays, lessons, lesson]);
 
+  const filteredUnassignedSubjects = useMemo(() => {
+    const q = assignSubjQuery.trim().toLowerCase();
+    if (!q) return unassignedSubjects;
+    return unassignedSubjects.filter((s) => `${s.name} ${s.code || ''}`.toLowerCase().includes(q));
+  }, [unassignedSubjects, assignSubjQuery]);
+
+  function toggleAssignSubjectId(id) {
+    setAssignSubjectIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
   async function assignSubjectToClass() {
-    if (!assignSubjectId || !timetable?.class_id) return;
+    if (!assignSubjectIds.length || !timetable?.class_id) return;
     setAssigningSubj(true);
     try {
       await apiPost('/school/subjects/class-subjects', {
         class_id: timetable.class_id,
         section_id: timetable.section_id || null,
         academic_year_id: timetable.academic_year_id || null,
-        subject_id: assignSubjectId,
+        subject_ids: assignSubjectIds,
       });
-      toast.success('Subject assigned to class.');
+      toast.success(`Assigned ${assignSubjectIds.length} subject(s) to class.`);
+      const firstId = assignSubjectIds[0];
       setShowAssignSubj(false);
-      setAssignSubjectId('');
+      setAssignSubjectIds([]);
+      setAssignSubjQuery('');
       await onRefreshCatalog?.();
-      setForm((prev) => ({ ...prev, subject_id: assignSubjectId }));
+      setForm((prev) => ({ ...prev, subject_id: prev.subject_id || firstId }));
     } catch (e) {
-      toast.error(e.message || 'Could not assign subject to class.');
+      toast.error(e.message || 'Could not assign subject(s) to class.');
     } finally {
       setAssigningSubj(false);
     }
@@ -414,14 +429,81 @@ export function LessonModal({
             )}
 
             {showAssignSubj && (
-              <div className="d-flex gap-2 mt-2 p-2 rounded bg-light border">
-                <select className="form-select form-select-sm" value={assignSubjectId} onChange={(e) => setAssignSubjectId(e.target.value)}>
-                  <option value="">Pick subject to authorize…</option>
-                  {unassignedSubjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                </select>
-                <button type="button" className="btn btn-sm btn-primary" disabled={!assignSubjectId || assigningSubj} onClick={assignSubjectToClass}>
-                  {assigningSubj ? 'Adding…' : 'Assign'}
-                </button>
+              <div className="subj-pick-box mt-2 d-flex flex-column gap-2">
+                <div className="d-flex justify-content-between align-items-center gap-2 flex-wrap">
+                  <span className="small fw-semibold">
+                    Select subjects to authorize ({assignSubjectIds.length} selected)
+                  </span>
+                  <div className="d-flex gap-1">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline-secondary py-0 px-2"
+                      style={{ fontSize: '0.72rem' }}
+                      onClick={() => setAssignSubjectIds((prev) => Array.from(new Set([...prev, ...filteredUnassignedSubjects.map((s) => s.id)])))}
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline-secondary py-0 px-2"
+                      style={{ fontSize: '0.72rem' }}
+                      disabled={assignSubjectIds.length === 0}
+                      onClick={() => setAssignSubjectIds([])}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                {unassignedSubjects.length > 6 && (
+                  <input
+                    type="text"
+                    className="form-control form-control-sm"
+                    placeholder="Filter subjects…"
+                    value={assignSubjQuery}
+                    onChange={(e) => setAssignSubjQuery(e.target.value)}
+                  />
+                )}
+                <div className="d-grid gap-1" style={{ maxHeight: 150, overflowY: 'auto' }}>
+                  {filteredUnassignedSubjects.map((s) => {
+                    const checked = assignSubjectIds.includes(s.id);
+                    return (
+                      <label
+                        key={s.id}
+                        className={`subj-pick-item d-flex align-items-center gap-2 p-1 px-2 small ${checked ? 'is-selected' : ''}`}
+                        style={{ cursor: 'pointer' }}
+                      >
+                        <input
+                          type="checkbox"
+                          className="form-check-input mt-0"
+                          checked={checked}
+                          onChange={() => toggleAssignSubjectId(s.id)}
+                        />
+                        <span className="fw-semibold text-truncate">{s.name}</span>
+                        {s.code && <span className="text-muted">({s.code})</span>}
+                      </label>
+                    );
+                  })}
+                  {filteredUnassignedSubjects.length === 0 && (
+                    <div className="text-muted small text-center py-2">No matching subjects.</div>
+                  )}
+                </div>
+                <div className="d-flex justify-content-end gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary"
+                    onClick={() => { setShowAssignSubj(false); setAssignSubjectIds([]); }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={assignSubjectIds.length === 0 || assigningSubj}
+                    onClick={assignSubjectToClass}
+                  >
+                    {assigningSubj ? 'Adding…' : `Assign (${assignSubjectIds.length})`}
+                  </button>
+                </div>
               </div>
             )}
           </div>

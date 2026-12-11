@@ -486,10 +486,15 @@ export function AssignClassSubjectsModal({
   const alreadyAssignedIds = useMemo(() => new Set(
     existingAssignments
       .filter((cs) => cs.class_id === classId
-        && (!schemaReady || ((!sectionId && !cs.section_id) || cs.section_id === sectionId))
-        && (!schemaReady || !yearId || !cs.academic_year_id || cs.academic_year_id === yearId))
+        && (!schemaReady || (!sectionId ? !cs.section_id : cs.section_id === sectionId))
+        && (!schemaReady || (cs.academic_year_id || '') === (yearId || '')))
       .map((cs) => cs.subject_id),
   ), [existingAssignments, classId, sectionId, yearId, schemaReady]);
+
+  const alreadyAssignedSubjects = useMemo(
+    () => subjects.filter((s) => alreadyAssignedIds.has(s.id)),
+    [subjects, alreadyAssignedIds],
+  );
 
   const availableSubjects = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -503,6 +508,11 @@ export function AssignClassSubjectsModal({
 
   function toggleId(id) {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  function selectAllVisible() {
+    const visibleIds = availableSubjects.map((s) => s.id);
+    setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
   }
 
   async function handleSubmit(e) {
@@ -539,7 +549,7 @@ export function AssignClassSubjectsModal({
       size="lg"
       icon={Layers}
       title="Assign Subjects to Class"
-      subtitle="Link active curriculum subjects to a class/section and optionally assign a default teacher"
+      subtitle="Select one or multiple active subjects to assign to a class at once"
       footer={(
         <>
           <button type="button" className="btn btn-outline-secondary" onClick={onClose}>Cancel</button>
@@ -553,9 +563,9 @@ export function AssignClassSubjectsModal({
         {error && <div className="alert alert-danger py-2 px-3 small mb-3">{error}</div>}
         <div className="row g-2 mb-3">
           {schemaReady && (
-            <div className="col-md-3">
+            <div className="col-md-4">
               <label className="ttm-field-lbl">Academic Year</label>
-              <select className="form-select form-select-sm" value={yearId} onChange={(e) => setYearId(e.target.value)}>
+              <select className="form-select form-select-sm" value={yearId} onChange={(e) => { setYearId(e.target.value); setSelectedIds([]); }}>
                 <option value="">All / General</option>
                 {academicYears.map((y) => <option key={y.id} value={y.id}>{y.name}</option>)}
               </select>
@@ -581,21 +591,36 @@ export function AssignClassSubjectsModal({
           </div>
         </div>
 
-        <div className="d-flex justify-content-between align-items-center mb-2 gap-2">
-          <div className="subj-search-box" style={{ maxWidth: 320 }}>
+        <div className="d-flex flex-wrap justify-content-between align-items-center mb-2 gap-2">
+          <div className="subj-search-box" style={{ maxWidth: 300 }}>
             <Search size={14} />
             <input type="text" className="form-control form-control-sm" placeholder="Filter available subjects…" value={query} onChange={(e) => setQuery(e.target.value)} />
           </div>
-          <div className="d-flex gap-2 small">
-            <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setSelectedIds(availableSubjects.map((s) => s.id))}>Select All</button>
-            <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setSelectedIds([])}>Clear</button>
+          <div className="d-flex align-items-center gap-2 small">
+            <span className="badge text-bg-primary">{selectedIds.length} selected</span>
+            <button type="button" className="btn btn-sm btn-outline-secondary" disabled={availableSubjects.length === 0} onClick={selectAllVisible}>
+              Select All ({availableSubjects.length})
+            </button>
+            <button type="button" className="btn btn-sm btn-outline-secondary" disabled={selectedIds.length === 0} onClick={() => setSelectedIds([])}>
+              Clear
+            </button>
           </div>
         </div>
 
-        <div className="border rounded p-2 bg-light" style={{ maxHeight: 280, overflowY: 'auto' }}>
+        {alreadyAssignedSubjects.length > 0 && (
+          <div className="small text-muted mb-2 px-1">
+            Already assigned to this class ({alreadyAssignedSubjects.length}):{' '}
+            <span className="text-dark fw-semibold">
+              {alreadyAssignedSubjects.slice(0, 6).map((s) => s.name).join(', ')}
+              {alreadyAssignedSubjects.length > 6 ? ` +${alreadyAssignedSubjects.length - 6} more` : ''}
+            </span>
+          </div>
+        )}
+
+        <div className="subj-pick-box" style={{ maxHeight: 280, overflowY: 'auto' }}>
           {availableSubjects.length === 0 ? (
             <div className="text-center text-muted small py-3">
-              All active subjects are already assigned to this class/section (or none match your filter).
+              All active subjects are already assigned to this class (or none match your filter).
             </div>
           ) : (
             <div className="row g-2">
@@ -603,9 +628,12 @@ export function AssignClassSubjectsModal({
                 const checked = selectedIds.includes(s.id);
                 return (
                   <div key={s.id} className="col-md-6">
-                    <label className={`d-flex align-items-center justify-content-between p-2 rounded border bg-white ${checked ? 'border-primary bg-primary-subtle' : ''}`} style={{ cursor: 'pointer' }}>
+                    <label
+                      className={`subj-pick-item d-flex align-items-center justify-content-between p-2 ${checked ? 'is-selected' : ''}`}
+                      style={{ cursor: 'pointer' }}
+                    >
                       <div className="d-flex align-items-center gap-2 min-width-0">
-                        <input type="checkbox" checked={checked} onChange={() => toggleId(s.id)} />
+                        <input type="checkbox" className="form-check-input mt-0" checked={checked} onChange={() => toggleId(s.id)} />
                         <span className="fw-semibold small text-truncate">{s.name}</span>
                         <span className="text-muted small">({s.code || '—'})</span>
                       </div>

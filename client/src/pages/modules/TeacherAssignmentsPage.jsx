@@ -901,6 +901,26 @@ function TeacherInspectorDrawer({
 }
 
 // ── Assign / Edit Teacher Classes & Subjects Modal ────────────────────────────
+function groupTeacherAssignmentsByClass(assignments = [], classes = []) {
+  const byClass = new Map();
+  for (const a of assignments) {
+    if (!a.class_id) continue;
+    const entry = byClass.get(a.class_id) || {
+      class_id: a.class_id,
+      subject_ids: [],
+      is_homeroom: false,
+      query: '',
+    };
+    if (a.subject_id && !entry.subject_ids.includes(a.subject_id)) {
+      entry.subject_ids.push(a.subject_id);
+    }
+    if (a.is_homeroom) entry.is_homeroom = true;
+    byClass.set(a.class_id, entry);
+  }
+  if (byClass.size > 0) return Array.from(byClass.values());
+  return [{ class_id: classes[0]?.id || '', subject_ids: [], is_homeroom: false, query: '' }];
+}
+
 function AssignTeacherModal({ open, initialTeacher, teachers, classes, subjects, brandColor, onClose, onSaved }) {
   const [teacherId, setTeacherId] = useState('');
   const [rows, setRows] = useState([]);
@@ -911,42 +931,56 @@ function AssignTeacherModal({ open, initialTeacher, teachers, classes, subjects,
     const t = initialTeacher || teachers[0] || null;
     const id = t?.school_user_id || '';
     setTeacherId(id);
-    if (t?.assignments?.length) {
-      setRows(t.assignments.map((a) => ({
-        class_id: a.class_id || '',
-        subject_id: a.subject_id || '',
-        is_homeroom: Boolean(a.is_homeroom),
-      })));
-    } else {
-      setRows([{ class_id: classes[0]?.id || '', subject_id: subjects[0]?.id || '', is_homeroom: false }]);
-    }
-  }, [open, initialTeacher, teachers, classes, subjects]);
+    setRows(groupTeacherAssignmentsByClass(t?.assignments || [], classes));
+  }, [open, initialTeacher, teachers, classes]);
 
   const handleTeacherChange = (nextId) => {
     setTeacherId(nextId);
     const match = teachers.find((t) => t.school_user_id === nextId);
-    if (match?.assignments?.length) {
-      setRows(match.assignments.map((a) => ({
-        class_id: a.class_id || '',
-        subject_id: a.subject_id || '',
-        is_homeroom: Boolean(a.is_homeroom),
-      })));
-    } else {
-      setRows([{ class_id: classes[0]?.id || '', subject_id: subjects[0]?.id || '', is_homeroom: false }]);
-    }
+    setRows(groupTeacherAssignmentsByClass(match?.assignments || [], classes));
   };
 
   const addRow = () => {
-    setRows((prev) => [...prev, { class_id: classes[0]?.id || '', subject_id: '', is_homeroom: false }]);
+    const usedIds = new Set(rows.map((r) => r.class_id));
+    const nextClass = classes.find((c) => !usedIds.has(c.id)) || classes[0];
+    setRows((prev) => [...prev, { class_id: nextClass?.id || '', subject_ids: [], is_homeroom: false, query: '' }]);
   };
 
   const updateRow = (idx, patch) => {
     setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
   };
 
+  const toggleRowSubject = (idx, subjectId) => {
+    setRows((prev) => prev.map((r, i) => {
+      if (i !== idx) return r;
+      const exists = r.subject_ids.includes(subjectId);
+      return {
+        ...r,
+        subject_ids: exists
+          ? r.subject_ids.filter((id) => id !== subjectId)
+          : [...r.subject_ids, subjectId],
+      };
+    }));
+  };
+
+  const selectAllRowSubjects = (idx, visibleIds) => {
+    setRows((prev) => prev.map((r, i) => (i === idx
+      ? { ...r, subject_ids: Array.from(new Set([...r.subject_ids, ...visibleIds])) }
+      : r)));
+  };
+
   const removeRow = (idx) => {
     setRows((prev) => prev.filter((_, i) => i !== idx));
   };
+
+  const totalPairsCount = useMemo(
+    () => rows.reduce((sum, r) => {
+      if (!r.class_id) return sum;
+      if (r.subject_ids.length > 0) return sum + r.subject_ids.length;
+      return r.is_homeroom ? sum + 1 : sum;
+    }, 0),
+    [rows],
+  );
 
   const submit = async (e) => {
     e.preventDefault();
@@ -954,13 +988,32 @@ function AssignTeacherModal({ open, initialTeacher, teachers, classes, subjects,
       toast.error('Choose a teacher first.');
       return;
     }
-    const valid = rows
-      .filter((r) => r.class_id)
-      .map((r) => ({
-        class_id: r.class_id,
-        subject_id: r.subject_id || null,
-        is_homeroom: Boolean(r.is_homeroom),
-      }));
+
+    const activeRows = rows.filter((r) => r.class_id);
+    const incompleteRow = activeRows.find((r) => r.subject_ids.length === 0 && !r.is_homeroom);
+    if (incompleteRow) {
+      toast.error('For each class, select at least one subject or check Homeroom.');
+      return;
+    }
+
+    const valid = [];
+    for (const r of activeRows) {
+      if (r.subject_ids.length > 0) {
+        for (const sid of r.subject_ids) {
+          valid.push({
+            class_id: r.class_id,
+            subject_id: sid,
+            is_homeroom: Boolean(r.is_homeroom),
+          });
+        }
+      } else if (r.is_homeroom) {
+        valid.push({
+          class_id: r.class_id,
+          subject_id: null,
+          is_homeroom: true,
+        });
+      }
+    }
 
     setBusy(true);
     try {
@@ -980,7 +1033,7 @@ function AssignTeacherModal({ open, initialTeacher, teachers, classes, subjects,
       size="lg"
       icon={Users}
       title="Assign Teacher to Classes & Subjects"
-      subtitle="Select the teacher and configure class/subject teaching pairs or homeroom duties."
+      subtitle="Select the teacher, pick classes, and check one or multiple subjects for each class."
       onClose={onClose}
       footer={(
         <>
@@ -992,7 +1045,8 @@ function AssignTeacherModal({ open, initialTeacher, teachers, classes, subjects,
             style={{ background: brandColor, borderColor: brandColor }}
             disabled={busy || !teacherId}
           >
-            {busy ? <Loader2 size={14} className="animate-spin" /> : null} Save Assignments
+            {busy ? <Loader2 size={14} className="animate-spin" /> : null}
+            {` Save Assignments${totalPairsCount > 0 ? ` (${totalPairsCount})` : ''}`}
           </button>
         </>
       )}
@@ -1012,54 +1066,115 @@ function AssignTeacherModal({ open, initialTeacher, teachers, classes, subjects,
 
         <div>
           <div className="d-flex justify-content-between align-items-center mb-2">
-            <span className="fw-semibold text-dark">Class & Subject Pairs ({rows.length})</span>
+            <span className="fw-semibold text-dark">Classes &amp; Subjects ({rows.length} class{rows.length === 1 ? '' : 'es'})</span>
             <button type="button" className="btn btn-sm btn-light border fw-semibold d-inline-flex align-items-center gap-1" onClick={addRow}>
-              <Plus size={13} /> Add Class / Subject
+              <Plus size={13} /> Add Class
             </button>
           </div>
 
-          <div className="d-grid gap-2">
-            {rows.map((r, idx) => (
-              <div key={idx} className="row g-2 align-items-center p-2 rounded-3 border bg-light">
-                <div className="col-sm-4">
-                  <select
-                    className="form-select form-select-sm"
-                    value={r.class_id}
-                    onChange={(e) => updateRow(idx, { class_id: e.target.value })}
-                    required
-                  >
-                    <option value="">Select class...</option>
-                    {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                  </select>
+          <div className="d-grid gap-3">
+            {rows.map((r, idx) => {
+              const q = String(r.query || '').trim().toLowerCase();
+              const visibleSubjects = q
+                ? subjects.filter((s) => `${s.name} ${s.code || ''}`.toLowerCase().includes(q))
+                : subjects;
+              return (
+                <div key={idx} className="subj-pick-box p-3 d-grid gap-2">
+                  <div className="row g-2 align-items-center">
+                    <div className="col-sm-7">
+                      <select
+                        className="form-select form-select-sm fw-semibold"
+                        value={r.class_id}
+                        onChange={(e) => updateRow(idx, { class_id: e.target.value })}
+                        required
+                      >
+                        <option value="">Select class...</option>
+                        {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </select>
+                    </div>
+                    <div className="col-sm-4">
+                      <label className="form-check mb-0">
+                        <input
+                          type="checkbox"
+                          className="form-check-input"
+                          checked={r.is_homeroom}
+                          onChange={(e) => updateRow(idx, { is_homeroom: e.target.checked })}
+                        />
+                        <span className="form-check-label fw-medium">Homeroom Teacher</span>
+                      </label>
+                    </div>
+                    <div className="col-sm-1 text-end">
+                      <button type="button" className="btn btn-sm btn-link text-danger p-0" title="Remove class" onClick={() => removeRow(idx)}>
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 pt-2 border-top">
+                    <div className="d-flex align-items-center gap-2">
+                      <span className="fw-semibold">Subjects for this class</span>
+                      <span className="badge text-bg-primary">{r.subject_ids.length} selected</span>
+                    </div>
+                    <div className="d-flex align-items-center gap-1">
+                      {subjects.length > 6 && (
+                        <input
+                          type="text"
+                          className="form-control form-control-sm"
+                          style={{ width: 150 }}
+                          placeholder="Filter subjects…"
+                          value={r.query || ''}
+                          onChange={(e) => updateRow(idx, { query: e.target.value })}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary py-0 px-2"
+                        disabled={visibleSubjects.length === 0}
+                        onClick={() => selectAllRowSubjects(idx, visibleSubjects.map((s) => s.id))}
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary py-0 px-2"
+                        disabled={r.subject_ids.length === 0}
+                        onClick={() => updateRow(idx, { subject_ids: [] })}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+
+                  {subjects.length === 0 ? (
+                    <div className="text-muted small py-2">No subjects found in catalog. Create subjects first.</div>
+                  ) : visibleSubjects.length === 0 ? (
+                    <div className="text-muted small py-2">No subjects match &ldquo;{r.query}&rdquo;.</div>
+                  ) : (
+                    <div className="row g-2" style={{ maxHeight: 190, overflowY: 'auto' }}>
+                      {visibleSubjects.map((s) => {
+                        const checked = r.subject_ids.includes(s.id);
+                        return (
+                          <div key={s.id} className="col-6 col-md-4">
+                            <label
+                              className={`subj-pick-item d-flex align-items-center gap-2 p-2 ${checked ? 'is-selected' : ''}`}
+                              style={{ cursor: 'pointer' }}
+                            >
+                              <input
+                                type="checkbox"
+                                className="form-check-input mt-0 flex-shrink-0"
+                                checked={checked}
+                                onChange={() => toggleRowSubject(idx, s.id)}
+                              />
+                              <span className="text-truncate fw-medium">{s.name}</span>
+                            </label>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                <div className="col-sm-4">
-                  <select
-                    className="form-select form-select-sm"
-                    value={r.subject_id}
-                    onChange={(e) => updateRow(idx, { subject_id: e.target.value })}
-                  >
-                    <option value="">Homeroom only / All</option>
-                    {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                  </select>
-                </div>
-                <div className="col-sm-3">
-                  <label className="form-check mb-0">
-                    <input
-                      type="checkbox"
-                      className="form-check-input"
-                      checked={r.is_homeroom}
-                      onChange={(e) => updateRow(idx, { is_homeroom: e.target.checked })}
-                    />
-                    <span className="form-check-label">Homeroom</span>
-                  </label>
-                </div>
-                <div className="col-sm-1 text-end">
-                  <button type="button" className="btn btn-sm btn-link text-danger p-0" onClick={() => removeRow(idx)}>
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
             {!rows.length ? (
               <div className="text-muted text-center py-3 border rounded-3 bg-light">
                 No class/subject rows selected — saving will unassign this teacher.
